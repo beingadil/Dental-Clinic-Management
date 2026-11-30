@@ -1,3 +1,23 @@
+## [2.39.0] - 2026-11-30
+
+### Added
+- **The monthly statement takes a date range.** The window above it used to
+  choose whole months only. Now a window that is not a whole month — `7 Nov →
+  today` — is a period: **Cases** counts the invoices raised inside those days,
+  **Received** counts the money and credits that landed inside them, and the
+  balance carries everything posted before the first date. A month-aligned
+  window keeps the month-by-month statement, and the range is still the full
+  month by default. The PDF, the Excel workbook and the file names follow the
+  window (`Period total`, `Nov 7, 2026 — Nov 30, 2026`).
+
+### Changed
+- **The dashboard's Bench Command header is a working command bar.** The
+  animated signal dial became a three-row readout — live cases, on the bench,
+  cases registered — set in tabular numerals against a hairline, and the
+  greeting row's aurora blobs, gradient name and sun/moon glyph are gone. The
+  eyebrow now reads as a status line (surface name, then clinics live) and the
+  copy no longer restates the figures the readout carries.
+
 ## [2.38.0] - 2026-11-30
 
 ### Added
