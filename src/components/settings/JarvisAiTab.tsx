@@ -1,5 +1,15 @@
 /**
- * Settings → Jarvis AI — provider keys, failover order and connection tests.
+ * Settings → Jarvis AI — the assistant's voice controls, then its provider keys.
+ *
+ * Two jobs, in this order: what Jarvis is on this device (microphone, always-on
+ * listening, how it speaks), then which model answers it.
+ *
+ * The voice block is the one that used to sit on Application Defaults. Removing
+ * the Groq key inputs from that tab in 2.37.0 took the whole Jarvis section with
+ * them — including the only control for `voice_enabled`, which is what mounts the
+ * floating orb. With no way to switch it on, the mic was unreachable. Voice is
+ * not an application default and it is not a provider key, but it does belong
+ * with the assistant, so it lives here, above the keys that make it work.
  *
  * Keys are stored by the desktop backend (`src-tauri/src/jarvis_ai.rs`), never
  * in the page or the bundle — the page only ever learns *whether* a key exists.
@@ -8,15 +18,17 @@
  */
 import React, { useEffect, useMemo, useState } from 'react';
 import {
-  Bot, CheckCircle2, Eye, EyeOff, KeyRound, Loader2, PlugZap,
-  ShieldCheck, Sparkles, TriangleAlert, Zap,
+  Bot, Check, CheckCircle2, Eye, EyeOff, KeyRound, Loader2, Mic, MicOff, PlugZap,
+  ShieldCheck, Sparkles, TriangleAlert, X, Zap,
 } from 'lucide-react';
+import { GlassSelect, StatusChip } from '../common/ui';
+import { useApp } from '../../context/AppContext';
 import {
   getProviders, refreshProviderKeys, setProviderKey, setProviderEnabled, setProviderModel,
   setProviderBaseUrl, testProvider,
   type AiProviderId, type AiChatResult,
 } from '../../services/voiceAiRouter';
-import { loadJarvisKeyPresence } from '../../services/jarvisAi';
+import { hasJarvisKey, loadJarvisKeyPresence, subscribeJarvisAi } from '../../services/jarvisAi';
 
 const META: Record<AiProviderId, { tagline: string; hint: string; accent: string }> = {
   groq: {
@@ -43,6 +55,249 @@ const ERROR_TEXT: Record<NonNullable<AiChatResult['error']>, string> = {
   insufficient_credit: 'Account out of credit — top it up or pick another provider.',
   invalid_model: 'This model is not available — pick another model name.',
   server_error: 'The provider is having trouble — try again shortly.',
+};
+
+/** Languages the assistant reads back in. Locale drives word stress, not the key. */
+const VOICE_LOCALES = [
+  { value: 'en-PK', label: 'English — Pakistan (en-PK)' },
+  { value: 'en-GB', label: 'English — United Kingdom (en-GB)' },
+  { value: 'en-US', label: 'English — United States (en-US)' },
+  { value: 'ur-PK', label: 'Urdu — Pakistan (ur-PK)' },
+];
+
+const SPEAK_RATES = [
+  { value: '0.85', label: '0.85× — slower' },
+  { value: '1', label: '1.00× — normal' },
+  { value: '1.15', label: '1.15× — quicker' },
+  { value: '1.3', label: '1.30× — fastest' },
+];
+
+/* ── the settings rhythm, borrowed so this tab reads like the others ─────── */
+
+const Section: React.FC<{ title: string; hint?: string; children: React.ReactNode }> = ({ title, hint, children }) => (
+  <section className="set-section">
+    <header className="set-section-head">
+      <h3 className="set-section-title">{title}</h3>
+      {hint && <p className="set-section-hint">{hint}</p>}
+    </header>
+    <div className="set-section-body">{children}</div>
+  </section>
+);
+
+const Setting: React.FC<{ label: string; hint?: string; children: React.ReactNode }> = ({ label, hint, children }) => (
+  <div className="set-field">
+    <span className="set-label">{label}</span>
+    {children}
+    {hint && <p className="set-hint">{hint}</p>}
+  </div>
+);
+
+/** One prerequisite for the always-on mic: says what is missing, not just "disabled". */
+const Requirement: React.FC<{ ok: boolean; label: string; detail: string }> = ({ ok, label, detail }) => (
+  <div className="flex items-start gap-2 text-[11px]">
+    <span
+      aria-hidden="true"
+      className={`mt-0.5 grid h-4 w-4 shrink-0 place-items-center rounded-full border ${
+        ok ? 'border-emerald-200 bg-emerald-50 text-emerald-700' : 'border-slate-200 bg-white text-slate-400'
+      }`}
+    >
+      {ok ? <Check className="h-2.5 w-2.5" strokeWidth={3.5} /> : <X className="h-2.5 w-2.5" strokeWidth={3.5} />}
+    </span>
+    <span className="min-w-0">
+      <strong className="text-ds-ink">{label}</strong>
+      <span className="text-ds-muted"> — {detail}</span>
+    </span>
+  </div>
+);
+
+/**
+ * Voice assistant + spoken replies.
+ *
+ * Both sections are one component because they share the same truth: whether a
+ * Groq key exists (the cloud mic and every always-on capture go through Whisper)
+ * and which voices this device actually offers. Splitting them would have meant
+ * asking the backend for key presence twice and letting the two halves disagree.
+ */
+const VoiceSettings: React.FC = () => {
+  const { user, userPreferences, updateUserPreferences } = useApp();
+  const voiceOn = !!userPreferences?.voice_enabled;
+  const alwaysListen = !!userPreferences?.voice_always_listen;
+  const clinicalAloud = !!userPreferences?.voice_read_clinical_detail;
+
+  /* Key presence comes from Rust; it can change on this very page (save/clear),
+     so subscribe as well as ask once. */
+  const [groqKey, setGroqKey] = useState(() => hasJarvisKey('groq'));
+  useEffect(() => {
+    let alive = true;
+    const sync = () => { if (alive) setGroqKey(hasJarvisKey('groq')); };
+    sync();
+    void loadJarvisKeyPresence().then(sync);
+    const stop = subscribeJarvisAi(sync);
+    return () => { alive = false; stop(); };
+  }, []);
+
+  /* Installed system voices populate asynchronously on Windows. */
+  const [voices, setVoices] = useState<SpeechSynthesisVoice[]>([]);
+  useEffect(() => {
+    if (typeof window === 'undefined' || !('speechSynthesis' in window)) return;
+    const synth = window.speechSynthesis;
+    const load = () => setVoices(synth.getVoices());
+    load();
+    synth.addEventListener?.('voiceschanged', load);
+    return () => { synth.removeEventListener?.('voiceschanged', load); };
+  }, []);
+
+  /** The browser's own recogniser is absent in WebView2 — Whisper is the path. */
+  const micSupported = typeof navigator !== 'undefined' && Boolean(navigator.mediaDevices?.getUserMedia);
+  const cloudMic = groqKey && micSupported;
+  const canAlwaysListen = voiceOn && cloudMic;
+
+  const voiceOptions = useMemo(() => {
+    const opts = [
+      { value: '', label: 'Automatic — best match for the language' },
+      ...voices.slice(0, 60).map((v) => ({ value: v.voiceURI, label: `${v.name} (${v.lang})` })),
+    ];
+    /* A voice saved on another machine is still a valid preference; name it
+       rather than showing a bare identifier the operator cannot place. */
+    const stored = userPreferences?.voice_tts_voice_uri;
+    if (stored && !voices.some((v) => v.voiceURI === stored)) {
+      opts.push({ value: stored, label: `${stored} — not installed on this device` });
+    }
+    return opts;
+  }, [voices, userPreferences?.voice_tts_voice_uri]);
+
+  return (
+    <>
+      <Section
+        title="Voice assistant"
+        hint="Adds the floating orb and lets you speak to Jarvis. Off until you switch it on."
+      >
+        <div className="set-grid">
+          <Setting
+            label="AI microphone"
+            hint={
+              voiceOn
+                ? 'On — the orb sits in the bottom corner. Press Ctrl+Shift+V or tap it to talk.'
+                : 'Off — no orb is shown and nothing listens. Ctrl+Shift+V stays inactive.'
+            }
+          >
+            <button
+              type="button"
+              onClick={() => updateUserPreferences({ voice_enabled: !voiceOn })}
+              aria-pressed={voiceOn}
+              className={`set-btn ${voiceOn ? 'set-btn-ghost' : 'set-btn-primary'}`}
+            >
+              {voiceOn ? <MicOff className="w-4 h-4" /> : <Mic className="w-4 h-4" />}
+              {voiceOn ? 'Turn off AI mic' : 'Turn on AI mic'}
+            </button>
+          </Setting>
+
+          <Setting
+            label="Always-on listening"
+            hint={
+              !voiceOn
+                ? 'Turn the AI microphone on first.'
+                : !cloudMic
+                  ? 'Needs a Groq key (the microphone transcribes through Whisper).'
+                  : alwaysListen
+                    ? 'Armed — while the orb is open, just start speaking. It detects the pause and sends.'
+                    : 'Speak without tapping the mic. Audio is detected, transcribed, then routed through the usual confirmation gates.'
+            }
+          >
+            <button
+              type="button"
+              onClick={() => updateUserPreferences({ voice_always_listen: !alwaysListen })}
+              aria-pressed={alwaysListen}
+              disabled={!canAlwaysListen}
+              className={`set-btn ${alwaysListen && canAlwaysListen ? 'set-btn-ghost' : 'set-btn-primary'} disabled:opacity-40 disabled:cursor-not-allowed`}
+            >
+              <Mic className="w-4 h-4" />
+              {alwaysListen ? 'Pause always-on' : 'Enable always-on'}
+            </button>
+          </Setting>
+        </div>
+
+        <div className="set-inset space-y-2">
+          <Requirement
+            ok={voiceOn}
+            label="AI microphone"
+            detail={voiceOn ? 'on, the orb is available' : 'off — nothing listens'}
+          />
+          <Requirement
+            ok={groqKey}
+            label="Groq key"
+            detail={groqKey
+              ? 'saved on this device; speech is transcribed by Whisper'
+              : 'not saved — add it in the Groq card below to enable voice input'}
+          />
+          <Requirement
+            ok={micSupported}
+            label="Microphone access"
+            detail={micSupported
+              ? 'this build can open the device microphone'
+              : 'not available in this environment — voice input stays off'}
+          />
+          <p className="pt-1 text-[10.5px] leading-relaxed text-ds-muted">
+            Speech capture is cloud transcription: the recorded clip is sent to Groq and only the text comes back.
+            Writes still pass the amber confirmation, and destructive actions still need the typed token — spoken
+            “confirm” never commits them.
+          </p>
+        </div>
+      </Section>
+
+      <Section title="Spoken replies" hint="How Jarvis reads its answers back on this device.">
+        <div className="set-grid">
+          <Setting label="System voice" hint="Voices come from the operating system; the list differs per machine.">
+            <GlassSelect
+              value={userPreferences?.voice_tts_voice_uri || ''}
+              onChange={(v) => updateUserPreferences({ voice_tts_voice_uri: v || undefined })}
+              ariaLabel="System voice"
+              className="w-full p-2.5 text-xs font-bold"
+              options={voiceOptions}
+            />
+          </Setting>
+
+          <Setting label="Language" hint="Shapes pronunciation. Does not change the language you speak in.">
+            <GlassSelect
+              value={userPreferences?.voice_locale || 'en-PK'}
+              onChange={(v) => updateUserPreferences({ voice_locale: v })}
+              ariaLabel="Voice language"
+              className="w-full p-2.5 text-xs font-bold"
+              options={VOICE_LOCALES}
+            />
+          </Setting>
+
+          <Setting label="Speaking rate">
+            <GlassSelect
+              value={String(userPreferences?.voice_tts_rate ?? 1)}
+              onChange={(v) => updateUserPreferences({ voice_tts_rate: Number(v) })}
+              ariaLabel="Speaking rate"
+              className="w-full p-2.5 text-xs font-bold"
+              options={SPEAK_RATES}
+            />
+          </Setting>
+
+          {user?.isSuperAdmin === true && (
+            <Setting
+              label="Read clinical detail aloud"
+              hint="Off by default: tooth, shade and procedure names are skipped when Jarvis speaks, so the room does not hear a patient's treatment."
+            >
+              <GlassSelect
+                value={clinicalAloud ? 'true' : 'false'}
+                onChange={(v) => updateUserPreferences({ voice_read_clinical_detail: v === 'true' })}
+                ariaLabel="Read clinical detail aloud"
+                className="w-full p-2.5 text-xs font-bold"
+                options={[
+                  { value: 'false', label: 'Off — skip clinical detail' },
+                  { value: 'true', label: 'On — read it aloud' },
+                ]}
+              />
+            </Setting>
+          )}
+        </div>
+      </Section>
+    </>
+  );
 };
 
 export const JarvisAiTab: React.FC = () => {
@@ -92,33 +347,52 @@ export const JarvisAiTab: React.FC = () => {
 
   return (
     <div className="space-y-6">
-      {/* Summary */}
-      <section className="ms-panel p-5">
-        <header className="set-tab-head flex-col md:flex-row md:items-start justify-between">
-          <div className="flex items-start gap-3 min-w-0">
-            <span className="set-tab-icon">
-              <Bot className="w-5 h-5" />
-            </span>
-            <div className="min-w-0">
-              <h2 className="set-tab-title flex items-center gap-2 flex-wrap">
-                Jarvis AI providers
-                <span className="text-[10px] font-bold uppercase tracking-widest text-indigo-600 bg-indigo-50 border border-indigo-100 rounded-full px-2 py-0.5">
-                  CAG engine
-                </span>
-              </h2>
-              <p className="set-tab-sub max-w-xl">
-                Jarvis understands any phrasing through tool calling. Providers are tried in priority order and
-                fail over automatically on rate limits, so one free tier running dry never stops the assistant.
-              </p>
-            </div>
-          </div>
-          <div className="set-inset flex items-center gap-2 text-xs font-semibold text-ds-ink-soft shrink-0">
-            <Zap className={`w-4 h-4 ${active.length ? 'text-emerald-600' : 'text-amber-500'}`} />
-            {active.length
-              ? `${active.length} active · ${active.map((p) => p.name).join(' → ')}`
-              : 'No provider configured'}
+      {/* Voice first: it is what the operator came here to switch on. */}
+      <section className="ms-panel p-6">
+        <header className="set-tab-head">
+          <span className="set-tab-icon">
+            <Bot className="w-5 h-5" />
+          </span>
+          <div className="min-w-0">
+            <h2 className="set-tab-title">Jarvis AI</h2>
+            <p className="set-tab-sub">
+              The voice assistant and the models that answer it. Voice settings apply to this device; provider
+              keys are held by the desktop app and never enter the page.
+            </p>
           </div>
         </header>
+
+        <div className="set-stack">
+          <VoiceSettings />
+        </div>
+      </section>
+
+      {/* Providers */}
+      <section className="ms-panel p-6">
+        <header className="set-tab-head flex-col md:flex-row md:items-start justify-between">
+          <div className="min-w-0">
+            <h2 className="set-tab-title flex items-center gap-2 flex-wrap">
+              Providers
+              <span className="text-[10px] font-bold uppercase tracking-widest text-indigo-600 bg-indigo-50 border border-indigo-100 rounded-full px-2 py-0.5">
+                Tool calling
+              </span>
+            </h2>
+            <p className="set-tab-sub max-w-xl">
+              Tried in priority order. A rate limit or server error moves to the next enabled provider inside the
+              same request, so one free tier running dry never stops the assistant.
+            </p>
+          </div>
+          <div className="shrink-0">
+            {active.length ? (
+              <StatusChip tone="settled" dot>
+                {active.length} active · {active.map((p) => p.name).join(' → ')}
+              </StatusChip>
+            ) : (
+              <StatusChip tone="due" dot>No provider configured</StatusChip>
+            )}
+          </div>
+        </header>
+
         <div className="mt-4 grid grid-cols-1 sm:grid-cols-3 gap-3 text-[11px]">
           <div className="set-inset flex items-start gap-2">
             <ShieldCheck className="w-4 h-4 text-emerald-600 shrink-0" />
@@ -133,157 +407,160 @@ export const JarvisAiTab: React.FC = () => {
             <span className="text-slate-600"><strong className="text-slate-900">No phrase lists.</strong> Intent comes from the model’s tool calls, not keyword matching.</span>
           </div>
         </div>
-      </section>
 
-      {/* Provider cards */}
-      <div className="grid grid-cols-1 gap-4">
-        {providers.map((p) => {
-          const meta = META[p.id];
-          const configured = p.hasKey;
-          const result = results[p.id];
-          return (
-            <section key={p.id} className={`bg-white rounded-2xl border shadow-2xs overflow-hidden ${p.enabled && configured ? 'border-emerald-200' : 'border-slate-200'}`}>
-              <div className={`bg-gradient-to-r ${meta.accent} px-5 py-4 border-b border-inherit`}>
-                <div className="flex flex-wrap items-center justify-between gap-3">
-                  <div className="flex items-center gap-3 min-w-0">
-                    <span className={`w-2.5 h-2.5 rounded-full shrink-0 ${p.enabled && configured ? 'bg-emerald-500' : configured ? 'bg-amber-400' : 'bg-slate-300'}`} />
-                    <div className="min-w-0">
-                      <h3 className="text-sm font-bold text-slate-900 flex items-center gap-2">
-                        {p.name}
-                        <span className="text-[10px] font-bold uppercase tracking-widest text-slate-500 bg-white/70 border border-slate-200 rounded-full px-2 py-0.5">
-                          priority {p.priority}
-                        </span>
-                      </h3>
-                      <p className="text-[11px] text-slate-600 truncate">{meta.tagline}</p>
+        <div className="mt-5 grid grid-cols-1 gap-4">
+          {providers.map((p) => {
+            const meta = META[p.id];
+            const configured = p.hasKey;
+            const result = results[p.id];
+            return (
+              <section key={p.id} className={`bg-white rounded-2xl border shadow-2xs overflow-hidden ${p.enabled && configured ? 'border-emerald-200' : 'border-slate-200'}`}>
+                <div className={`bg-gradient-to-r ${meta.accent} px-5 py-4 border-b border-inherit`}>
+                  <div className="flex flex-wrap items-center justify-between gap-3">
+                    <div className="flex items-center gap-3 min-w-0">
+                      <span className={`w-2.5 h-2.5 rounded-full shrink-0 ${p.enabled && configured ? 'bg-emerald-500' : configured ? 'bg-amber-400' : 'bg-slate-300'}`} />
+                      <div className="min-w-0">
+                        <h3 className="text-sm font-bold text-slate-900 flex items-center gap-2">
+                          {p.name}
+                          <span className="text-[10px] font-bold uppercase tracking-widest text-slate-500 bg-white/70 border border-slate-200 rounded-full px-2 py-0.5">
+                            priority {p.priority}
+                          </span>
+                        </h3>
+                        <p className="text-[11px] text-slate-600 truncate">{meta.tagline}</p>
+                      </div>
                     </div>
-                  </div>
-                  <label className="flex items-center gap-2 text-xs font-semibold text-slate-700 cursor-pointer select-none">
-                    <input
-                      type="checkbox"
-                      checked={p.enabled}
-                      onChange={(e) => { setProviderEnabled(p.id, e.target.checked); refresh(); }}
-                      className="w-4 h-4 rounded border-slate-300 text-indigo-600 focus:ring-indigo-500"
-                    />
-                    Enabled
-                  </label>
-                </div>
-              </div>
-
-              <div className="p-5 space-y-4">
-                {/* API key */}
-                <div>
-                  <label className="block text-[11px] font-bold uppercase tracking-widest text-slate-500 mb-1.5" htmlFor={`key-${p.id}`}>
-                    API key
-                  </label>
-                  <div className="flex flex-col sm:flex-row gap-2">
-                    <div className="relative flex-1">
-                      <KeyRound className="w-4 h-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2" />
+                    <label className="flex items-center gap-2 text-xs font-semibold text-slate-700 cursor-pointer select-none">
                       <input
-                        id={`key-${p.id}`}
-                        type={reveal[p.id] ? 'text' : 'password'}
-                        value={drafts[p.id] ?? ''}
-                        onChange={(e) => setDrafts((d) => ({ ...d, [p.id]: e.target.value }))}
-                        placeholder={configured ? 'A key is saved on this device — enter a new one to replace it' : 'Paste the provider API key'}
-                        autoComplete="off"
-                        spellCheck={false}
-                        className="w-full h-10 pl-9 pr-10 rounded-xl border border-slate-300 bg-white text-xs text-slate-900 placeholder:text-slate-400 focus:outline-none focus:ring-2 focus:ring-indigo-500/30 focus:border-indigo-400"
+                        type="checkbox"
+                        checked={p.enabled}
+                        onChange={(e) => { setProviderEnabled(p.id, e.target.checked); refresh(); }}
+                        className="w-4 h-4 rounded border-slate-300 text-indigo-600 focus:ring-indigo-500"
                       />
-                      <button
-                        type="button"
-                        onClick={() => setReveal((r) => ({ ...r, [p.id]: !r[p.id] }))}
-                        aria-label={reveal[p.id] ? 'Hide key' : 'Show key'}
-                        className="absolute right-2 top-1/2 -translate-y-1/2 p-1.5 rounded-lg text-slate-400 hover:text-slate-700 hover:bg-slate-100 cursor-pointer"
-                      >
-                        {reveal[p.id] ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
-                      </button>
-                    </div>
-                    <button
-                      type="button"
-                      onClick={() => void saveKey(p.id)}
-                      disabled={!(drafts[p.id] ?? '').trim()}
-                      className="h-10 px-4 rounded-xl bg-slate-900 text-white text-xs font-bold hover:bg-slate-800 disabled:opacity-40 disabled:cursor-not-allowed cursor-pointer inline-flex items-center justify-center gap-1.5"
-                    >
-                      <CheckCircle2 className="w-4 h-4" /> Save key
-                    </button>
-                    {configured && (
-                      <button
-                        type="button"
-                        onClick={() => void clearKey(p.id)}
-                        className="h-10 px-3 rounded-xl border border-slate-300 text-slate-600 text-xs font-semibold hover:bg-slate-50 cursor-pointer"
-                      >
-                        Clear
-                      </button>
-                    )}
+                      Enabled
+                    </label>
                   </div>
                 </div>
 
-                {/* Model + base URL */}
-                <div className={`grid grid-cols-1 ${p.id === 'custom' ? 'sm:grid-cols-2' : ''} gap-4`}>
+                <div className="p-5 space-y-4">
+                  {/* API key */}
                   <div>
-                    <label className="block text-[11px] font-bold uppercase tracking-widest text-slate-500 mb-1.5" htmlFor={`model-${p.id}`}>
-                      Model
+                    <label className="block text-[11px] font-bold uppercase tracking-widest text-slate-500 mb-1.5" htmlFor={`key-${p.id}`}>
+                      API key
                     </label>
-                    <input
-                      id={`model-${p.id}`}
-                      type="text"
-                      value={p.model}
-                      onChange={(e) => { setProviderModel(p.id, e.target.value); refresh(); }}
-                      placeholder="model id"
-                      spellCheck={false}
-                      className="w-full h-10 px-3 rounded-xl border border-slate-300 bg-white text-xs font-mono text-slate-900 placeholder:text-slate-400 focus:outline-none focus:ring-2 focus:ring-indigo-500/30 focus:border-indigo-400"
-                    />
+                    <div className="flex flex-col sm:flex-row gap-2">
+                      <div className="relative flex-1">
+                        <KeyRound className="w-4 h-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2" />
+                        <input
+                          id={`key-${p.id}`}
+                          type={reveal[p.id] ? 'text' : 'password'}
+                          value={drafts[p.id] ?? ''}
+                          onChange={(e) => setDrafts((d) => ({ ...d, [p.id]: e.target.value }))}
+                          placeholder={configured ? 'A key is saved on this device — enter a new one to replace it' : 'Paste the provider API key'}
+                          autoComplete="off"
+                          spellCheck={false}
+                          className="w-full h-10 pl-9 pr-10 rounded-xl border border-slate-300 bg-white text-xs text-slate-900 placeholder:text-slate-400 focus:outline-none focus:ring-2 focus:ring-indigo-500/30 focus:border-indigo-400"
+                        />
+                        <button
+                          type="button"
+                          onClick={() => setReveal((r) => ({ ...r, [p.id]: !r[p.id] }))}
+                          aria-label={reveal[p.id] ? 'Hide key' : 'Show key'}
+                          className="absolute right-2 top-1/2 -translate-y-1/2 p-1.5 rounded-lg text-slate-400 hover:text-slate-700 hover:bg-slate-100 cursor-pointer"
+                        >
+                          {reveal[p.id] ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
+                        </button>
+                      </div>
+                      <button
+                        type="button"
+                        onClick={() => void saveKey(p.id)}
+                        disabled={!(drafts[p.id] ?? '').trim()}
+                        className="h-10 px-4 rounded-xl bg-slate-900 text-white text-xs font-bold hover:bg-slate-800 disabled:opacity-40 disabled:cursor-not-allowed cursor-pointer inline-flex items-center justify-center gap-1.5"
+                      >
+                        <CheckCircle2 className="w-4 h-4" /> Save key
+                      </button>
+                      {configured && (
+                        <button
+                          type="button"
+                          onClick={() => void clearKey(p.id)}
+                          className="h-10 px-3 rounded-xl border border-slate-300 text-slate-600 text-xs font-semibold hover:bg-slate-50 cursor-pointer"
+                        >
+                          Clear
+                        </button>
+                      )}
+                    </div>
                   </div>
-                  {p.id === 'custom' && (
+
+                  {/* Model + base URL */}
+                  <div className={`grid grid-cols-1 ${p.id === 'custom' ? 'sm:grid-cols-2' : ''} gap-4`}>
                     <div>
-                      <label className="block text-[11px] font-bold uppercase tracking-widest text-slate-500 mb-1.5" htmlFor={`url-${p.id}`}>
-                        Base URL
+                      <label className="block text-[11px] font-bold uppercase tracking-widest text-slate-500 mb-1.5" htmlFor={`model-${p.id}`}>
+                        Model
                       </label>
                       <input
-                        id={`url-${p.id}`}
-                        type="url"
-                        value={p.baseUrl}
-                        onChange={(e) => { setProviderBaseUrl(p.id, e.target.value); refresh(); }}
-                        placeholder="https://host/v1"
+                        id={`model-${p.id}`}
+                        type="text"
+                        value={p.model}
+                        onChange={(e) => { setProviderModel(p.id, e.target.value); refresh(); }}
+                        placeholder="model id"
                         spellCheck={false}
                         className="w-full h-10 px-3 rounded-xl border border-slate-300 bg-white text-xs font-mono text-slate-900 placeholder:text-slate-400 focus:outline-none focus:ring-2 focus:ring-indigo-500/30 focus:border-indigo-400"
                       />
                     </div>
+                    {p.id === 'custom' && (
+                      <div>
+                        <label className="block text-[11px] font-bold uppercase tracking-widest text-slate-500 mb-1.5" htmlFor={`url-${p.id}`}>
+                          Base URL
+                        </label>
+                        <input
+                          id={`url-${p.id}`}
+                          type="url"
+                          value={p.baseUrl}
+                          onChange={(e) => { setProviderBaseUrl(p.id, e.target.value); refresh(); }}
+                          placeholder="https://host/v1"
+                          spellCheck={false}
+                          className="w-full h-10 px-3 rounded-xl border border-slate-300 bg-white text-xs font-mono text-slate-900 placeholder:text-slate-400 focus:outline-none focus:ring-2 focus:ring-indigo-500/30 focus:border-indigo-400"
+                        />
+                      </div>
+                    )}
+                  </div>
+
+                  {/* Hint + test */}
+                  <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 pt-1">
+                    <p className="text-[11px] text-slate-500 max-w-xl">{meta.hint}</p>
+                    <button
+                      type="button"
+                      onClick={() => void runTest(p.id)}
+                      disabled={!configured || testing === p.id}
+                      className="h-9 px-3.5 rounded-xl border border-slate-300 text-slate-700 text-xs font-bold hover:bg-slate-50 disabled:opacity-40 disabled:cursor-not-allowed cursor-pointer inline-flex items-center gap-1.5 shrink-0"
+                    >
+                      {testing === p.id ? <Loader2 className="w-4 h-4 animate-spin" /> : <PlugZap className="w-4 h-4" />}
+                      {testing === p.id ? 'Testing…' : 'Test connection'}
+                    </button>
+                  </div>
+
+                  {result && (
+                    <div className={`flex items-start gap-2 rounded-xl border p-3 text-[11px] font-semibold ${
+                      result.ok
+                        ? 'border-emerald-200 bg-emerald-50 text-emerald-800'
+                        : 'border-red-200 bg-red-50 text-red-800'
+                    }`}>
+                      {result.ok ? <CheckCircle2 className="w-4 h-4 shrink-0" /> : <TriangleAlert className="w-4 h-4 shrink-0" />}
+                      <span>{result.ok ? 'Connected — the model answered.' : ERROR_TEXT[result.error ?? 'network_error']}</span>
+                    </div>
                   )}
                 </div>
+              </section>
+            );
+          })}
+        </div>
+      </section>
 
-                {/* Hint + test */}
-                <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 pt-1">
-                  <p className="text-[11px] text-slate-500 max-w-xl">{meta.hint}</p>
-                  <button
-                    type="button"
-                    onClick={() => void runTest(p.id)}
-                    disabled={!configured || testing === p.id}
-                    className="h-9 px-3.5 rounded-xl border border-slate-300 text-slate-700 text-xs font-bold hover:bg-slate-50 disabled:opacity-40 disabled:cursor-not-allowed cursor-pointer inline-flex items-center gap-1.5 shrink-0"
-                  >
-                    {testing === p.id ? <Loader2 className="w-4 h-4 animate-spin" /> : <PlugZap className="w-4 h-4" />}
-                    {testing === p.id ? 'Testing…' : 'Test connection'}
-                  </button>
-                </div>
-
-                {result && (
-                  <div className={`flex items-start gap-2 rounded-xl border p-3 text-[11px] font-semibold ${
-                    result.ok
-                      ? 'border-emerald-200 bg-emerald-50 text-emerald-800'
-                      : 'border-red-200 bg-red-50 text-red-800'
-                  }`}>
-                    {result.ok ? <CheckCircle2 className="w-4 h-4 shrink-0" /> : <TriangleAlert className="w-4 h-4 shrink-0" />}
-                    <span>{result.ok ? 'Connected — the model answered.' : ERROR_TEXT[result.error ?? 'network_error']}</span>
-                  </div>
-                )}
-              </div>
-            </section>
-          );
-        })}
-      </div>
-
-      <p className="text-[11px] text-slate-500">
-        Voice input uses Groq Whisper when a Groq key is set. Without it, the assistant falls back to on-device speech
-        recognition where available. Nothing here is sent anywhere except the provider you enable.
+      <p className="flex items-start gap-2 text-[11px] text-slate-500">
+        <Zap className="mt-0.5 h-3.5 w-3.5 shrink-0 text-slate-400" />
+        <span>
+          Without a provider key Jarvis still answers navigation and balance questions offline, but writes, spoken
+          input and free-form phrasing need a model. Every AI action it performs is recorded under Settings → Jarvis
+          Audit.
+        </span>
       </p>
     </div>
   );
