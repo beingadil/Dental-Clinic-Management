@@ -364,6 +364,33 @@ describe('BillingReportsView monthly statement', () => {
     expect(figure(march, beta, 'Remaining')).toBe('PKR 12,000 Dr');
   });
 
+  it('narrows to the exact days when the window is not a whole month', async () => {
+    /* "5 Mar → 31 Mar" is a period, not a month selection: the 25,000 invoice
+       (2 Mar) and the 15,000 settlement (4 Mar) fall outside it, while the
+       3,000 credit note (15 Mar) falls inside. The opening balance still
+       carries everything posted before the first date. */
+    await selectWindow('2026-03-05', '2026-03-31');
+
+    expect(tables()).toHaveLength(1);
+    expect(screen.getByRole('heading', { name: 'Mar 5, 2026 — Mar 31, 2026' })).toBeTruthy();
+
+    const [period] = tables();
+    const noor = clinicRow(period);
+    expect(figure(period, noor, 'Cases')).toBe('0');
+    expect(figure(period, noor, 'Billed (Dr)')).toBe('PKR 0');
+    expect(figure(period, noor, 'Received')).toBe('PKR 3,000');
+    expect(figure(period, noor, 'Remaining')).toBe('PKR 37,000 Dr');
+
+    const total = within(period).getByText('Period total').closest('tr') as HTMLElement;
+    expect(figure(period, total, 'Received')).toBe('PKR 3,000');
+    // Al-Noor 37,000 + Beta Dental's 12,000 carried from February.
+    expect(figure(period, total, 'Remaining')).toBe('PKR 49,000 Dr');
+
+    // The scope strip counts days for a period, not months.
+    expect(screen.getByText('Days covered')).toBeTruthy();
+    expect(screen.queryByText('March 2026')).toBeNull();
+  });
+
   it('exports the same closing balance to Excel', async () => {
     fireEvent.click(screen.getByLabelText('Export the monthly statement as an Excel workbook'));
     await waitFor(() => expect(saveFile).toHaveBeenCalledTimes(1));

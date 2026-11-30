@@ -4,6 +4,8 @@ import {
   buildMonthlyStatements,
   formatMonthLabel,
   windowMonthlyStatements,
+  rangeStatement,
+  rangeMonthKey,
 } from '../../src/services/monthlyStatement';
 import { buildLabFinancialSummary, buildLedgerEntries } from '../../src/services/ledgerDomain';
 import { roundMoney } from '../../src/services/financeDomain';
@@ -384,5 +386,76 @@ describe('formatMonthLabel', () => {
 
   it('names the consolidated block All Time rather than a month', () => {
     expect(formatMonthLabel(ALL_TIME_MONTH)).toBe('All Time');
+  });
+
+  it('reads a day window back as the two dates it covers', () => {
+    expect(formatMonthLabel(rangeMonthKey('2026-11-07', '2026-11-30'))).toBe(
+      'Nov 7, 2026 — Nov 30, 2026'
+    );
+  });
+});
+
+/**
+ * A day window — "7 Nov → today" — is the case the month statement could not
+ * answer: a month bucket cannot be split back into days, so the window is
+ * walked from the ledger itself.
+ */
+describe('rangeStatement', () => {
+  const scope = [{ id: 'lab-1', name: 'Al-Noor Clinic' }];
+  const input = {
+    invoices: INVOICES,
+    advancePayments: ADVANCES,
+    accountAdjustments: ADJUSTMENTS,
+  };
+  const build = (from: string, to: string, clinics = scope, exclude?: string[]) =>
+    rangeStatement(input, { from, to, clinics, exclude });
+
+  it('counts only the cases and receipts dated inside the window', () => {
+    const [row] = build('2026-03-05', '2026-03-31')[0].rows;
+    /* The 25,000 invoice (2 Mar) and the 15,000 settlement (4 Mar) both fall
+       before the window; only the 3,000 credit note (15 Mar) moved inside it. */
+    expect(row.cases_billed).toBe(0);
+    expect(row.billed).toBe(0);
+    expect(row.collected).toBe(3000);
+  });
+
+  it('opens at the balance every posting before the first date leaves', () => {
+    const [row] = build('2026-03-05', '2026-03-31')[0].rows;
+    // 40,000 invoice - 10,000 advance + 25,000 invoice - 15,000 settlement.
+    expect(row.opening_balance).toBe(40000);
+    expect(row.closing_balance).toBe(37000);
+  });
+
+  it('keeps the advance wallet in step with the window', () => {
+    const [row] = build('2026-03-05', '2026-03-31')[0].rows;
+    // 10,000 deposited before the window, 5,000 of it applied inside (10 Mar).
+    expect(row.advance_applied).toBe(5000);
+    expect(row.advance_credit).toBe(5000);
+  });
+
+  it('agrees with the month statement when the window is a whole month', () => {
+    const [block] = build('2026-03-01', '2026-03-31');
+    const marchRow = march.rows.find((r) => r.lab_id === 'lab-1')!;
+    expect(block.totals.cases_billed).toBe(marchRow.cases_billed);
+    expect(block.totals.billed).toBe(marchRow.billed);
+    expect(block.totals.collected).toBe(marchRow.collected);
+    expect(block.totals.opening_balance).toBe(marchRow.opening_balance);
+    expect(block.totals.closing_balance).toBe(marchRow.closing_balance);
+  });
+
+  it('keeps a silent clinic as a zero row and drops the excluded ones', () => {
+    const rows = build('2026-03-05', '2026-03-31', [
+      ...scope,
+      { id: 'lab-2', name: 'Second Clinic' },
+    ])[0].rows;
+    const second = rows.find((r) => r.lab_id === 'lab-2')!;
+    expect(second.billed).toBe(0);
+    expect(second.opening_balance).toBe(0);
+
+    expect(build('2026-03-05', '2026-03-31', scope, ['lab-1'])).toEqual([]);
+  });
+
+  it('has no statement when the window is unbounded on both sides', () => {
+    expect(build('', '')).toEqual([]);
   });
 });

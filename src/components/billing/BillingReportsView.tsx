@@ -16,6 +16,7 @@ import {
   buildMonthlyStatements,
   filterMonthlyStatements,
   windowMonthlyStatements,
+  rangeStatement,
   formatMonthLabel,
   monthlyStatementWorkbook,
   statementColumns,
@@ -59,6 +60,23 @@ const monthEndOf = (month: string) => {
   const [year, monthNumber] = month.split('-').map(Number);
   const days = new Date(year, monthNumber, 0).getDate();
   return `${month}-${String(days).padStart(2, '0')}`;
+};
+
+/** True when the window is exactly whole months, so the month statement (rather
+    than a day-exact period) is what the operator asked for. A window that starts
+    mid-month — "7 Nov → today" — is a period, not a month selection. */
+const isMonthAligned = (from: string, to: string) => {
+  if (!from || !to) return false;
+  return from.slice(8, 10) === '01' && to === monthEndOf(to.slice(0, 7));
+};
+
+/** Calendar days a window covers, inclusive. 0 when the window is not usable. */
+const daysBetween = (from: string, to: string) => {
+  if (!from) return 0;
+  const start = Date.parse(`${from}T00:00:00`);
+  const end = Date.parse(`${to || from}T00:00:00`);
+  if (!Number.isFinite(start) || !Number.isFinite(end) || end < start) return 0;
+  return Math.round((end - start) / 86_400_000) + 1;
 };
 
 /** The period a set of statement months covers, for the document cover. A
@@ -239,17 +257,47 @@ export const BillingReportsView: React.FC<BillingReportsViewProps> = ({
      a month is a position, so a clinic that raised or paid nothing in the
      window still shows the balance it carries into it. The window decides the
      months only — it never rewrites a running balance. */
+  /* A window that is not whole months is a PERIOD: the statement then walks the
+     exact days the operator picked, so "7 Nov → today" counts the cases raised
+     and the money received between those two dates — not the whole of November.
+     A month-aligned window keeps the month statement, where each month opens
+     where the last one closed. */
+  const partialWindow = Boolean(reportFrom || reportTo) && !isMonthAligned(reportFrom, reportTo);
+
   const displayedBlocks = useMemo(
     () =>
-      windowMonthlyStatements(visibleBlocks, {
-        from: reportFrom,
-        to: reportTo,
-        clinics: inScopeClinics,
-      }),
-    [visibleBlocks, reportFrom, reportTo, inScopeClinics]
+      partialWindow
+        ? rangeStatement(
+            { invoices, advancePayments, accountAdjustments, labs },
+            { from: reportFrom, to: reportTo, clinics: scopeClinics, exclude: excludedLabIds },
+          )
+        : windowMonthlyStatements(visibleBlocks, {
+            from: reportFrom,
+            to: reportTo,
+            clinics: inScopeClinics,
+          }),
+    [
+      partialWindow,
+      invoices,
+      advancePayments,
+      accountAdjustments,
+      labs,
+      scopeClinics,
+      excludedLabIds,
+      visibleBlocks,
+      reportFrom,
+      reportTo,
+      inScopeClinics,
+    ]
   );
 
   const allTime = !reportFrom && !reportTo;
+
+  /** Days in a day-exact window, for the scope strip. */
+  const windowDays = useMemo(
+    () => (partialWindow ? daysBetween(reportFrom, reportTo) : 0),
+    [partialWindow, reportFrom, reportTo]
+  );
 
   /** The whole statement in one line, for the scope on screen. The Closing
       Balance figure is NOT summed across months — a closing balance repeats
@@ -416,7 +464,7 @@ export const BillingReportsView: React.FC<BillingReportsViewProps> = ({
           ...visibleColumns.slice(1).map((c) => figureFor(c, r)),
         ]),
         totals: [
-          'MONTH TOTAL',
+          partialWindow ? 'PERIOD TOTAL' : 'MONTH TOTAL',
           ...visibleColumns.slice(1).map((c) => figureFor(c, totals)),
         ],
         headline: [
@@ -458,7 +506,9 @@ export const BillingReportsView: React.FC<BillingReportsViewProps> = ({
     const stamp = displayedBlocks.length
       ? displayedBlocks[0].month === ALL_TIME_MONTH
         ? 'All_Time'
-        : displayedBlocks[0].month
+        : partialWindow
+          ? `${reportFrom || 'start'}_to_${reportTo || 'today'}`
+          : displayedBlocks[0].month
       : 'none';
     const fileName = `Monthly_Statement_${stamp}.pdf`;
     return { fileName, pdf: result.pdf };
@@ -701,11 +751,18 @@ export const BillingReportsView: React.FC<BillingReportsViewProps> = ({
       {activeSubTab === 'monthly' && (
         <ReportShell
           title="Monthly statement of account"
-          description="Every figure dated to the month the money moved. Each month's closing balance carries into the next month's opening balance."
+          description={
+            partialWindow
+              ? `Every figure dated to the day the money moved, for the exact dates in the window (${formatMonthLabel(displayedBlocks[0]?.month || '')}). The balance brought forward is every posting before the first date.`
+              : "Every figure dated to the month the money moved. Each month's closing balance carries into the next month's opening balance."
+          }
           scope={[
             { label: 'Period', value: statementPeriodLabel(displayedBlocks) },
             { label: 'Clinics', value: scopeSummary },
-            { label: 'Months covered', value: String(statementTotals.months) },
+            {
+              label: partialWindow ? 'Days covered' : 'Months covered',
+              value: String(partialWindow ? windowDays : statementTotals.months),
+            },
             {
               label: 'Person',
               value:
@@ -814,7 +871,11 @@ export const BillingReportsView: React.FC<BillingReportsViewProps> = ({
                     tfoot={
                       <tr className="border-t-2 border-slate-300 bg-white font-bold text-[11px] uppercase tracking-wider text-slate-600">
                         <td className="ds-sticky-col py-2.5 px-3">
-                          {block.month === ALL_TIME_MONTH ? 'Statement total' : 'Month total'}
+                          {block.month === ALL_TIME_MONTH
+                            ? 'Statement total'
+                            : partialWindow
+                              ? 'Period total'
+                              : 'Month total'}
                         </td>
                         {visibleColumns.slice(1).map((c) => (
                           <td

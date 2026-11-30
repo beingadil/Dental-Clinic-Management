@@ -141,6 +141,11 @@ export const isAdvanceAppliedPayment = (p: PaymentRecord): boolean =>
 /** Human month label, e.g. '2026-03' â†’ 'March 2026'. */
 export const formatMonthLabel = (month: string): string => {
   if (month === ALL_TIME_MONTH) return 'All Time';
+  if (month.startsWith(RANGE_MONTH_PREFIX)) {
+    const [from, to] = month.slice(RANGE_MONTH_PREFIX.length).split(':');
+    if (from && to && from !== to) return `${formatDayLabel(from)} — ${formatDayLabel(to)}`;
+    return formatDayLabel(from || to || '');
+  }
   const [y, m] = month.split('-').map(Number);
   if (!y || !m) return month;
   return new Date(y, m - 1, 1).toLocaleDateString('en-US', { month: 'long', year: 'numeric' });
@@ -569,6 +574,197 @@ export const windowMonthlyStatements = (
   });
 
   return out.reverse(); // newest first, like every other report tab
+};
+
+/* ---------- a precise day window ---------- */
+
+/**
+ * A day-window block's period key. It cannot collide with a 'YYYY-MM' month,
+ * and `formatMonthLabel` reads the two dates back out of it.
+ */
+export const RANGE_MONTH_PREFIX = 'range:';
+
+export const rangeMonthKey = (from: string, to: string): string =>
+  `${RANGE_MONTH_PREFIX}${from}:${to}`;
+
+/** 'YYYY-MM-DD' → '7 Nov 2026'. */
+const formatDayLabel = (day: string): string => {
+  const [y, m, d] = day.split('-').map(Number);
+  if (!y || !m || !d) return day;
+  return new Date(y, m - 1, d).toLocaleDateString('en-US', {
+    day: 'numeric',
+    month: 'short',
+    year: 'numeric',
+  });
+};
+
+/**
+ * The statement over an exact day window — "7 Nov → today".
+ *
+ * A month window prints whole months because a month is a POSITION: it opens
+ * where the last one closed. A day window has to keep that promise at day
+ * resolution, so nothing here is derived from the month buckets (a bucket
+ * cannot be split back into days). Instead the ledger engine is walked once in
+ * posting order:
+ *
+ *  · every posting BEFORE `from` carries the opening balance and the advance
+ *    wallet — the same carrying chain the monthly statement walks;
+ *  · every posting inside the window is FLOW: invoices raised become Cases and
+ *    Billed, every credit becomes Received, notes and adjustments keep their
+ *    own columns;
+ *  · the closing balance is the opening plus the window's own flows, so it is
+ *    still the ledger's balance at the window's last posting.
+ *
+ * Rows are the scope's whole roster, exactly like `windowMonthlyStatements`: a
+ * clinic that traded nothing in the window shows its balance and zeroes, not a
+ * missing row.
+ */
+export const rangeStatement = (
+  input: {
+    invoices: Invoice[];
+    advancePayments: AdvancePayment[];
+    accountAdjustments: AccountAdjustment[];
+    labs?: Pick<
+      DentalLab,
+      'id' | 'name' | 'opening_balance' | 'opening_balance_type' | 'created_at'
+    >[];
+  },
+  window: {
+    /** 'YYYY-MM-DD'; '' = unbounded on that side. */
+    from: string;
+    to: string;
+    /** Every clinic that belongs in the statement, traded or not. */
+    clinics: Pick<DentalLab, 'id' | 'name'>[];
+    /** Clinic ids the operator has taken out of the statement. */
+    exclude?: string[];
+  },
+): MonthlyStatementBlock[] => {
+  const from = (window.from || '').slice(0, 10);
+  const to = (window.to || '').slice(0, 10);
+  if (!from && !to) return [];
+
+  const postings: LedgerEntry[] = [...buildLedgerEntries(input)].reverse();
+  const dayOf = (value?: string) => (value || '').slice(0, 10);
+  const beforeWindow = (day: string) => Boolean(from) && (!day || day < from);
+  const inWindow = (day: string) => {
+    if (!day) return false;
+    if (from && day < from) return false;
+    if (to && day > to) return false;
+    return true;
+  };
+
+  /* Names: the live clinic record wins so a rename shows through; a clinic that
+     only exists in history keeps the name its rows carry. */
+  const names = new Map<string, string>();
+  (input.labs || []).forEach((l) => {
+    if (l?.id) names.set(l.id, l.name || 'Dental Clinic');
+  });
+  (window.clinics || []).forEach((c) => {
+    if (c?.id) names.set(c.id, c.name || names.get(c.id) || 'Dental Clinic');
+  });
+
+  const flows = new Map<string, FlowBucket & { lab_name: string }>();
+  const flowFor = (labId: string, labName?: string) => {
+    let flow = flows.get(labId);
+    if (!flow) {
+      flow = { lab_name: labName || names.get(labId) || 'Dental Clinic', ...emptyFlow() };
+      flows.set(labId, flow);
+    }
+    if (labName && labName !== 'Dental Clinic') flow.lab_name = labName;
+    return flow;
+  };
+
+  /* Advance applications are 0/0 memos in the ledger (the deposit already
+     carried the credit), so they are walked from the invoice payment rows —
+     inside the window for "Advance Used", before it for the wallet's opening. */
+  const applied = new Map<string, number>();
+  const priorApplied = new Map<string, number>();
+  (input.invoices || []).forEach((inv) => {
+    (inv?.payments || []).forEach((p) => {
+      if (!isAdvanceAppliedPayment(p)) return;
+      const day = dayOf(p.payment_date || inv.created_at);
+      const labId = p.lab_id || inv.lab_id;
+      if (inWindow(day)) {
+        flowFor(labId, p.lab_name || inv.lab_name);
+        applied.set(labId, (applied.get(labId) || 0) + (p.amount || 0));
+      } else if (beforeWindow(day)) {
+        priorApplied.set(labId, (priorApplied.get(labId) || 0) + (p.amount || 0));
+      }
+    });
+  });
+
+  const priorClosing = new Map<string, number>();
+  const priorDeposits = new Map<string, number>();
+
+  postings.forEach((entry) => {
+    const day = dayOf(entry.date);
+    if (!inWindow(day)) {
+      if (!beforeWindow(day)) return; // after the window: irrelevant to it
+      priorClosing.set(entry.lab_id, (priorClosing.get(entry.lab_id) || 0) + entry.debit - entry.credit);
+      if (entry.entry_type === 'advance_payment' && entry.credit > 0) {
+        priorDeposits.set(entry.lab_id, (priorDeposits.get(entry.lab_id) || 0) + entry.credit);
+      }
+      return;
+    }
+
+    const flow = flowFor(entry.lab_id, entry.lab_name);
+    if (entry.debit > 0 && entry.credit === 0) {
+      if (entry.entry_type === 'invoice') {
+        flow.cases_billed += 1;
+        flow.billed += entry.debit;
+      } else {
+        flow.debit_adjustments += entry.debit;
+      }
+    }
+    if (entry.credit > 0 && entry.debit === 0) {
+      /* The ledger's Credit column verbatim, exactly as the monthly builder
+         reads it — a settlement, a deposit, a credit note or an opening
+         credit all land in `collected`. */
+      flow.collected += entry.credit;
+      if (entry.entry_type === 'advance_payment') flow.advance_received += entry.credit;
+      else if (entry.entry_type === 'credit_note') flow.credit_notes += entry.credit;
+    }
+  });
+
+  const drop = new Set(window.exclude || []);
+  const ids = new Set<string>([...names.keys(), ...flows.keys(), ...priorClosing.keys()]);
+
+  const rows: MonthlyClinicRow[] = Array.from(ids)
+    .filter((labId) => !drop.has(labId))
+    .map((labId) => {
+      const flow = flows.get(labId) || {
+        lab_name: names.get(labId) || 'Dental Clinic',
+        ...emptyFlow(),
+      };
+      const opening_balance = roundMoney(priorClosing.get(labId) || 0);
+      const advance_applied = roundMoney(applied.get(labId) || 0);
+      const priorWallet = roundMoney(
+        (priorDeposits.get(labId) || 0) - (priorApplied.get(labId) || 0),
+      );
+
+      return {
+        lab_id: labId,
+        lab_name: flow.lab_name || names.get(labId) || 'Dental Clinic',
+        cases_billed: flow.cases_billed,
+        billed: roundMoney(flow.billed),
+        collected: roundMoney(flow.collected),
+        advance_received: roundMoney(flow.advance_received),
+        advance_applied,
+        credit_notes: roundMoney(flow.credit_notes),
+        debit_adjustments: roundMoney(flow.debit_adjustments),
+        opening_balance,
+        closing_balance: roundMoney(
+          opening_balance + flow.billed + flow.debit_adjustments - flow.collected,
+        ),
+        advance_credit: roundMoney(
+          Math.max(0, priorWallet + flow.advance_received - advance_applied),
+        ),
+      };
+    });
+
+  if (rows.length === 0) return [];
+  rows.sort((a, b) => b.billed - a.billed || a.lab_name.localeCompare(b.lab_name));
+  return [{ month: rangeMonthKey(from, to), rows, totals: totalsOf(rows) }];
 };
 
 /** The statement's columns, declared once. */
