@@ -4,6 +4,7 @@ import { can } from '../../services/permissions';
 import { DatePickerRange, todayISO } from '../common/DatePickerRange';
 import { EmptyState, DataTable, GlassSelect, Modal, usePagination } from '../common/ui';
 import { loadPersons, loadAssignments } from '../../services/persons';
+import { clinicIdsForPerson, OWNER_PERSON_ID, OWNER_PERSON_NAME } from '../../services/ownership';
 import { formatPKR } from '../../services/financeDomain';
 import {
   buildDailyLabReportPdf,
@@ -41,7 +42,7 @@ import {
  * that prints, so the browser's own print (Ctrl+P) produces the same sheet.
  */
 export const DailyReportView: React.FC = () => {
-  const { cases, invoices, advancePayments, brandingSettings, showToast, user } = useApp();
+  const { cases, invoices, advancePayments, labs, brandingSettings, showToast, user } = useApp();
 
   // Today by default: the report is a daily instrument first and foremost.
   const [from, setFrom] = useState<string>(() => todayISO());
@@ -53,6 +54,16 @@ export const DailyReportView: React.FC = () => {
   const [personFilter, setPersonFilter] = useState<string>('all');
   const [persons] = useState(() => loadPersons());
   const [assignments] = useState(() => loadAssignments());
+  /* Same list, same control as the monthly statement: everybody, the practice,
+     then the partners. */
+  const personOptions = useMemo(
+    () => [
+      { value: 'all', label: 'All persons' },
+      { value: OWNER_PERSON_ID, label: OWNER_PERSON_NAME },
+      ...persons.map((person) => ({ value: person.id, label: person.name })),
+    ],
+    [persons]
+  );
   /* No tick = every type. This is the ONLY filter the operator's question
      needs: "how much zirconia did each clinic send us this month" — and it has
      to take several answers at once ("zirconia and e.max"), because asking two
@@ -156,11 +167,12 @@ export const DailyReportView: React.FC = () => {
 
   const scopedCasesForReport = useMemo(() => {
     if (personFilter === 'all') return cases;
-    const keep = new Set(
-      Object.keys(assignments).filter((labId) => assignments[labId]?.personId === personFilter)
-    );
+    /* "Owner (default)" is the clinics with no partner, not an empty set: an
+       unlinked clinic is the practice's own, and the daily sheet has to be
+       able to show the owner's work the way it shows a partner's. */
+    const keep = clinicIdsForPerson(labs || [], assignments, personFilter);
     return cases.filter((c) => keep.has(c.lab_id));
-  }, [cases, personFilter, assignments]);
+  }, [cases, personFilter, assignments, labs]);
 
   const report = useMemo(
     () =>
@@ -387,17 +399,13 @@ export const DailyReportView: React.FC = () => {
             emptyLabel="All types"
             className="w-[288px] px-3 py-1.5 text-xs font-semibold text-slate-700"
           />
-          <select
+          <GlassSelect
             value={personFilter}
-            onChange={(e) => setPersonFilter(e.target.value)}
-            className="rounded-lg border border-slate-200 px-3 py-1.5 text-xs font-semibold text-slate-700 bg-white cursor-pointer"
-            aria-label="Filter by person"
-          >
-            <option value="all">All persons</option>
-            {persons.map((p) => (
-              <option key={p.id} value={p.id}>{p.name}</option>
-            ))}
-          </select>
+            onChange={setPersonFilter}
+            ariaLabel="Filter by person"
+            options={personOptions}
+            className="px-3 py-1.5 text-xs font-semibold text-slate-700 sm:w-52"
+          />
         </div>
         {/* The date window sits NEXT TO the export, because it is the
             export's window: you choose the period, then take the document for

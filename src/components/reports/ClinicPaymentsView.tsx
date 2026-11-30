@@ -18,8 +18,14 @@ import {
   HandCoins,
   Receipt,
   Building2,
+  FileDown,
+  Sheet,
 } from 'lucide-react';
 import { can } from '../../services/permissions';
+import { buildClinicPaymentsPdf, downloadPdf, type ClinicPaymentPdfRow } from '../../lib/pdf';
+import { buildXlsx, XL, type XlsxCell, type XlsxSheet } from '../../lib/xlsx';
+import { saveFile } from '../../lib/saveFile';
+import { getTodayStr } from '../../utils/dateUtils';
 
 /**
  * CLINIC PAYMENTS — the one place every money-shaped entry the lab posted
@@ -92,7 +98,7 @@ const isAdvanceAllocation = (payment: { payment_method?: string; payment_type?: 
 const dayOf = (value?: string): string => String(value || '').slice(0, 10);
 
 export const ClinicPaymentsView: React.FC = () => {
-  const { labs, invoices, advancePayments, accountAdjustments, cases, user } = useApp();
+  const { labs, invoices, advancePayments, accountAdjustments, cases, user, brandingSettings, showToast } = useApp();
 
   const [clinicId, setClinicId] = useState('');
   const [from, setFrom] = useState('');
@@ -266,6 +272,115 @@ export const ClinicPaymentsView: React.FC = () => {
     { id: 'adjustment', label: 'Adjustments' },
   ];
 
+  /* ---- the printed documents ----------------------------------------------
+   * Same window, same filters and same footings as the register on screen: the
+   * file an operator sends a clinic is the sheet they were reading.
+   */
+  const signedAmount = (row: PaymentRow): number =>
+    row.direction === 'in' ? row.amount : row.direction === 'out' ? -row.amount : row.memoSign === '+' ? row.amount : -row.amount;
+
+  const scopeLabel = clinicId
+    ? labs.find((lab) => lab.id === clinicId)?.name ?? 'Selected clinic'
+    : `All clinics (${labs.length})`;
+  const periodLabel = from || to ? `${from || 'earliest'} → ${to || 'latest'}` : 'All time';
+  const typeLabel = kind === 'all' ? 'All types' : KIND_FILTERS.find((f) => f.id === kind)?.label ?? 'Selected type';
+  const labName = brandingSettings?.lab_name || brandingSettings?.appName || 'Dental Lab';
+
+  const handleExportPDF = async () => {
+    const rows_: ClinicPaymentPdfRow[] = filtered.map((row) => ({
+      date: formatDate(row.date) || '—',
+      type: row.typeLabel,
+      voucher: row.voucher,
+      clinic: row.clinicName,
+      job: row.caseNumber || '',
+      method: row.method,
+      reference: row.reference || '',
+      recordedBy: row.recordedBy || '',
+      amount: `${row.direction === 'out' ? '−' : row.memoSign || ''}${formatPKR(row.amount)}`,
+      amountValue: signedAmount(row),
+    }));
+    const result = buildClinicPaymentsPdf(rows_, {
+      labName,
+      scopeLabel,
+      periodLabel,
+      typeLabel,
+      receivedLabel: formatPKR(totals.received),
+      refundsLabel: formatPKR(totals.refunds),
+      netLabel: formatPKR(totals.net),
+      operator: user?.name || '—',
+      generatedOn: getTodayStr(),
+    });
+    const fileName = `Clinic_Payments_${from || 'Beginning'}_${to || 'Present'}.pdf`.replace(
+      /[^A-Za-z0-9_.-]+/g,
+      '_'
+    );
+    try {
+      const outcome = await downloadPdf(fileName, result.pdf, 'PDF document');
+      if (outcome.status === 'error') {
+        showToast(`Could not save the PDF: ${outcome.message}`, 'error');
+      } else if (outcome.status === 'saved' && outcome.location === 'downloads') {
+        showToast('The register was saved to your Downloads folder.', 'success');
+      }
+    } catch (error: unknown) {
+      showToast(error instanceof Error ? error.message : 'Could not build the PDF.', 'error');
+    }
+  };
+
+  const handleExportExcel = async () => {
+    const titleRows: XlsxCell[][] = [
+      [{ value: 'Clinic payments', style: XL.totalLabel }],
+      [{ value: `Clinic: ${scopeLabel}` }],
+      [{ value: `Period: ${periodLabel}` }],
+      [{ value: `Type: ${typeLabel}` }],
+      [{ value: 'All amounts in PKR' }],
+      [{ value: '' }],
+    ];
+    const header = ['Date', 'Type', 'Voucher', 'Clinic', 'Job', 'Method', 'Reference', 'Recorded by', 'Amount'];
+    const sheets: XlsxSheet[] = [
+      {
+        name: 'Clinic payments',
+        rows: [
+          ...titleRows,
+          header.map((value) => ({ value, style: XL.header })),
+          ...filtered.map((row) => [
+            { value: row.date },
+            { value: row.typeLabel },
+            { value: row.voucher },
+            { value: row.clinicName },
+            { value: row.caseNumber },
+            { value: row.method },
+            { value: row.reference },
+            { value: row.recordedBy },
+            { value: Math.round(signedAmount(row)), style: XL.money },
+          ]),
+          [
+            { value: 'TOTAL', style: XL.totalLabel },
+            { value: `${filtered.length} entr${filtered.length === 1 ? 'y' : 'ies'}` },
+            { value: '' },
+            { value: '' },
+            { value: '' },
+            { value: '' },
+            { value: '' },
+            { value: `Received ${formatPKR(totals.received)} · Refunds ${formatPKR(totals.refunds)}` },
+            { value: Math.round(totals.net), style: XL.totalMoney },
+          ],
+        ],
+        widths: [12, 18, 14, 28, 12, 14, 16, 14, 14],
+        freezeRows: titleRows.length + 2,
+      },
+    ];
+    try {
+      const bytes = buildXlsx(sheets);
+      await saveFile('clinic-payments.xlsx', bytes, {
+        extension: 'xlsx',
+        mimeType: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
+        dialogTitle: 'Save clinic payments',
+      });
+    } catch (error: unknown) {
+      showToast(error instanceof Error ? error.message : 'Could not build the workbook.', 'error');
+    }
+  };
+
   const columns = useMemo<DataTableColumn<PaymentRow>[]>(() => [
     {
       header: (
@@ -395,6 +510,32 @@ export const ClinicPaymentsView: React.FC = () => {
         { label: 'Rows', value: String(filtered.length) },
         { label: 'Net', value: formatPKR(totals.net) },
       ]}
+      actions={
+        <>
+          {/* Same two exports as the statement and the daily sheet: the document
+              an operator sends a clinic, and the workbook for a spreadsheet. */}
+          <button
+            type="button"
+            onClick={handleExportExcel}
+            title="Export the register as an Excel workbook"
+            aria-label="Export clinic payments as an Excel workbook"
+            className="ds-glass-pill text-xs font-semibold"
+          >
+            <Sheet className="h-3.5 w-3.5 text-emerald-600" aria-hidden />
+            Export to Excel
+          </button>
+          <button
+            type="button"
+            onClick={handleExportPDF}
+            title="Download the register as an A4 PDF (selectable text, one page per sheet of entries)"
+            aria-label="Download clinic payments as a PDF"
+            className="ds-glass-pill text-xs font-bold"
+          >
+            <FileDown className="h-3.5 w-3.5" aria-hidden />
+            Export PDF
+          </button>
+        </>
+      }
     >
     <section className="space-y-4">
       {/* Search & filter bar */}

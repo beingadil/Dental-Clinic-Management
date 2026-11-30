@@ -1,3 +1,40 @@
+## [2.38.0] - 2026-11-30
+
+### Added
+- **Clinic Payments is printable.** The register gained the same two exports as
+  the statement and the daily sheet: an **A4 PDF** (vector, selectable text,
+  letterhead, repeated column headings, a TOTAL band carrying the net figure)
+  and an **Excel workbook**. Both print exactly the rows in the current window —
+  clinic, dates, type, search — so the file a clinic receives is the sheet that
+  was read.
+- **"Owner (default)" — the practice's own clinics.** A clinic with no partner
+  linked is the practice itself, not an unowned row: the monthly statement, the
+  daily lab report and the commission filter all offer `Owner (default)`, which
+  lists only the unlinked clinics and earns no commission. The Partners tab's
+  "Link a clinic" dialog can hand a clinic back to the owner as well as to a
+  partner.
+
+### Changed
+- **One month control across billing.** `Closings from` (Commission), `Closings
+  start` and `Month` (month-end closing) now use the new `MonthPicker` — a month
+  grid with year stepping, This/Last month chips and a typed month field —
+  instead of the browser's own month spinner.
+- **One dropdown language.** The person filter (statement and daily sheet), the
+  partner filter (commission) and every list in the Partners tab (rate scope,
+  clinic, partner-or-owner) are the app's glass dropdown: searchable on long
+  lists, grouped where it helps, with the owner and the partners kept apart.
+- `Paid on` in the payout dialog uses the app's single-date calendar picker.
+
+### Fixed
+- The statement's person filter now scopes the clinic roster, the on-screen
+  blocks, the PDF and the workbook — a partner's statement no longer re-lists
+  every other partner's clinic as zero rows.
+- **The Jarvis voice controls are back.** The AI microphone switch, always-on
+  listening and the spoken-reply settings (system voice, language, rate) now
+  sit at the top of Settings → Jarvis AI, above the provider keys that make
+  them work — 2.37.0 dropped the old section, which left the floating orb with
+  no way to be switched on.
+
 ## [2.35.0] - 2026-11-27
 
 ### Added

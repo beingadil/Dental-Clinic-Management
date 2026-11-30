@@ -129,6 +129,14 @@ describe('ClinicPaymentsView', () => {
     expect(screen.queryByText('PAY-0001')).toBeNull();
   });
 
+  it('offers the same two exports as the other report tabs', () => {
+    render(<ClinicPaymentsView />);
+    // The register is printable: the workbook for a spreadsheet, the A4 PDF to
+    // send a clinic. Both sit in the shell's actions slot, like the statement.
+    expect(screen.getByRole('button', { name: /export clinic payments as an excel workbook/i })).toBeTruthy();
+    expect(screen.getByRole('button', { name: /download clinic payments as a pdf/i })).toBeTruthy();
+  });
+
   it('shows the type chips as aria-pressed toggles', () => {
     render(<ClinicPaymentsView />);
     const all = screen.getByRole('button', { name: 'All' });

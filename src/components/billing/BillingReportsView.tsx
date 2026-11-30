@@ -5,7 +5,7 @@ import { Invoice, SavedVoucher, DentalLab } from '../../types';
 import { DatePickerRange, todayISO } from '../common/DatePickerRange';
 import { getTodayStr } from '../../utils/dateUtils';
 import { formatDoctorName } from '../../utils/doctorName';
-import { EmptyState, DataTable } from '../common/ui';
+import { EmptyState, DataTable, GlassSelect } from '../common/ui';
 import { ReportShell } from '../reports/ReportShell';
 import { ClinicFilter } from '../common/ui/ClinicFilter';
 import { formatPKR } from '../../services/financeDomain';
@@ -40,6 +40,12 @@ import {
 import { MonthEndCloseModal } from './MonthEndCloseModal';
 import { DailyReportView } from './DailyReportView';
 import { loadPersons, loadAssignments } from '../../services/persons';
+import {
+  clinicIdsForPerson,
+  isOwnerPersonId,
+  OWNER_PERSON_ID,
+  OWNER_PERSON_NAME,
+} from '../../services/ownership';
 
 interface BillingReportsViewProps {
   onPrintInvoice: (invoice: Invoice) => void;
@@ -117,29 +123,48 @@ export const BillingReportsView: React.FC<BillingReportsViewProps> = ({
      by default instead of being missing from every report until somebody
      remembers to tick it. Empty means "every clinic". */
   const [excludedLabIds, setExcludedLabIds] = useState<string[]>([]);
-const [personFilter, setPersonFilter] = useState<string>('all');
-const [persons] = useState(() => loadPersons());
-const [assignments] = useState(() => loadAssignments());
+  const [personFilter, setPersonFilter] = useState<string>('all');
+  const [persons] = useState(() => loadPersons());
+  const [assignments] = useState(() => loadAssignments());
 
-  /* How many columns the statement shows.
-     The full set is twelve, which is more than a laptop screen shows at once.
-     COMPACT shows the seven a reader needs to read the statement at all; FULL
-     shows every column, for the months a reader is auditing. The choice is
-     remembered, because switching it on every visit is a tax. */
+  /* Every ownership answer in one list — everybody, the practice, then the
+     partners — in the app's own dropdown rather than a native select: it
+     searches when a lab has many partners, and it is the same control the
+     daily sheet and the partner register use. */
+  const personOptions = useMemo(
+    () => [
+      { value: 'all', label: 'All persons' },
+      { value: OWNER_PERSON_ID, label: OWNER_PERSON_NAME },
+      ...persons.map((person) => ({ value: person.id, label: person.name })),
+    ],
+    [persons]
+  );
+
+  /* The clinics the selected person is linked to, or null for "All persons".
+     A person's statement is a statement of THAT person's clinics: the link is
+     `lab.person_id` (written by Partners & Commission through
+     services/persons), so it is read from the same place the partner module
+     writes it. A clinic with no link belongs to nobody and is therefore out of
+     every person's statement. */
+  const personLabIds = useMemo<Set<string> | null>(
+    () =>
+      personFilter === 'all'
+        ? null
+        /* A clinic with no partner belongs to the owner, so "Owner (default)"
+           is the unlinked set — not an empty one. */
+        : clinicIdsForPerson(labs || [], assignments, personFilter),
+    [personFilter, labs, assignments]
+  );
+
   const effectiveExcludedLabIds = useMemo(() => {
-    if (personFilter === 'all') return excludedLabIds;
+    if (!personLabIds) return excludedLabIds;
     // Keep only clinics assigned to the selected person; exclude everything else.
-    const keep = new Set(
-      labs
-        .filter((l) => (assignments[l.id]?.personId ?? null) === personFilter)
-        .map((l) => l.id)
-    );
     const excluded = labs
       .map((l) => l.id)
-      .filter((id) => !keep.has(id));
+      .filter((id) => !personLabIds.has(id));
     // Union with user-excluded
     return Array.from(new Set([...excluded, ...excludedLabIds]));
-  }, [personFilter, excludedLabIds, labs, assignments]);
+  }, [personLabIds, excludedLabIds, labs]);
 
   const visibleBlocks = useMemo(
     () => filterMonthlyStatements(monthlyBlocks, effectiveExcludedLabIds),
@@ -193,9 +218,21 @@ const [assignments] = useState(() => loadAssignments());
     return Array.from(byId.values()).sort((a, b) => a.name.localeCompare(b.name));
   }, [labs, monthlyBlocks]);
 
+  /* The roster the statement is ALLOWED to print: the clinics the person
+     filter keeps, before the operator's own ticks. The window builder lists
+     every clinic it is handed (a month is a position, not a list of
+     transactions), so this is the list that decides who may appear at all —
+     hand it the full roster while a partner is selected and that partner's
+     statement quietly lists every other clinic too, on screen, in the PDF and
+     in the workbook, because all three print the same displayed blocks. */
+  const scopeClinics = useMemo(
+    () => statementClinics.filter((c) => !personLabIds || personLabIds.has(c.id)),
+    [statementClinics, personLabIds]
+  );
+
   const inScopeClinics = useMemo(
-    () => statementClinics.filter((c) => !excludedLabIds.includes(c.id)),
-    [statementClinics, excludedLabIds]
+    () => scopeClinics.filter((c) => !excludedLabIds.includes(c.id)),
+    [scopeClinics, excludedLabIds]
   );
 
   /* The months on screen, with EVERY clinic in scope listed in each of them:
@@ -233,14 +270,34 @@ const [assignments] = useState(() => loadAssignments());
   }, [displayedBlocks, allTime, visibleBlocks.length]);
 
   const selectedLabIds = useMemo(
-    () => statementClinics.map((c) => c.id).filter((id) => !excludedLabIds.includes(id)),
-    [statementClinics, excludedLabIds]
+    () => scopeClinics.map((c) => c.id).filter((id) => !excludedLabIds.includes(id)),
+    [scopeClinics, excludedLabIds]
   );
 
+  /**
+   * Ticks only rewrite clinics that are in the current scope. Exclusions made
+   * outside a person's list are left untouched, so switching persons back to
+   * "All persons" restores the selection the operator had before.
+   */
   const setSelectedLabIds = (ids: string[]) => {
     const chosen = new Set(ids);
-    setExcludedLabIds(statementClinics.map((c) => c.id).filter((id) => !chosen.has(id)));
+    const inScope = new Set(scopeClinics.map((c) => c.id));
+    const outside = excludedLabIds.filter((id) => !inScope.has(id));
+    setExcludedLabIds([
+      ...outside,
+      ...scopeClinics.map((c) => c.id).filter((id) => !chosen.has(id)),
+    ]);
   };
+
+  /* One phrasing for the scope, used by the screen chip and both documents, so
+     a file can never claim a wider scope than the table it carries. */
+  const scopeSummary = useMemo(
+    () =>
+      selectedLabIds.length === scopeClinics.length
+        ? `All ${scopeClinics.length} clinics`
+        : `${selectedLabIds.length} of ${scopeClinics.length} clinics`,
+    [selectedLabIds.length, scopeClinics.length]
+  );
 
   /**
    * The statement's columns come from the one declaration the PDF and the
@@ -377,9 +434,7 @@ const [assignments] = useState(() => loadAssignments());
    */
   const buildMonthlyDocument = () => {
     const labName = brandingSettings?.lab_name || brandingSettings?.appName || 'Dental Lab';
-    const scopeLabel = excludedLabIds.length
-      ? `${selectedLabIds.length} of ${statementClinics.length} clinics`
-      : `All ${statementClinics.length} clinics`;
+    const scopeLabel = scopeSummary;
     const periodLabel = statementPeriodLabel(displayedBlocks);
     const result = buildMonthlyStatementPdf(
       buildPrintableMonths(),
@@ -434,9 +489,7 @@ const [assignments] = useState(() => loadAssignments());
   const handleExportMonthlyExcel = async () => {
     try {
       const labName = brandingSettings?.lab_name || brandingSettings?.appName || 'Dental Lab';
-      const scopeLabel = excludedLabIds.length
-        ? `${selectedLabIds.length} of ${statementClinics.length} clinics`
-        : `All ${statementClinics.length} clinics`;
+      const scopeLabel = scopeSummary;
       const periodLabel = statementPeriodLabel(displayedBlocks);
       const bytes = monthlyStatementWorkbook(
         displayedBlocks,
@@ -566,24 +619,23 @@ const [assignments] = useState(() => loadAssignments());
                 month. The choice is remembered, and the exported document
                 follows it — the file an operator sends is the file they were
                 reading. */}
+            {/* The picker offers only the clinics in scope: with a person
+                selected, the other partners' clinics are not in this statement
+                and cannot be ticked back into it. */}
             <ClinicFilter
-              clinics={statementClinics}
+              clinics={scopeClinics}
               selected={selectedLabIds}
               onChange={setSelectedLabIds}
               tone="indigo"
               className="sm:w-64"
             />
-            <select
+            <GlassSelect
               value={personFilter}
-              onChange={(e) => setPersonFilter(e.target.value)}
-              className="rounded-lg border border-slate-200 px-3 py-1.5 text-xs font-semibold text-slate-700 bg-white cursor-pointer"
-              aria-label="Filter by person"
-            >
-              <option value="all">All persons</option>
-              {persons.map((p) => (
-                <option key={p.id} value={p.id}>{p.name}</option>
-              ))}
-            </select>
+              onChange={setPersonFilter}
+              ariaLabel="Filter by person"
+              options={personOptions}
+              className="px-3 py-1.5 text-xs font-semibold text-slate-700 sm:w-52"
+            />
             {/* Month-end closing belongs on the statement itself: this is where
                 the operator reads the month, so this is where the close is. */}
             {canPost(user, 'payment:record') && (
@@ -652,46 +704,52 @@ const [assignments] = useState(() => loadAssignments());
           description="Every figure dated to the month the money moved. Each month's closing balance carries into the next month's opening balance."
           scope={[
             { label: 'Period', value: statementPeriodLabel(displayedBlocks) },
-            {
-              label: 'Clinics',
-              value: excludedLabIds.length
-                ? `${selectedLabIds.length} of ${statementClinics.length}`
-                : `All ${statementClinics.length}`,
-            },
+            { label: 'Clinics', value: scopeSummary },
             { label: 'Months covered', value: String(statementTotals.months) },
             {
               label: 'Person',
               value:
                 personFilter === 'all'
                   ? 'All persons'
-                  : persons.find((p) => p.id === personFilter)?.name ?? 'Selected person',
+                  : isOwnerPersonId(personFilter)
+                    ? OWNER_PERSON_NAME
+                    : persons.find((p) => p.id === personFilter)?.name ?? 'Selected person',
             },
             { label: 'Billed', value: formatPKR(statementTotals.billed) },
           ]}
         >
         <div className="space-y-4">
             {personFilter !== 'all' && displayedBlocks.length > 0 && (() => {
-              const p = persons.find((x) => x.id === personFilter);
+              const owner = isOwnerPersonId(personFilter);
+              const p = owner ? null : persons.find((x) => x.id === personFilter);
               const billed = displayedBlocks.reduce(
                 (s, b) => s + b.rows.reduce((rs, r) => rs + (r.billed || 0), 0),
                 0
               );
+              /* The owner earns nothing: it is the practice, not a payee. Its
+                 clinics may still carry a per-clinic override from an earlier
+                 partner, and reading that as the owner's commission would pay
+                 a share to nobody. */
               const commission =
-                p?.rateScope === 'person'
-                  ? Math.round((billed * (p?.commissionRate || 0)) / 100)
-                  : displayedBlocks.reduce(
-                      (s, b) =>
-                        s +
-                        b.rows.reduce((rs, r) => {
-                          const rate = assignments[r.lab_id]?.rateOverride ?? 0;
-                          return rs + Math.round(((r.billed || 0) * rate) / 100);
-                        }, 0),
-                      0
-                    );
+                owner
+                  ? 0
+                  : p?.rateScope === 'person'
+                    ? Math.round((billed * (p?.commissionRate || 0)) / 100)
+                    : displayedBlocks.reduce(
+                        (s, b) =>
+                          s +
+                          b.rows.reduce((rs, r) => {
+                            const rate = assignments[r.lab_id]?.rateOverride ?? 0;
+                            return rs + Math.round(((r.billed || 0) * rate) / 100);
+                          }, 0),
+                        0
+                      );
               return (
                 <div className="rounded-xl border border-indigo-200 bg-indigo-50/60 px-5 py-3 flex items-center justify-between">
                   <div className="text-sm font-bold text-indigo-700">
-                    {p?.name} — commission ({p?.commissionRate}%{p?.rateScope === 'clinic' ? ' per clinic' : ''})
+                    {owner
+                      ? `${OWNER_PERSON_NAME} — the practice's own clinics (no commission)`
+                      : `${p?.name} — commission (${p?.commissionRate}%${p?.rateScope === 'clinic' ? ' per clinic' : ''})`}
                   </div>
                   <div className="text-sm font-bold text-indigo-700">
                     Billed {formatPKR(billed)} · Commission {formatPKR(commission)}
@@ -710,7 +768,11 @@ const [assignments] = useState(() => loadAssignments());
               description={
                 monthlyBlocks.length === 0
                   ? 'Once invoices, payments or advances are recorded for this period, the monthly statement by clinic appears here.'
-                  : 'Every clinic in the statement is excluded. Tick one in the clinic filter to bring it back.'
+                  : personFilter !== 'all' && scopeClinics.length === 0
+                    ? isOwnerPersonId(personFilter)
+                      ? 'Every clinic in this statement is linked to a partner, so the owner has none here. Pick a partner, or switch back to All persons.'
+                      : `${persons.find((p) => p.id === personFilter)?.name ?? 'This person'} has no clinics linked yet. Link clinics in Partners & Commission, or switch back to All persons.`
+                    : 'Every clinic in the statement is excluded. Tick one in the clinic filter to bring it back.'
               }
             />
           ) : (

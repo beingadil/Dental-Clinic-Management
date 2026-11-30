@@ -99,9 +99,11 @@ beforeEach(async () => {
 
 afterEach(() => cleanup());
 
+/* The month control is the app's MonthPicker: a trigger, then a month cell in
+   the grid (named '<Month> <Year>'). */
 const pickMonth = (label: string) => {
   fireEvent.click(screen.getByRole('button', { name: 'Month to close' }));
-  fireEvent.click(screen.getByRole('option', { name: label }));
+  fireEvent.click(screen.getByRole('button', { name: label }));
 };
 
 describe('month-end closing modal', () => {

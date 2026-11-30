@@ -1810,6 +1810,179 @@ export function buildDailyLabReportPdf(
   return assemblePdf(pages);
 }
 
+/* ---------- clinic payments register ---------- */
+
+/** One money entry on the printed Clinic Payments register. */
+export interface ClinicPaymentPdfRow {
+  date: string;
+  type: string;
+  voucher: string;
+  clinic: string;
+  job: string;
+  method: string;
+  reference: string;
+  recordedBy: string;
+  /** Formatted for the reader, signed: '−4,000' for money out, '+' for a debit note. */
+  amount: string;
+  /** Signed number, for the footing. Memos carry 0. */
+  amountValue?: number;
+}
+
+export interface ClinicPaymentsPdfMeta {
+  labName: string;
+  /** 'All clinics' or the one clinic's name. */
+  scopeLabel: string;
+  /** The date window, e.g. '2026-11-01 → 2026-11-30'. */
+  periodLabel: string;
+  /** The type filter the sheet was made under, e.g. 'All types'. */
+  typeLabel: string;
+  /** Footing figures, already formatted by the screen that owns them. */
+  receivedLabel: string;
+  refundsLabel: string;
+  netLabel: string;
+  operator: string;
+  generatedOn: string;
+}
+
+/**
+ * A4 PORTRAIT Clinic Payments register — the same letterhead, ruled sheets and
+ * measured pagination as the Daily Lab Report, on the same page geometry.
+ *
+ * Columns are the register's identity columns (date, type, voucher, clinic,
+ * job, method, reference, who recorded it) and the amount. Free-text notes are
+ * left to the screen: a wrapped paragraph in a 120pt column pushes four
+ * entries onto a second page of paper for no gain, and the footing is what a
+ * reader checks a register against.
+ */
+export function buildClinicPaymentsPdf(
+  rows: ClinicPaymentPdfRow[],
+  meta: ClinicPaymentsPdfMeta,
+): PdfBuildResult {
+  const g = GEOS['a4-portrait'];
+
+  const metaLines: DocMetaLine[] = [
+    { label: 'Clinic', value: meta.scopeLabel },
+    { label: 'Period', value: meta.periodLabel },
+    { label: 'Type', value: meta.typeLabel },
+    { label: 'Received', value: meta.receivedLabel },
+    { label: 'Refunds', value: meta.refundsLabel },
+    { label: 'Net', value: meta.netLabel },
+  ];
+
+  const header = (): DocHeader => ({
+    labName: meta.labName,
+    title: 'Clinic Payments',
+    subtitle: ['PAYMENT REGISTER'],
+    meta: metaLines,
+  });
+
+  const cols: TableCol[] = [
+    { key: 'date', label: 'Date', w: 9, align: 'left' },
+    { key: 'type', label: 'Type', w: 13, align: 'left' },
+    { key: 'voucher', label: 'Voucher', w: 12, align: 'left' },
+    { key: 'clinic', label: 'Clinic', w: 26, align: 'left' },
+    { key: 'job', label: 'Job', w: 9, align: 'left' },
+    { key: 'method', label: 'Method', w: 10, align: 'left' },
+    { key: 'reference', label: 'Reference', w: 13, align: 'left' },
+    { key: 'recordedBy', label: 'Recorded by', w: 10, align: 'left' },
+    { key: 'amount', label: 'Amount', w: 13, align: 'right' },
+  ];
+
+  const cells = (r: ClinicPaymentPdfRow): TableCell[] => {
+    const raw: Record<string, string> = {
+      date: r.date,
+      type: r.type,
+      voucher: r.voucher,
+      clinic: r.clinic,
+      job: r.job,
+      method: r.method,
+      reference: r.reference,
+      recordedBy: r.recordedBy,
+      amount: r.amount,
+    };
+    return cols.map((c) => ({
+      text: raw[c.key] ?? '',
+      bold: c.key === 'voucher' || c.key === 'amount',
+      grey: c.key === 'voucher' || c.key === 'amount' ? 0.18 : 0.12,
+    }));
+  };
+
+  function drawGridLines(
+    ops: PdfOp[],
+    geo: Geo,
+    tcols: TableCol[],
+    X: Record<string, number>,
+    bottom: number,
+    top: number,
+  ): void {
+    const right = geo.MARGIN + geo.CONTENT_W;
+    ops.push({ kind: 'line', x1: geo.MARGIN, y1: bottom, x2: geo.MARGIN, y2: top, grey: 0.55, width: 0.5 });
+    ops.push({ kind: 'line', x1: right, y1: bottom, x2: right, y2: top, grey: 0.55, width: 0.5 });
+    for (const c of tcols.slice(1)) {
+      const x = X[c.key];
+      ops.push({ kind: 'line', x1: x, y1: bottom, x2: x, y2: top, grey: 0.76, width: 0.4 });
+    }
+  }
+
+  const sections: TableSection[] = [
+    {
+      cols,
+      rows: rows.map((r) => ({ cells: cells(r) })),
+      top: docRuleY(g, metaLines.length) - 54,
+      continuationTop: docRuleY(g, metaLines.length) - 34,
+      bottom: g.CONTENT_BOTTOM + 26,
+      heading: (ops, geo, y, continued) => {
+        drawSectionHeading(
+          ops,
+          geo.MARGIN,
+          y + 16,
+          geo.CONTENT_W,
+          continued ? 'Register (continued)' : 'Register',
+          `${num(rows.length)} entr${rows.length === 1 ? 'y' : 'ies'}`,
+        );
+        if (!rows.length) {
+          ops.push({
+            kind: 'text', x: geo.MARGIN, y: y - 8, size: 8, grey: 0.45,
+            text: 'No payment matches this window.',
+          });
+        }
+        return y;
+      },
+      totals: (ops, geo, X, tcols, rowEndY) => {
+        const y = rowEndY - 2;
+        ops.push({ kind: 'rect', x: geo.MARGIN, y: y - 8, w: geo.CONTENT_W, h: 19, grey: 0.92 });
+        drawGridLines(ops, geo, tcols, X, y - 8, y + 11);
+        ops.push({ kind: 'line', x1: geo.MARGIN, y1: y - 8, x2: geo.MARGIN + geo.CONTENT_W, y2: y - 8, grey: 0.45, width: 1.1 });
+        ops.push({ kind: 'line', x1: geo.MARGIN, y1: y + 11, x2: geo.MARGIN + geo.CONTENT_W, y2: y + 11, grey: 0.3, width: 1 });
+        const first = tcols[0];
+        ops.push({ kind: 'text', x: first ? X[first.key] + 2 : geo.MARGIN, y: y + 1, size: 7, bold: true, grey: 0.15, text: 'TOTAL' });
+        const amountCol = tcols.find((c) => c.key === 'amount');
+        if (amountCol) {
+          ops.push({
+            kind: 'text',
+            x: X[amountCol.key] + amountCol.w - textW(meta.netLabel, 7) - 2,
+            y: y + 1, size: 7, bold: true, grey: 0.15, text: meta.netLabel,
+          });
+        }
+      },
+    },
+  ];
+
+  const pages = renderTableSections(
+    g,
+    sections,
+    (ops) => { drawDocHeader(ops, g, header()); },
+    (ops) => {
+      const y = g.FOOTER_Y;
+      ops.push({ kind: 'line', x1: g.MARGIN, y1: y + 12, x2: g.W - g.MARGIN, y2: y + 12, grey: 0.72, width: 0.4 });
+      ops.push({ kind: 'text', x: g.MARGIN, y, size: 6, grey: 0.46, text: fitShrink(meta.labName, g.CONTENT_W * 0.5, 6).text });
+      const right = `Prepared by ${meta.operator || '—'} · ${meta.generatedOn}`;
+      ops.push({ kind: 'text', x: g.W - g.MARGIN - textW(right, 6), y, size: 6, grey: 0.46, text: right });
+    },
+  );
+  return assemblePdf(pages);
+}
+
 /* ---------- monthly statement ---------- */
 
 /**

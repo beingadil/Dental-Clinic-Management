@@ -1,4 +1,8 @@
 // @vitest-environment jsdom
+// jsdom does not implement scrollIntoView; GlassSelect calls it when a menu opens.
+if (typeof Element !== 'undefined' && !Element.prototype.scrollIntoView) {
+  Element.prototype.scrollIntoView = () => {};
+}
 import { describe, it, expect, afterEach, beforeEach, vi } from 'vitest';
 import { render, screen, cleanup, fireEvent, within, waitFor } from '@testing-library/react';
 
@@ -154,6 +158,38 @@ const { INVOICES, ADVANCES, ADJUSTMENTS } = vi.hoisted(() => {
    one, without a second mock of the whole app. */
 const PREFS = vi.hoisted(() => ({ statement_columns: 'full' as 'compact' | 'full' }));
 
+/* The clinic roster the app hands the reports. Mutable so the person-filter
+   suite can put clinics on the books without changing what every other test
+   sees (an empty roster is what most of these assertions were written against,
+   and `opening_balance: 0` keeps the ledger's opening posts out of the totals). */
+const LABS = vi.hoisted(() => ({ current: [] as unknown[] }));
+
+/* People and their clinic links, as Partners & Commission writes them
+   (`lab.person_id`). Two partners, two clinics each: enough to prove one
+   partner's statement cannot carry the other's clinic. */
+const PEOPLE = vi.hoisted(() => ({
+  persons: [
+    { id: 'per-1', name: 'Dr. Beta Partner', commissionRate: 10, rateScope: 'person' as const },
+    { id: 'per-2', name: 'Dr. Gamma Partner', commissionRate: 20, rateScope: 'person' as const },
+  ],
+  assignments: {
+    'lab-1': { personId: 'per-1', rateOverride: null },
+    'lab-2': { personId: 'per-1', rateOverride: null },
+    'lab-3': { personId: 'per-2', rateOverride: null },
+  } as Record<string, { personId: string | null; rateOverride: number | null }>,
+}));
+
+vi.mock('../../src/services/persons', () => ({
+  loadPersons: () => PEOPLE.persons,
+  loadAssignments: () => PEOPLE.assignments,
+  personForLab: () => null,
+  effectiveRate: () => 0,
+  commissionFor: (billed: number, rate: number) => Math.round((billed * rate) / 100),
+  newPersonId: () => 'per-new',
+  savePersons: () => {},
+  saveAssignments: () => {},
+}));
+
 vi.mock('../../src/context/AppContext', () => ({
   useApp: () => ({
     invoices: INVOICES,
@@ -162,7 +198,7 @@ vi.mock('../../src/context/AppContext', () => ({
     deleteSavedVoucher: () => {},
     advancePayments: ADVANCES,
     accountAdjustments: ADJUSTMENTS,
-    labs: [],
+    labs: LABS.current,
     brandingSettings: { appName: 'Dental Solutions', lab_name: 'Dental Lab' },
     showToast: () => {},
     user: { id: 'u1', name: 'Tester', role: 'Super Admin' },
@@ -231,6 +267,7 @@ const renderReports = () =>
 afterEach(() => {
   cleanup();
   PREFS.statement_columns = 'full';
+  LABS.current = [];
   downloadCSV.mockClear();
   downloadPdf.mockClear();
   saveFile.mockClear();
@@ -436,6 +473,125 @@ describe('choosing which clinics are in the statement', () => {
     const xml = new TextDecoder().decode(bytes);
     expect(xml).not.toContain('Beta Dental');
     expect(xml).toContain('Al-Noor Clinic');
+  });
+});
+
+/**
+ * A person's statement is that person's statement.
+ *
+ * The month builder lists EVERY clinic it is handed, because a statement is a
+ * position rather than a list of transactions — which is right for a whole
+ * statement and wrong for a partner's: handing it the full roster while a
+ * partner is selected re-lists every other partner's clinic (as zero rows) and
+ * prints them too, since the PDF and the workbook both read the displayed
+ * blocks. These tests pin the scope: the person filter decides who may appear
+ * at all, on screen and in the exported file.
+ */
+describe('narrowing the statement to one person', () => {
+  const CLINICS = [
+    { id: 'lab-1', name: 'Al-Noor Clinic', opening_balance: 0, opening_balance_type: 'debit', created_at: '2025-12-01' },
+    { id: 'lab-2', name: 'Beta Dental', opening_balance: 0, opening_balance_type: 'debit', created_at: '2025-12-01' },
+    /* Linked to the OTHER partner and never traded: it exists so the roster can
+       be caught adding a clinic the selected person does not own. */
+    { id: 'lab-3', name: 'Gamma Smiles', opening_balance: 0, opening_balance_type: 'debit', created_at: '2025-12-01' },
+    /* Linked to NOBODY: it belongs to the practice — the default owner — which
+       is a real owner the person filter has to be able to select. */
+    { id: 'lab-4', name: 'Delta Ortho', opening_balance: 0, opening_balance_type: 'debit', created_at: '2025-12-01' },
+  ];
+
+  beforeEach(() => {
+    LABS.current = CLINICS;
+    renderReports();
+  });
+
+  /* The person filter is the app's glass dropdown, not a native select: open the
+     trigger, then click the row by the name the operator reads. */
+  const personLabel = (id: string): string =>
+    id === 'all'
+      ? 'All persons'
+      : id === '__owner__'
+        ? 'Owner (default)'
+        : PEOPLE.persons.find((person) => person.id === id)!.name;
+
+  const pickPerson = async (id: string) => {
+    fireEvent.click(screen.getByLabelText('Filter by person'));
+    fireEvent.click(await screen.findByRole('option', { name: personLabel(id) }));
+  };
+
+  it('lists every clinic while All persons is selected', async () => {
+    await selectWindow('2026-02-01', '2026-02-28');
+    const february = tables()[0];
+    expect(within(february).getByText('Al-Noor Clinic')).toBeTruthy();
+    expect(within(february).getByText('Beta Dental')).toBeTruthy();
+    // No trade, but in scope: a statement lists the clinics it covers.
+    expect(within(february).getByText('Gamma Smiles')).toBeTruthy();
+  });
+
+  it('shows only the selected person\u2019s linked clinics', async () => {
+    await selectWindow('2026-02-01', '2026-02-28');
+    await pickPerson('per-1');
+
+    const february = tables()[0];
+    expect(within(february).getByText('Al-Noor Clinic')).toBeTruthy();
+    expect(within(february).getByText('Beta Dental')).toBeTruthy();
+    // The other partner's clinic is not this statement's business.
+    expect(within(february).queryByText('Gamma Smiles')).toBeNull();
+    // The output is one row per remaining clinic, so the total follows.
+    expect(figure(february, footerRow(february), 'Billed (Dr)')).toBe('PKR 52,000');
+  });
+
+  it('treats a clinic with no partner as the default owner\u2019s', async () => {
+    await selectWindow('2026-02-01', '2026-02-28');
+    /* The owner is the practice: its clinics are the ones nobody partnered, and
+       selecting it must show those — not an empty statement. */
+    fireEvent.click(screen.getByLabelText('Filter by person'));
+    expect(await screen.findByRole('option', { name: 'Owner (default)' })).toBeTruthy();
+    fireEvent.click(screen.getByRole('option', { name: 'Owner (default)' }));
+
+    const february = tables()[0];
+    expect(within(february).getByText('Delta Ortho')).toBeTruthy();
+    expect(within(february).queryByText('Al-Noor Clinic')).toBeNull();
+    expect(within(february).queryByText('Beta Dental')).toBeNull();
+    expect(within(february).queryByText('Gamma Smiles')).toBeNull();
+    // Nothing was billed by the owner's clinic, so the month total is zero —
+    // the row is still a position, not a missing clinic.
+    expect(figure(february, footerRow(february), 'Billed (Dr)')).toBe('PKR 0');
+  });
+
+  it('offers only the linked clinics in the clinic filter', async () => {
+    await pickPerson('per-1');
+    fireEvent.click(screen.getByLabelText('Filter by dental clinic'));
+    const labels = screen.getAllByRole('option').map((o) => o.textContent || '');
+    expect(labels.some((l) => l.includes('Al-Noor Clinic'))).toBe(true);
+    expect(labels.some((l) => l.includes('Gamma Smiles'))).toBe(false);
+  });
+
+  it('prints and exports only the selected person\u2019s clinics', async () => {
+    await pickPerson('per-1');
+
+    fireEvent.click(screen.getByLabelText('Download the monthly statement as a PDF'));
+    await waitFor(() => expect(downloadPdf).toHaveBeenCalledTimes(1));
+    const [, pdf] = downloadPdf.mock.calls[0] as unknown as [string, string];
+    expect(pdf).toContain('Al-Noor Clinic');
+    expect(pdf).not.toContain('Gamma Smiles');
+    // The document states the scope it actually covers.
+    expect(pdf).toContain('All 2 clinics');
+
+    fireEvent.click(screen.getByLabelText('Export the monthly statement as an Excel workbook'));
+    await waitFor(() => expect(saveFile).toHaveBeenCalledTimes(1));
+    const [, bytes] = saveFile.mock.calls[0] as unknown as [string, Uint8Array];
+    const xml = new TextDecoder().decode(bytes);
+    expect(xml).toContain('Al-Noor Clinic');
+    expect(xml).not.toContain('Gamma Smiles');
+  });
+
+  it('restores every clinic when the person filter is cleared', async () => {
+    await selectWindow('2026-02-01', '2026-02-28');
+    await pickPerson('per-1');
+    expect(within(tables()[0]).queryByText('Gamma Smiles')).toBeNull();
+
+    await pickPerson('all');
+    expect(within(tables()[0]).getByText('Gamma Smiles')).toBeTruthy();
   });
 });
 

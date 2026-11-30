@@ -138,14 +138,35 @@ describe('Partners tab', () => {
     expect(screen.getAllByText(/earns no commission/i).length).toBeGreaterThan(0);
   });
 
-  it('never hands the owner every clinic just because nothing is linked yet', () => {
+  it('names clinics with no partner as the default owner\u2019s, not a partner\u2019s', () => {
     render(<PartnersTab />);
 
     expect(screen.getByText(/2 clinics not linked to a partner/i)).toBeTruthy();
-    // The count is honest; the clinic names are not this register's to claim.
-    expect(screen.queryByText('Alpha Clinic')).toBeNull();
-    expect(screen.queryByText('Beta Dental')).toBeNull();
-    expect(screen.queryByRole('combobox')).toBeNull();
+    /* They are not unowned: they are the practice's own, which is a real owner
+       in every report. Named as such, and never as a partner's. */
+    expect(screen.getByText(/belong to owner \(default\)/i)).toBeTruthy();
+    expect(screen.getByText('Alpha Clinic, Beta Dental')).toBeTruthy();
+    expect(screen.getByText('No partners yet')).toBeTruthy();
+  });
+
+  it('hands a clinic back to the default owner from the link dialog', async () => {
+    store.persons = [partner()];
+    store.assignments = { 'lab-1': { personId: 'per-1' } };
+    render(<PartnersTab />);
+
+    // The only unlinked clinic is Beta Dental, so the dialog has to be reachable
+    // even though the owner already holds one.
+    fireEvent.click(screen.getByRole('button', { name: /link a clinic/i }));
+    const dialog = await screen.findByRole('dialog');
+
+    fireEvent.click(within(dialog).getByLabelText(/^partner or owner/i));
+    fireEvent.click(await screen.findByRole('option', { name: /^Owner \(default\)/ }));
+    fireEvent.click(within(dialog).getByLabelText(/^clinic/i));
+    fireEvent.click(await screen.findByRole('option', { name: /^Alpha Clinic/ }));
+    fireEvent.click(within(dialog).getByRole('button', { name: /^link clinic$/i }));
+
+    // Ownership is `person_id = null` — the row stays the single source of truth.
+    await waitFor(() => expect(store.assignments['lab-1']?.personId).toBeNull());
   });
 
   it('links one clinic to a partner only when asked, and writes it immediately', async () => {
@@ -156,8 +177,11 @@ describe('Partners tab', () => {
     fireEvent.click(screen.getByRole('button', { name: /link a clinic/i }));
 
     const dialog = await screen.findByRole('dialog');
-    fireEvent.change(within(dialog).getByLabelText(/^clinic/i), { target: { value: 'lab-2' } });
-    fireEvent.change(within(dialog).getByLabelText(/^partner/i), { target: { value: 'per-1' } });
+    // The lists are the app's glass dropdowns: open the trigger, click the row.
+    fireEvent.click(within(dialog).getByLabelText(/^clinic/i));
+    fireEvent.click(await screen.findByRole('option', { name: /^Beta Dental/ }));
+    fireEvent.click(within(dialog).getByLabelText(/^partner or owner/i));
+    fireEvent.click(await screen.findByRole('option', { name: 'Imran' }));
     fireEvent.click(within(dialog).getByRole('button', { name: /^link clinic$/i }));
 
     await waitFor(() => expect(store.assignments['lab-2']?.personId).toBe('per-1'));
@@ -280,13 +304,33 @@ describe('Commission tab', () => {
 
     // The statement opens on the month that needs closing. Ask for six calendar
     // months of closings and five of them are empty — they stay out of the way.
-    fireEvent.change(screen.getByLabelText('Closings from'), { target: { value: monthAgo(5) } });
+    // A month grid, and a typed field inside it for the exact month.
+    fireEvent.click(screen.getByLabelText('Closings from'));
+    fireEvent.change(screen.getByLabelText('Closings from value'), { target: { value: monthAgo(5) } });
 
     expect(screen.getAllByRole('table')).toHaveLength(1);
     expect(screen.getByText(/5 with none/i)).toBeTruthy();
 
     fireEvent.click(screen.getByRole('button', { name: /show 5 empty/i }));
     expect(screen.getAllByText('No clinic was billed or paid in this period.')).toHaveLength(5);
+  });
+
+  it('chooses the closings start from a month grid, not a browser spinner', () => {
+    render(<CommissionTab />);
+    fireEvent.click(screen.getByLabelText('Closings from'));
+
+    // Twelve months for the year on screen, plus the two shortcuts.
+    const grid = screen.getByRole('dialog', { name: /closings from/i });
+    expect(within(grid).getAllByRole('button', { name: /^[A-Z][a-z]+ \d{4}$/ })).toHaveLength(12);
+
+    fireEvent.click(within(grid).getByRole('button', { name: /last month/i }));
+    const last = monthAgo(1);
+    const shortName = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'][
+      Number(last.slice(5, 7)) - 1
+    ];
+    // The choice reached the statement's closing start, and the grid closed.
+    expect(screen.getByLabelText('Closings from').textContent).toContain(`${shortName} ${last.slice(0, 4)}`);
+    expect(screen.queryByRole('dialog', { name: /closings from/i })).toBeNull();
   });
 
   it('records a payout, then settles the row and writes an audit entry', async () => {

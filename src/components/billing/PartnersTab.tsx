@@ -10,8 +10,9 @@ import {
   type Person,
   type PersonRateScope,
 } from '../../services/persons';
+import { isOwnerPersonId, OWNER_PERSON_ID, OWNER_PERSON_NAME } from '../../services/ownership';
 import { commissionPayoutsRepo } from '../../db/repos';
-import { ConfirmDialog, Field, Modal, SaveBar, StatusChip } from '../common/ui';
+import { ConfirmDialog, Field, GlassSelect, Modal, SaveBar, StatusChip } from '../common/ui';
 import { Building2, Link2, Pencil, Plus, Search, Trash2, UserRound } from 'lucide-react';
 
 /**
@@ -166,16 +167,42 @@ export const PartnersTab: React.FC = () => {
 
   const discardDraft = () => setDraft(saved);
 
-  /** Link one clinic to one partner: an explicit act, not a listing of everyone. */
+  /**
+   * Link one clinic to one owner: an explicit act, not a listing of everyone.
+   *
+   * The OWNER is a valid target. A clinic with no partner already belongs to the
+   * owner, but a clinic taken from a partner has to come back somehow — and
+   * "link it to the owner" is that act, written as `person_id = null` so the row
+   * stays the single source of truth for who owns what.
+   */
   const linkClinic = () => {
-    if (!linkForm.labId || !linkForm.personId) return;
-    const next = { ...draft, [linkForm.labId]: { personId: linkForm.personId, rateOverride: null } };
+    if (!linkValid) return;
+    const next = {
+      ...draft,
+      [linkForm.labId]: {
+        personId: isOwnerPersonId(linkForm.personId) ? null : linkForm.personId,
+        rateOverride: null,
+      },
+    };
     saveAssignments(next);
     setDraft(next);
     setSaved(next);
     setLinkOpen(false);
     setLinkForm({ labId: '', personId: '' });
   };
+
+  /* The target decides the list. A partner may take a clinic that belongs to
+     nobody; the OWNER may take one back from a partner — so the owner's list is
+     every clinic, each labelled with the partner it would be taken from. */
+  const linkTargetIsOwner = isOwnerPersonId(linkForm.personId);
+  const linkableClinics = linkTargetIsOwner ? labs : unassigned;
+  /* A clinic picked for one target is not silently kept when the target changes
+     the list it came from — the Link button simply stays inert until the pair
+     being linked is one this dialog actually offers. */
+  const linkValid =
+    !!linkForm.labId &&
+    !!linkForm.personId &&
+    linkableClinics.some((lab) => lab.id === linkForm.labId);
 
   const assignmentModalPerson = assignFor ? persons.find((p) => p.id === assignFor) ?? null : null;
 
@@ -223,7 +250,7 @@ export const PartnersTab: React.FC = () => {
           <dd className="ds-num">{labs.length - unassigned.length}</dd>
         </div>
         <div className="ds-daystrip-cell">
-          <dt>Not linked</dt>
+          <dt>With the owner</dt>
           <dd className="ds-num">{unassigned.length}</dd>
         </div>
       </dl>
@@ -316,17 +343,29 @@ export const PartnersTab: React.FC = () => {
         )}
       </div>
 
-      {/* Clinics with no partner are COUNTED here, never listed: this register
-          records ownership, it does not hand every clinic to whoever opens it. */}
-      {unassigned.length > 0 && (
-        <div className="ds-plane flex flex-wrap items-center justify-between gap-3 px-4 py-3">
+      {/* The DEFAULT OWNER's row.
+          A clinic with no partner is the practice's own — that is a real owner in
+          the reports, not an absence of one. The row stays on screen even when it
+          is empty, because a clinic can only be handed back to the owner from this
+          dialog: hiding the entry point once every clinic is linked would make the
+          move impossible from the one screen that records ownership. */}
+      <div className="ds-plane flex flex-wrap items-center justify-between gap-3 px-4 py-3">
           <div className="min-w-0">
             <p className="text-[13px] font-bold text-ds-ink">
-              {unassigned.length} clinic{unassigned.length === 1 ? '' : 's'} not linked to a partner
+              {unassigned.length > 0
+                ? `${unassigned.length} clinic${unassigned.length === 1 ? '' : 's'} not linked to a partner`
+                : 'Every clinic is linked to a partner'}
             </p>
             <p className="mt-0.5 text-[11px] text-ds-muted">
-              Their billing is still reported; it earns no commission until a partner is linked.
+              They belong to {OWNER_PERSON_NAME} — the practice itself. Their billing is still reported; it earns no
+              commission until a partner is linked, and the reports can show the owner&rsquo;s clinics on their own.
             </p>
+            {unassigned.length > 0 && (
+              <p className="mt-0.5 text-[11px] text-ds-body">
+                {unassigned.slice(0, 3).map((lab) => lab.name).join(', ')}
+                {unassigned.length > 3 && <span className="text-ds-muted"> +{unassigned.length - 3} more</span>}
+              </p>
+            )}
           </div>
           <button
             type="button"
@@ -339,8 +378,7 @@ export const PartnersTab: React.FC = () => {
             <Link2 className="h-3.5 w-3.5" aria-hidden />
             Link a clinic
           </button>
-        </div>
-      )}
+      </div>
 
       <SaveBar show={dirty} message="Unsaved clinic assignments">
         <button type="button" onClick={discardDraft} className="ds-glass-pill text-xs">
@@ -384,16 +422,17 @@ export const PartnersTab: React.FC = () => {
             hint="One rate for all their clinics, or a rate negotiated per clinic."
           >
             {(control) => (
-              <select
-                {...control}
+              <GlassSelect
+                triggerId={control.id}
                 value={form.rateScope}
-                onChange={(event) =>
-                  setForm({ ...form, rateScope: event.target.value as PersonRateScope })
-                }
-              >
-                <option value="person">Per partner — one rate everywhere</option>
-                <option value="clinic">Per clinic — override per clinic</option>
-              </select>
+                onChange={(value) => setForm({ ...form, rateScope: value as PersonRateScope })}
+                ariaLabel="Rate scope"
+                className="h-9 w-full px-3 text-xs font-semibold text-ds-ink"
+                options={[
+                  { value: 'person', label: 'Per partner — one rate everywhere' },
+                  { value: 'clinic', label: 'Per clinic — override per clinic' },
+                ]}
+              />
             )}
           </Field>
           <Field
@@ -520,42 +559,53 @@ export const PartnersTab: React.FC = () => {
       </Modal>
 
       {/* ── link one clinic to a partner ───────────────────────────────── */}
-      <Modal open={linkOpen} onClose={() => setLinkOpen(false)} label="Link a clinic to a partner" maxWidth="max-w-md">
+      <Modal open={linkOpen} onClose={() => setLinkOpen(false)} label="Link a clinic to an owner" maxWidth="max-w-md">
         <div className="space-y-3 p-1">
           <p className="text-[11px] leading-relaxed text-ds-muted">
-            A clinic belongs to nobody until it is linked. Only clinics without a partner are offered here, so this
-            never silently reassigns one that already has an owner.
+            A clinic with no partner belongs to {OWNER_PERSON_NAME} — the practice itself. Choose a partner to give it
+            away, or choose the owner to take a clinic back from a partner. Nothing is reassigned until you press Link.
           </p>
           <Field label="Clinic" required>
             {(control) => (
-              <select
-                {...control}
+              <GlassSelect
+                triggerId={control.id}
                 value={linkForm.labId}
-                onChange={(event) => setLinkForm({ ...linkForm, labId: event.target.value })}
-              >
-                <option value="">Choose clinic…</option>
-                {unassigned.map((lab) => (
-                  <option key={lab.id} value={lab.id}>
-                    {lab.name}
-                  </option>
-                ))}
-              </select>
+                onChange={(labId) => setLinkForm({ ...linkForm, labId })}
+                ariaLabel="Clinic"
+                searchable
+                className="h-9 w-full px-3 text-xs font-semibold text-ds-ink"
+                options={[
+                  { value: '', label: 'Choose clinic…' },
+                  ...linkableClinics.map((lab) => {
+                    const current = ownerOf(lab.id);
+                    return {
+                      value: lab.id,
+                      label: `${lab.name}${current ? ` — currently ${current.name}` : ''}`,
+                      group: current ? 'With a partner' : `With ${OWNER_PERSON_NAME}`,
+                    };
+                  }),
+                ]}
+              />
             )}
           </Field>
-          <Field label="Partner" required>
+          <Field label="Partner or owner" hint="A partner earns commission; the owner is the practice and earns none." required>
             {(control) => (
-              <select
-                {...control}
+              <GlassSelect
+                triggerId={control.id}
                 value={linkForm.personId}
-                onChange={(event) => setLinkForm({ ...linkForm, personId: event.target.value })}
-              >
-                <option value="">Choose partner…</option>
-                {persons.map((person) => (
-                  <option key={person.id} value={person.id}>
-                    {person.name}
-                  </option>
-                ))}
-              </select>
+                onChange={(personId) => setLinkForm({ ...linkForm, personId })}
+                ariaLabel="Partner or owner"
+                className="h-9 w-full px-3 text-xs font-semibold text-ds-ink"
+                options={[
+                  { value: '', label: 'Choose partner or owner…' },
+                  { value: OWNER_PERSON_ID, label: `${OWNER_PERSON_NAME} — no commission`, group: 'Ownership' },
+                  ...persons.map((person) => ({
+                    value: person.id,
+                    label: person.name,
+                    group: 'Partners',
+                  })),
+                ]}
+              />
             )}
           </Field>
           <div className="flex justify-end gap-2 pt-1">
@@ -565,7 +615,7 @@ export const PartnersTab: React.FC = () => {
             <button
               type="button"
               onClick={linkClinic}
-              disabled={!linkForm.labId || !linkForm.personId}
+              disabled={!linkValid}
               className="ds-glass-pill text-xs font-bold disabled:opacity-50 disabled:cursor-not-allowed"
             >
               Link clinic

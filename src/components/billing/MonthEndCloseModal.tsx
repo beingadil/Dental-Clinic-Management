@@ -7,7 +7,6 @@ import {
   closedMonthFor,
   closeMonth,
   reopenMonth,
-  listMonthCloses,
   diffClosedMonths,
   getClosingStartMonth,
   setClosingStartMonth,
@@ -16,7 +15,7 @@ import { buildMonthlyStatementPdf, downloadPdf } from '../../lib/pdf';
 import { formatMonthLabel, statementColumns, type MonthlyClinicRow } from '../../services/monthlyStatement';
 import { formatPKR } from '../../services/financeDomain';
 import { getTodayStr } from '../../utils/dateUtils';
-import { GlassSelect } from '../common/ui/GlassSelect';
+import { MonthPicker } from '../common/MonthPicker';
 import {
   CalendarCheck,
   FileDown,
@@ -85,22 +84,6 @@ const MonthEndCloseBody: React.FC<{ onClose: () => void }> = ({ onClose }) => {
     () => diffClosedMonths({ invoices, advancePayments, accountAdjustments, labs }),
     [invoices, advancePayments, accountAdjustments, labs, closedVersion],
   );
-
-  // Every month the books or a close know about, newest first, plus the last
-  // 36 — the picker never asks the operator to type a date to reach one.
-  const monthOptions = useMemo(() => {
-    const seen = new Set<string>();
-    const mk = (d: Date) => `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}`;
-    const now = new Date();
-    for (let i = 0; i < 36; i++) {
-      seen.add(mk(new Date(now.getFullYear(), now.getMonth() - i, 1)));
-    }
-    listMonthCloses().forEach((row) => seen.add(row.month));
-    // The chosen start is always offered, even when it is older than the
-    // rolling window, so the picker can never point at a month it does not list.
-    seen.add(startMonth);
-    return [...seen].sort().reverse().map((m) => ({ value: m, label: formatMonthLabel(m) }));
-  }, [closedVersion, startMonth]);
 
   const refresh = () => setClosedVersion((v) => v + 1);
 
@@ -238,33 +221,38 @@ const MonthEndCloseBody: React.FC<{ onClose: () => void }> = ({ onClose }) => {
       <div className="space-y-4 p-6">
         {/* Closings start + month picker */}
         <div className="flex flex-wrap items-center gap-3">
-          <label htmlFor="close-start" className="text-[11px] font-bold uppercase tracking-wider text-slate-500">
-            Closings start
-          </label>
-          <input
-            id="close-start"
-            type="month"
-            value={startMonth}
-            onChange={(e) => {
-              const next = e.target.value;
-              if (!/^\d{4}-(0[1-9]|1[0-2])$/.test(next)) return;
-              setStartMonth(next);
-              setClosingStartMonth(next);
-              setMonth(next);
-            }}
-            aria-label="Closings start"
-            className="rounded-lg border border-slate-200 bg-white px-2.5 py-2 text-xs font-bold text-slate-800 focus:outline-none focus:border-indigo-500"
-          />
-          <label htmlFor="close-month" className="ml-2 text-[11px] font-bold uppercase tracking-wider text-slate-500">
-            Month
-          </label>
-          <GlassSelect
-            value={month}
-            onChange={(v: string) => setMonth(v)}
-            ariaLabel="Month to close"
-            className="min-w-48 p-2.5 text-xs font-bold"
-            options={monthOptions.map((o) => ({ value: o.value, label: o.label }))}
-          />
+          {/* Both month controls are the SAME control the statement and the
+              commission tab use: the browser's own month spinner is not a
+              month grid and cannot reach a year back. */}
+          <div className="flex flex-col gap-1">
+            <span className="text-[11px] font-bold uppercase tracking-wider text-slate-500">
+              Closings start
+            </span>
+            <MonthPicker
+              id="close-start"
+              label="Closings start"
+              value={startMonth}
+              onChange={(next) => {
+                if (!next) return;
+                setStartMonth(next);
+                setClosingStartMonth(next);
+                setMonth(next);
+              }}
+              className="w-40"
+            />
+          </div>
+          <div className="flex flex-col gap-1">
+            <span className="text-[11px] font-bold uppercase tracking-wider text-slate-500">
+              Month
+            </span>
+            <MonthPicker
+              id="close-month"
+              label="Month to close"
+              value={month}
+              onChange={setMonth}
+              className="w-40"
+            />
+          </div>
           <span className="text-[11px] font-semibold text-slate-400">
             {rows.length} clinic{rows.length === 1 ? '' : 's'} · {rows.filter((r) => r.stored).length} closed
           </span>

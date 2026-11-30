@@ -15,8 +15,10 @@ import {
 } from '../../services/commission';
 import { buildXlsx, XL, type XlsxCell, type XlsxSheet } from '../../lib/xlsx';
 import { saveFile } from '../../lib/saveFile';
-import { ConfirmDialog, DataTable, Field, Modal, StatusChip, type DataTableColumn } from '../common/ui';
+import { ConfirmDialog, DataTable, Field, GlassSelect, Modal, StatusChip, type DataTableColumn } from '../common/ui';
 import { ReportShell } from '../reports/ReportShell';
+import { DatePickerSingle } from '../common/DatePickerSingle';
+import { MonthPicker } from '../common/MonthPicker';
 import {
   closedMonthFor,
   getClosingStartMonth,
@@ -348,31 +350,33 @@ export const CommissionTab: React.FC<Props> = ({ onOpenPartners }) => {
         <div className="flex flex-wrap items-end gap-3">
           {/* One date, one meaning: from this month forward the statement has
               a period, and this is the same start the closing dialog uses. */}
-          <label className="flex flex-col gap-1 text-[10px] font-bold uppercase tracking-wider text-ds-muted">
-            Closings from
-            <input
-              type="month"
+          <div className="flex flex-col gap-1 text-[10px] font-bold uppercase tracking-wider text-ds-muted">
+            <span>Closings from</span>
+            {/* A month grid rather than the browser's own month spinner: the
+                statement is built from calendar months, and the picker has to
+                reach a year back without a spinner arrow. */}
+            <MonthPicker
+              label="Closings from"
               value={closingStart}
-              onChange={(event) => changeClosingStart(event.target.value)}
-              aria-label="Closings from"
-              className="ds-input h-8 text-xs"
+              onChange={changeClosingStart}
+              className="w-[9.5rem]"
             />
-          </label>
-          <label className="flex flex-col gap-1 text-[10px] font-bold uppercase tracking-wider text-ds-muted">
-            Partner
-            <select
+          </div>
+          <div className="flex flex-col gap-1 text-[10px] font-bold uppercase tracking-wider text-ds-muted">
+            <span>Partner</span>
+            {/* Same control as the reports: one dropdown language across the
+                billing screens, and a search box once a lab has many partners. */}
+            <GlassSelect
               value={personFilter}
-              onChange={(event) => setPersonFilter(event.target.value)}
-              className="ds-input h-8 text-xs"
-            >
-              <option value="all">All partners</option>
-              {persons.map((person) => (
-                <option key={person.id} value={person.id}>
-                  {person.name}
-                </option>
-              ))}
-            </select>
-          </label>
+              onChange={setPersonFilter}
+              ariaLabel="Filter commission by partner"
+              className="h-8 px-3 text-xs font-semibold normal-case tracking-normal text-ds-ink"
+              options={[
+                { value: 'all', label: 'All partners' },
+                ...persons.map((person) => ({ value: person.id, label: person.name })),
+              ]}
+            />
+          </div>
           <p className="ml-auto flex items-center gap-1.5 text-[11px] text-ds-muted">
             <CalendarCheck className="h-3.5 w-3.5" aria-hidden />
             Calendar months · paid on collected money — advance credit is not counted twice
@@ -555,11 +559,12 @@ export const CommissionTab: React.FC<Props> = ({ onOpenPartners }) => {
             </Field>
             <Field label="Paid on" required hint="The day the money left — not the period it covers.">
               {(control) => (
-                <input
-                  {...control}
-                  type="date"
+                <DatePickerSingle
+                  id={control.id}
+                  label="Paid on"
                   value={payForm.paidOn}
-                  onChange={(event) => setPayForm({ ...payForm, paidOn: event.target.value })}
+                  onChange={(paidOn) => setPayForm({ ...payForm, paidOn })}
+                  className="w-full"
                 />
               )}
             </Field>
