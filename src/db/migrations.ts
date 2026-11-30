@@ -1775,6 +1775,47 @@ export const MIGRATION_032_PERSONS: Migration = {
   ],
 };
 
+/**
+ * Commission payouts (Phase 4b).
+ *
+ * WHY A TABLE AND NOT A FLAG
+ * A commission statement is a claim; a payout is money leaving the business.
+ * The statement can always be recomputed from invoices and payments, but the
+ * fact that a partner was paid for October at a particular amount on a
+ * particular day cannot be recomputed — the books move afterwards. So the
+ * payout stores its own snapshot (billed, collected, rate, amount) next to the
+ * period it settles. If a late payment arrives in a closed period, the live
+ * statement changes but the recorded payout stays true to what was handed over,
+ * and the difference shows up as an outstanding balance instead of silently
+ * rewriting history.
+ *
+ * UNIQUE(person_id, period_key) is the rule "one payout per partner per
+ * period" enforced by the database, not by a disabled button.
+ */
+export const MIGRATION_033_COMMISSION_PAYOUTS: Migration = {
+  version: 33,
+  name: 'commission_payouts',
+  statements: [
+    `CREATE TABLE commission_payouts (
+      id TEXT PRIMARY KEY,
+      person_id TEXT NOT NULL REFERENCES persons(id) ON DELETE CASCADE,
+      period_key TEXT NOT NULL,
+      period_start TEXT NOT NULL,
+      period_end TEXT NOT NULL,
+      billed REAL NOT NULL DEFAULT 0,
+      collected REAL NOT NULL DEFAULT 0,
+      rate REAL NOT NULL DEFAULT 0,
+      amount REAL NOT NULL DEFAULT 0,
+      paid_on TEXT NOT NULL,
+      note TEXT,
+      recorded_by TEXT,
+      created_at TEXT NOT NULL,
+      UNIQUE (person_id, period_key)
+    )`,
+    `INSERT OR REPLACE INTO app_meta (key, value) VALUES ('schema_version', '33')`,
+  ],
+};
+
 export const MIGRATIONS: Migration[] = [
   MIGRATION_001_INITIAL_SCHEMA,
   MIGRATION_002_PRAGMAS_AND_FTS,
@@ -1808,6 +1849,7 @@ export const MIGRATIONS: Migration[] = [
   MIGRATION_030_MONTH_CLOSES,
   MIGRATION_031_CLEAR_ALIGNERS,
   MIGRATION_032_PERSONS,
+  MIGRATION_033_COMMISSION_PAYOUTS,
 ];
 
 /**

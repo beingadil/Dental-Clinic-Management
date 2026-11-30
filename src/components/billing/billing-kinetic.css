@@ -1,0 +1,71 @@
+/*
+ * billing-kinetic.css — phase 4, modules 4 and 5: Billing and the General Ledger.
+ *
+ * Scoped to `.ds-billing` (BillingView) and `.ds-ledger` (GeneralLedgerView),
+ * which sit on the two module roots, so neither can reach the other's screens or
+ * a shared primitive.
+ *
+ * The material this module shares with Analytics & Reports — the plate, the three
+ * neutral hairline levels, the field shape — lives in `theme/module-surface.css`
+ * and is declared once there for both. What is left here is billing's own: the
+ * ledger's insets, strip and totals footer, and the accent tint on the indigo
+ * chips, which is a billing idiom the reports screens do not use.
+ *
+ * This layer is deliberately quiet. Money screens are read for hours at a time,
+ * and the two things that make a register readable are stable column rules and
+ * one clear plate per table — not decoration. So: no accent strokes, no glow on
+ * rows, hairlines only in neutral `--ds-line`, and the accent reserved for the
+ * one selector that is currently applied.
+ *
+ * Nothing here touches behaviour. Confirmation gates, posting rules and role
+ * checks live in the components and are unchanged.
+ */
+
+/* ── Ledger: filter console + preview ────────────────────────────────────── */
+
+/* The data-quality drawer and the preview header are insets inside the plate,
+   so they sit on the sunken token rather than a white sheet. */
+.ds-ledger .ledger-inset {
+  background: var(--ms-well);
+}
+
+.ds-ledger .ledger-strip {
+  border-radius: 12px;
+  border: 1px solid var(--ms-hair);
+  background: var(--ms-well);
+}
+
+.ds-ledger .ledger-empty {
+  border-radius: 16px;
+  border: 1px dashed var(--ms-hair);
+  background: color-mix(in srgb, var(--ds-surface) 46%, transparent);
+  color: var(--ds-muted);
+}
+
+/* Totals footer: the one row in the ledger that must not be mistaken for a
+   transaction, so it gets a real top rule and the sunken fill. */
+.ds-ledger .ledger-foot {
+  border-top: 1px solid var(--ms-hair);
+  background: var(--ms-well);
+}
+
+.ds-ledger .ledger-foot-total {
+  color: var(--ds-ink);
+  font-variant-numeric: tabular-nums;
+}
+
+/* ── Billing: accent on indigo-styled chips ─────────────────────────────────
+ * Billing annotates with indigo badges (an adjustment reference, an allocated
+ * invoice) and the surface contract in module-surface.css deliberately leaves
+ * those alone — it re-points neutral surfaces only. The accent tint is kept here
+ * so a badge still reads as "link, not warning" without becoming a stroke.
+ */
+.bill-surface .bg-indigo-50,
+.bill-surface .bg-indigo-50\/70 {
+  background-color: color-mix(in srgb, var(--ds-accent) 8%, transparent);
+}
+
+.bill-surface .border-indigo-200,
+.bill-surface .border-indigo-500 {
+  border-color: color-mix(in srgb, var(--ds-accent) 55%, var(--ms-hair));
+}

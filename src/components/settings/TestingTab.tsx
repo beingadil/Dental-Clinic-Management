@@ -52,19 +52,16 @@ export const TestingTab: React.FC = () => {
   return (
     <div className="space-y-6">
       {/* Storage Diagnostic Overview */}
-      <div className="bg-white rounded-3xl border border-slate-200 shadow-xs p-6 space-y-4">
-        <div className="flex items-center justify-between pb-3 border-b border-slate-100">
-          <div className="flex items-center gap-2.5">
-            <div className="p-2.5 bg-indigo-50 text-indigo-600 rounded-2xl">
-              <HardDrive className="w-5 h-5" />
-            </div>
-            <div>
-              <h2 className="text-base font-bold text-slate-900">System Entity & Storage Diagnostics</h2>
-              <p className="text-xs text-slate-500">Live counts of records in the SQLite database on this machine</p>
-            </div>
+      <div className="ms-panel p-6 space-y-4">
+        <header className="set-tab-head">
+          <span className="set-tab-icon">
+            <HardDrive className="w-5 h-5" />
+          </span>
+          <div className="min-w-0">
+            <h2 className="set-tab-title">System Reset &amp; Diagnostics</h2>
+            <p className="set-tab-sub">Live record counts from the local SQLite database, and the destructive reset tools.</p>
           </div>
-
-        </div>
+        </header>
 
         <div className="grid grid-cols-2 sm:grid-cols-4 lg:grid-cols-7 gap-3">
           <div className="p-3 bg-slate-50 border border-slate-200 rounded-2xl text-center">
@@ -177,7 +174,12 @@ export const TestingTab: React.FC = () => {
       {/* CONFIRMATION MODAL FOR TOTAL SYSTEM DATA WIPE */}
       {showWipeModal && (
         <div className="fixed inset-0 z-50 bg-slate-900/70 backdrop-blur-xs flex items-center justify-center p-4">
-          <div className="bg-white rounded-3xl max-w-md w-full p-6 border border-slate-200 shadow-2xl space-y-5 animate-in zoom-in-95">
+          {/* The typed-PURGE gate is a covering surface, so it takes the shared
+              opaque sheet: it opens over the settings page, and the module's
+              `.ms-surface` contract would otherwise leave it see-through. The
+              gate itself — the rose framing, the typed token, the disabled
+              confirm until it matches — is untouched. */}
+          <div className="ms-sheet rounded-3xl max-w-md w-full p-6 border border-slate-200 shadow-2xl space-y-5 animate-in zoom-in-95">
             <div className="flex items-start justify-between">
               <div className="flex items-center gap-3">
                 <div className="p-3 bg-rose-100 text-ink-danger rounded-2xl">

@@ -232,20 +232,24 @@
   /* The one card shell. Every panel is this + a header row + content, so
      radius, border and elevation are defined once and cannot drift. */
   .ds-panel {
-    /* Glassmorphism, Tahoe grade: the pane is a whisper of surface so the wall
-       refracts through it, and the rim plus the blur do the defining. Fill went
-       72% -> 34% -> 18%: on a photograph, 34% still read as a tinted slab,
-       because a fill that heavy hides the very thing the blur is meant to
-       sample. Blur stays high (and saturation with it) so ink on the thin fill
-       keeps its contrast against a bright wall. */
-    background: color-mix(in srgb, var(--ds-surface) 18%, transparent);
-    -webkit-backdrop-filter: blur(28px) saturate(210%);
-    backdrop-filter: blur(28px) saturate(210%);
-    border: 1px solid var(--ds-glass-line);
-    border-radius: var(--ds-radius-card);
-    box-shadow: var(--ds-rim), var(--ds-shadow-card),
-      0 10px 30px -12px color-mix(in srgb, var(--ds-ink) 14%, transparent),
-      0 4px 12px -4px color-mix(in srgb, var(--ds-ink) 8%, transparent);
+    /* TOKEN v3 — a panel is a PLANE, not a pane.
+
+       This used to be a 28px-blurred sheet of glass at 18% fill. On a
+       photographed wallpaper that read as "soft SaaS": every card sampled the
+       wall behind it, so two panels side by side were never quite the same
+       colour, and the blur was re-rasterized on every scroll. A lab instrument
+       does not need its surfaces to refract; it needs them to be the same
+       surface every time.
+
+       So: opaque raised neutral, one hairline, the 14px panel radius and the
+       one panel shadow. The glass budget now belongs to the header, the command
+       bar, dialogs and toasts — the layers that actually float. */
+    background: var(--ds-raised);
+    -webkit-backdrop-filter: none;
+    backdrop-filter: none;
+    border: 1px solid var(--ds-line);
+    border-radius: var(--ds-radius-panel);
+    box-shadow: var(--ds-elev-panel);
     /* Density: padding + font scale follow the mode tokens. */
     padding: var(--ds-pad-card);
     font-size: calc(13px * var(--ds-font-scale));
@@ -260,11 +264,11 @@
                 box-shadow 200ms ease,
                 border-color 200ms ease;
   }
+  /* No hover lift. A panel is not a button, and four cards rising together
+     said nothing about which one was live. Interactive panels (the day strip)
+     carry their own hover, on the row that is actually clickable. */
   .ds-panel:hover {
-    transform: translateY(-3px);
-    box-shadow: var(--ds-rim), var(--ds-shadow-lift),
-      0 16px 40px -12px color-mix(in srgb, var(--ds-ink) 18%, transparent);
-    border-color: color-mix(in srgb, var(--ds-accent) 35%, var(--ds-glass-line));
+    border-color: color-mix(in srgb, var(--ds-accent) 22%, var(--ds-line));
   }
 
   /* Wrapper the dashboard sets around each panel for drag-and-drop. It must

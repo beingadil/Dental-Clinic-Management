@@ -238,7 +238,7 @@ export const InvoiceDetailDrawer: React.FC<InvoiceDetailDrawerProps> = ({
     >
 
         {/* Drawer Content */}
-        <div className="flex-1 overflow-y-auto p-6 space-y-6">
+        <div className="bill-surface flex-1 overflow-y-auto p-6 space-y-6">
           {/* Clinic & Due Summary Card */}
           <div className="p-4 rounded-xl bg-slate-900 text-white shadow-sm flex items-center justify-between">
             <div>

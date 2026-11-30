@@ -1,0 +1,805 @@
+/*
+ * cases-kinetic.css — phase 4 of the command-deck rollout: the Cases module.
+ *
+ * Scoped to `.ds-cases`, which sits on the workstation root, so nothing here
+ * can reach the billing or settings screens that share the same primitives.
+ * Section 4a is the workstation's own chrome — the page header, the view
+ * switcher, the filter console and the due strip. The kanban columns, the table
+ * and the case detail drawer follow as 4b/4c and reuse the tokens declared here.
+ *
+ * Same contract as phases 1–3: every fill, hairline and glow is mixed from a
+ * `--ds-*` token, so a theme flip or a brand swatch repaint flows through with
+ * no second palette. Text is never given a literal colour — it is either a
+ * `--ds-*` token here or one of the audited utility classes in the markup.
+ *
+ * Nothing in this file touches behaviour: role checks, the amber confirmation
+ * for writes and the red typed-token gate live in the components and are
+ * deliberately untouched.
+ */
+
+.ds-cases {
+  /* Section material. `--dkc-plate` is the console surface, `--dkc-well` the
+     inset operand fields, and the two hairlines are the accent-tinted edges
+     that make a plate read as a lit pane rather than a white box. */
+  --dkc-plate: color-mix(in srgb, var(--ds-surface) 82%, transparent);
+  --dkc-plate-soft: color-mix(in srgb, var(--ds-surface) 58%, transparent);
+  --dkc-well: color-mix(in srgb, var(--ds-surface-sunken) 90%, transparent);
+  --dkc-hair: var(--ds-line);
+  --dkc-hair-strong: color-mix(in srgb, var(--ds-accent) 42%, var(--ds-line));
+  --dkc-rim: color-mix(in srgb, #ffffff 60%, transparent);
+  --dkc-shadow: 0 1px 0 0 var(--dkc-rim) inset,
+                0 20px 42px -34px color-mix(in srgb, var(--ds-ink) 34%, transparent);
+}
+
+.dark .ds-cases {
+  --dkc-plate: color-mix(in srgb, var(--ds-surface) 92%, transparent);
+  --dkc-plate-soft: color-mix(in srgb, var(--ds-surface) 70%, transparent);
+  --dkc-well: color-mix(in srgb, var(--ds-surface-sunken) 82%, transparent);
+  --dkc-hair: var(--ds-line);
+  --dkc-hair-strong: color-mix(in srgb, var(--ds-accent) 64%, var(--ds-line));
+  --dkc-rim: color-mix(in srgb, #ffffff 9%, transparent);
+  --dkc-shadow: 0 1px 0 0 var(--dkc-rim) inset,
+                0 24px 50px -36px rgba(0, 0, 0, 0.9);
+}
+
+/* ── Page header ──────────────────────────────────────────────────────────── */
+
+/* The breadcrumb becomes a telemetry stamp: tracked out, upper case, small.
+   No rule under it — the tracked type is the separation, and a full-width line
+   across a page header was the most "added decoration" thing on the screen.
+   Only the Cases screen passes `.cas-head`, so the shared PageHeader is
+   unchanged for every other module. */
+.ds-cases .cas-head nav {
+  color: var(--ds-muted);
+  letter-spacing: 0.1em;
+  text-transform: uppercase;
+  font-size: 10px;
+  font-weight: 700;
+}
+
+.ds-cases .cas-head nav .text-slate-800 {
+  color: var(--ds-ink);
+}
+
+.ds-cases .cas-head h1 {
+  color: var(--ds-ink);
+  letter-spacing: -0.03em;
+}
+
+.ds-cases .cas-head p {
+  color: var(--ds-body);
+}
+
+/* ── View switcher ────────────────────────────────────────────────────────── */
+
+/* A segmented groove, not three floating chips: the groove is the control and
+   the raised plate is the current segment, so "which view am I in" is one shape
+   that moves rather than three that each light up. */
+.ds-cases .cas-seg {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  padding: 3px;
+  border-radius: 12px;
+  background: var(--dkc-well);
+  border: 1px solid var(--ds-line);
+  box-shadow: inset 0 1px 3px 0 color-mix(in srgb, var(--ds-ink) 9%, transparent);
+}
+
+.ds-cases .cas-seg-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 6px 11px;
+  border-radius: 9px;
+  border: 1px solid transparent;
+  font-size: 11px;
+  font-weight: 700;
+  letter-spacing: 0.01em;
+  color: var(--ds-body);
+  cursor: pointer;
+  transition:
+    color 160ms ease,
+    background-color 160ms ease,
+    border-color 160ms ease,
+    transform 180ms cubic-bezier(0.16, 1, 0.3, 1);
+}
+
+.ds-cases .cas-seg-btn:hover {
+  color: var(--ds-ink);
+  background: color-mix(in srgb, var(--ds-accent) 6%, transparent);
+}
+
+.ds-cases .cas-seg-btn[data-active='true'] {
+  color: var(--ds-accent-strong);
+  background: linear-gradient(
+    180deg,
+    color-mix(in srgb, var(--ds-surface) 96%, transparent),
+    color-mix(in srgb, var(--ds-surface) 82%, transparent)
+  );
+  border-color: var(--dkc-hair-strong);
+  box-shadow:
+    inset 0 1px 0 0 var(--dkc-rim),
+    0 6px 14px -10px color-mix(in srgb, var(--ds-accent) 80%, transparent);
+}
+
+.dark .ds-cases .cas-seg-btn[data-active='true'] {
+  background: linear-gradient(
+    180deg,
+    color-mix(in srgb, var(--ds-accent) 26%, var(--ds-surface)),
+    color-mix(in srgb, var(--ds-accent) 14%, var(--ds-surface))
+  );
+  color: var(--ds-accent);
+}
+
+.ds-cases .cas-seg-btn:active {
+  transform: scale(0.97);
+}
+
+/* ── Filter console ───────────────────────────────────────────────────────── */
+
+/* One plate holding every operand, with a single accent run along its top edge.
+   The rule is what turns four unrelated inputs into one console: you read it as
+   "these filter the same list". */
+.ds-cases .cas-toolbar {
+  position: relative;
+  border-radius: 16px;
+  border: 1px solid var(--dkc-hair);
+  background:
+    radial-gradient(80% 140% at 0% 0%, color-mix(in srgb, var(--ds-accent) 6%, transparent), transparent 60%),
+    linear-gradient(180deg, var(--dkc-plate), var(--dkc-plate-soft));
+  box-shadow: var(--dkc-shadow);
+}
+
+/* Operand wells. Inset rather than raised: an input you type into should look
+   carved into the console, while the segments above look pressed out of it. */
+.ds-cases .cas-field {
+  border-radius: 10px;
+  background: var(--dkc-well);
+  border: 1px solid var(--ds-line);
+  box-shadow: inset 0 1px 2px 0 color-mix(in srgb, var(--ds-ink) 7%, transparent);
+  color: var(--ds-ink);
+  transition:
+    border-color 180ms ease,
+    box-shadow 180ms ease,
+    background-color 180ms ease;
+}
+
+.dark .ds-cases .cas-field {
+  background: var(--dkc-well);
+  border-color: var(--ds-line);
+  box-shadow: inset 0 1px 2px 0 rgba(0, 0, 0, 0.4);
+}
+
+.ds-cases .cas-field::placeholder {
+  color: var(--ds-muted);
+}
+
+.ds-cases .cas-field:hover {
+  border-color: var(--dkc-hair-strong);
+}
+
+.ds-cases .cas-field:focus,
+.ds-cases .cas-field:focus-visible {
+  outline: none;
+  background: var(--ds-surface);
+  border-color: color-mix(in srgb, var(--ds-accent) 55%, var(--ds-line));
+  box-shadow:
+    inset 0 1px 2px 0 color-mix(in srgb, var(--ds-ink) 5%, transparent),
+    0 0 0 4px color-mix(in srgb, var(--ds-accent) 13%, transparent);
+}
+
+/* The sort direction control was the one raw `bg-slate-100 / text-slate-700`
+   chip left in this console, which meant it inverted badly on the dark canvas.
+   Square plate, accent on hover, same 10px radius family as the wells. */
+.ds-cases .cas-sort-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  padding: 9px;
+  border-radius: 10px;
+  border: 1px solid var(--ds-line);
+  background: var(--dkc-well);
+  color: var(--ds-ink-soft);
+  cursor: pointer;
+  transition:
+    border-color 160ms ease,
+    color 160ms ease,
+    background-color 160ms ease;
+}
+
+.ds-cases .cas-sort-btn:hover {
+  border-color: var(--dkc-hair-strong);
+  color: var(--ds-accent);
+}
+
+.ds-cases .cas-sort-btn:focus-visible {
+  outline: 2px solid var(--ds-accent);
+  outline-offset: 2px;
+}
+
+/* ── Due strip ────────────────────────────────────────────────────────────── */
+
+/* A late case is a state, not an alarm: the strip gets a late-hued edge on the
+   leading side and the plate stays calm. The hue is the `--ds-late*` family, the
+   same one the row chips use, so the strip and the rows cannot disagree. */
+.ds-cases .cas-due {
+  position: relative;
+  padding-left: 14px;
+  border-radius: 14px;
+  border: 1px solid color-mix(in srgb, var(--ds-late) 26%, var(--ds-line));
+  background:
+    linear-gradient(90deg, color-mix(in srgb, var(--ds-late) 7%, transparent), transparent 42%),
+    linear-gradient(180deg, var(--dkc-plate), var(--dkc-plate-soft));
+  box-shadow: var(--dkc-shadow);
+}
+
+.ds-cases .cas-due::before {
+  content: '';
+  position: absolute;
+  top: 10px;
+  bottom: 10px;
+  left: 0;
+  width: 2px;
+  border-radius: 0 2px 2px 0;
+  background: var(--ds-late);
+  box-shadow: 0 0 12px 0 color-mix(in srgb, var(--ds-late) 45%, transparent);
+}
+
+/* ── Reduced motion ───────────────────────────────────────────────────────── */
+
+@media (prefers-reduced-motion: reduce) {
+  .ds-cases .cas-seg-btn,
+  .ds-cases .cas-field,
+  .ds-cases .cas-sort-btn {
+    transition: none !important;
+  }
+  .ds-cases .cas-seg-btn:active {
+    transform: none;
+  }
+}
+
+/* ══ 4c · Case detail surfaces ═════════════════════════════════════════════
+ *
+ * The case file, in both its forms: `CaseDetailModal` (the drawer wizard, whose
+ * root carries `.ds-cases` so it inherits the tokens above) and `CaseDetailView`
+ * (the full-page reader). Every rule is prefixed `.cdx-`, so the drawer's step
+ * content — odontogram, pricing, QC — keeps its own styling until it is its own
+ * section.
+ *
+ * The wizard's structure, its step order, its `onStatusChange` calls, its
+ * history write and both confirmation gates (the native `confirm()` on delete)
+ * are untouched: this layer only changes what those surfaces look like.
+ */
+
+/* ── Scrim ────────────────────────────────────────────────────────────────── */
+
+/* A deep field rather than a flat black wash: the accent sits low in the
+   centre so the pane reads as lit from behind. Same veil strength as before, so
+   the content behind stays exactly as dim.
+
+   NB: `position` is not set here on purpose. The modal is `absolute inset-0`
+   inside the content column (see the long note in CaseDetailModal.tsx) and this
+   rule must never turn it into something else. */
+.ds-cases.cdx-scrim {
+  background:
+    radial-gradient(70% 55% at 50% 0%, color-mix(in srgb, var(--ds-accent) 16%, transparent), transparent 68%),
+    radial-gradient(60% 50% at 50% 100%, color-mix(in srgb, var(--ds-qc) 10%, transparent), transparent 70%),
+    color-mix(in srgb, var(--ds-ink) 62%, transparent);
+}
+
+.dark .ds-cases.cdx-scrim {
+  background:
+    radial-gradient(70% 55% at 50% 0%, color-mix(in srgb, var(--ds-accent) 22%, transparent), transparent 68%),
+    radial-gradient(60% 50% at 50% 100%, color-mix(in srgb, var(--ds-qc) 12%, transparent), transparent 70%),
+    rgba(4, 6, 12, 0.78);
+}
+
+/* ── Drawer pane ──────────────────────────────────────────────────────────── */
+
+/* The pane is OPAQUE, and that is the whole point of it.
+
+   It used to be filled with `--dkc-plate` / `--dkc-plate-soft` — the console
+   material, which is `--ds-surface` at 82% then 58% alpha (92% / 70% in dark).
+   That is right for a toolbar that sits ON the page, and wrong for a dialog: the
+   workstation's kanban stayed visible through the lower half of the case file,
+   and the shared `.ds-glass-pane` backdrop blur smeared those job slips into
+   grey shadows behind the reader. A panel on a scrim has to be paint, not glass.
+
+   The fill now comes from `.ms-sheet` (module-surface.css), which is opaque at
+   both stops by contract, so this layer cannot re-introduce the leak by editing
+   a gradient here. All that is left is what is the case file's own: the accent
+   corner wash — handed to the sheet through `--ms-sheet-wash`, an image layer
+   over the fill rather than a replacement for it — the border and the shadow. */
+.ds-cases .cdx-pane {
+  position: relative;
+  border: 1px solid var(--dkc-hair);
+  --ms-sheet-wash: radial-gradient(
+    90% 40% at 0% 0%,
+    color-mix(in srgb, var(--ds-accent) 8%, transparent),
+    transparent 62%
+  );
+  box-shadow:
+    inset 0 1px 0 0 var(--dkc-rim),
+    0 48px 96px -40px color-mix(in srgb, var(--ds-ink) 65%, transparent);
+}
+
+.dark .ds-cases .cdx-pane {
+  box-shadow:
+    inset 0 1px 0 0 var(--dkc-rim),
+    0 52px 110px -44px rgba(0, 0, 0, 0.95);
+}
+
+/* ── Drawer header ────────────────────────────────────────────────────────── */
+
+.ds-cases .cdx-head {
+  border-bottom-color: var(--dkc-hair);
+  background: color-mix(in srgb, var(--ds-surface) 46%, transparent);
+}
+
+.ds-cases .cdx-head h2 {
+  letter-spacing: -0.025em;
+  font-variant-numeric: tabular-nums;
+}
+
+/* Header actions: 38px squircles in the same family as the shell's icon plates,
+   so a chip in the drawer and a chip in the header bar are the same object. */
+.ds-cases .cdx-chip {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  height: 38px;
+  min-width: 38px;
+  padding: 0 12px;
+  border-radius: 12px;
+  border: 1px solid var(--ds-line);
+  background: linear-gradient(
+    180deg,
+    color-mix(in srgb, var(--ds-surface) 76%, transparent),
+    color-mix(in srgb, var(--ds-surface) 48%, transparent)
+  );
+  color: var(--ds-ink-soft);
+  font-size: 11px;
+  font-weight: 700;
+  box-shadow: inset 0 1px 0 0 color-mix(in srgb, #ffffff 52%, transparent);
+  transition:
+    border-color 180ms ease,
+    color 180ms ease,
+    transform 200ms cubic-bezier(0.16, 1, 0.3, 1);
+}
+
+.ds-cases .cdx-chip:hover {
+  border-color: var(--dkc-hair-strong);
+  color: var(--ds-accent);
+  transform: translateY(-1px);
+}
+
+.ds-cases .cdx-chip:active {
+  transform: scale(0.96);
+}
+
+/* ── Stage rail ───────────────────────────────────────────────────────────── */
+
+.ds-cases .cdx-stepper {
+  border-bottom-color: var(--dkc-hair);
+  background: color-mix(in srgb, var(--ds-surface-sunken) 62%, transparent);
+}
+
+.ds-cases .cdx-step {
+  border-radius: 9999px;
+}
+
+.ds-cases .cdx-step-num {
+  border-radius: 12px;
+}
+
+/* ── Body ─────────────────────────────────────────────────────────────────── */
+
+.ds-cases .cdx-body {
+  background:
+    radial-gradient(60% 30% at 50% 0%, color-mix(in srgb, var(--ds-accent) 5%, transparent), transparent 70%);
+}
+
+/* The bezel pair (`bezelCard` / `bezelCardInner` in the TSX) becomes one deck
+   plate: outer rim, inner sheet, single hairline. Kept as two classes because
+   the markup nests them and the inner one owns the padding. */
+.ds-cases .cdx-plate {
+  border-radius: 18px;
+  padding: 5px;
+  border: 1px solid color-mix(in srgb, var(--ds-accent) 12%, var(--ds-line));
+  background: color-mix(in srgb, var(--ds-surface-sunken) 70%, transparent);
+  box-shadow: inset 0 1px 0 0 color-mix(in srgb, #ffffff 40%, transparent);
+}
+
+.ds-cases .cdx-plate-inner {
+  border-radius: 14px;
+  padding: 20px;
+  background: linear-gradient(
+    180deg,
+    color-mix(in srgb, var(--ds-surface) 94%, transparent),
+    color-mix(in srgb, var(--ds-surface) 84%, transparent)
+  );
+  border: 1px solid color-mix(in srgb, var(--ds-line) 70%, transparent);
+  box-shadow: inset 0 1px 0 0 color-mix(in srgb, #ffffff 50%, transparent);
+}
+
+.dark .ds-cases .cdx-plate {
+  box-shadow: inset 0 1px 0 0 color-mix(in srgb, #ffffff 7%, transparent);
+}
+
+.dark .ds-cases .cdx-plate-inner {
+  box-shadow: inset 0 1px 0 0 color-mix(in srgb, #ffffff 6%, transparent);
+}
+
+/* ── Choice plates ────────────────────────────────────────────────────────── */
+
+/* Priority and bench routing were `bg-slate-900 text-white` when pressed: a
+   near-black slab on a light sheet, and on the dark canvas it read as the
+   *unselected* state because everything else is dark too. State now comes from
+   the element's own `aria-pressed`, which the component already sets, so the
+   visible plate and the announced state cannot disagree. */
+.ds-cases .cdx-choice {
+  border-radius: 12px;
+  border: 1px solid var(--ds-line);
+  background: linear-gradient(
+    180deg,
+    color-mix(in srgb, var(--ds-surface) 82%, transparent),
+    color-mix(in srgb, var(--ds-surface) 62%, transparent)
+  );
+  color: var(--ds-body);
+  box-shadow: inset 0 1px 0 0 color-mix(in srgb, #ffffff 45%, transparent);
+  transition:
+    border-color 180ms ease,
+    color 180ms ease,
+    background-color 180ms ease,
+    transform 180ms cubic-bezier(0.16, 1, 0.3, 1);
+}
+
+.ds-cases .cdx-choice:hover {
+  border-color: var(--dkc-hair-strong);
+  color: var(--ds-ink);
+}
+
+.ds-cases .cdx-choice:active {
+  transform: scale(0.97);
+}
+
+.ds-cases .cdx-choice[aria-pressed='true'] {
+  border-color: var(--dkc-hair-strong);
+  background: linear-gradient(
+    160deg,
+    color-mix(in srgb, var(--ds-accent) 26%, var(--ds-surface)),
+    color-mix(in srgb, var(--ds-accent) 10%, var(--ds-surface))
+  );
+  color: var(--ds-accent-strong);
+  box-shadow:
+    inset 0 1px 0 0 color-mix(in srgb, #ffffff 40%, transparent),
+    0 12px 26px -22px color-mix(in srgb, var(--ds-accent) 85%, transparent);
+}
+
+.dark .ds-cases .cdx-choice[aria-pressed='true'] {
+  color: var(--ds-accent);
+  box-shadow:
+    inset 0 1px 0 0 color-mix(in srgb, #ffffff 10%, transparent),
+    0 12px 28px -22px color-mix(in srgb, var(--ds-accent) 70%, transparent);
+}
+
+/* Ink overrides for the labels inside a pressed plate: the component paints
+   `text-white` / `text-slate-300` in its ternaries, which would be unreadable on
+   an accent-tinted plate in light mode. */
+.ds-cases .cdx-choice[aria-pressed='true'] .cdx-choice-label {
+  color: var(--ds-accent-strong);
+}
+
+.ds-cases .cdx-choice[aria-pressed='true'] .cdx-choice-meta {
+  color: color-mix(in srgb, var(--ds-accent-strong) 78%, var(--ds-body));
+}
+
+.dark .ds-cases .cdx-choice[aria-pressed='true'] .cdx-choice-label {
+  color: var(--ds-accent);
+}
+
+.dark .ds-cases .cdx-choice[aria-pressed='true'] .cdx-choice-meta {
+  color: color-mix(in srgb, var(--ds-accent) 70%, var(--ds-muted));
+}
+
+/* ── History rows ─────────────────────────────────────────────────────────── */
+
+.ds-cases .cdx-log-row {
+  border-radius: 10px;
+  border: 1px solid color-mix(in srgb, var(--ds-line) 70%, transparent);
+  background: color-mix(in srgb, var(--ds-surface-sunken) 76%, transparent);
+}
+
+.ds-cases .cdx-log-chip {
+  border-radius: 6px;
+  background: color-mix(in srgb, var(--ds-accent) 16%, var(--ds-surface));
+  color: var(--ds-accent-strong);
+  border: 1px solid color-mix(in srgb, var(--ds-accent) 28%, var(--ds-line));
+  font-variant-numeric: tabular-nums;
+}
+
+.dark .ds-cases .cdx-log-chip {
+  background: color-mix(in srgb, var(--ds-accent) 26%, var(--ds-surface));
+  color: var(--ds-accent);
+}
+
+/* ── Attachment tiles ─────────────────────────────────────────────────────── */
+
+.ds-cases .cdx-tile {
+  border-radius: 12px;
+  padding: 12px;
+  border: 1px solid var(--ds-line);
+  background: linear-gradient(
+    180deg,
+    color-mix(in srgb, var(--ds-surface) 88%, transparent),
+    color-mix(in srgb, var(--ds-surface) 70%, transparent)
+  );
+  box-shadow: inset 0 1px 0 0 color-mix(in srgb, #ffffff 45%, transparent);
+  transition:
+    border-color 200ms ease,
+    box-shadow 200ms ease,
+    transform 200ms cubic-bezier(0.16, 1, 0.3, 1);
+}
+
+.ds-cases .cdx-tile:hover {
+  border-color: var(--dkc-hair-strong);
+  transform: translateY(-1px);
+}
+
+/* The main reference photo is a chosen state, so it gets the lit edge the rest
+   of the deck uses for "this one is selected" — not a second accent colour. */
+.ds-cases .cdx-tile[data-main='true'] {
+  border-color: var(--dkc-hair-strong);
+  box-shadow:
+    inset 0 1px 0 0 color-mix(in srgb, #ffffff 45%, transparent),
+    0 0 0 3px color-mix(in srgb, var(--ds-accent) 14%, transparent);
+}
+
+.ds-cases .cdx-thumb {
+  border-radius: 10px;
+  background: color-mix(in srgb, var(--ds-surface-sunken) 90%, transparent);
+  border: 1px solid color-mix(in srgb, var(--ds-line) 80%, transparent);
+}
+
+.ds-cases .cdx-tile-foot {
+  border-top-color: color-mix(in srgb, var(--ds-line) 70%, transparent);
+}
+
+.ds-cases .cdx-dropzone {
+  border-radius: 14px;
+  border: 1px dashed var(--ds-line);
+  background: color-mix(in srgb, var(--ds-surface-sunken) 56%, transparent);
+}
+
+/* ── Footer ───────────────────────────────────────────────────────────────── */
+
+.ds-cases .cdx-foot {
+  border-top-color: var(--dkc-hair);
+  background: color-mix(in srgb, var(--ds-surface) 58%, transparent);
+}
+
+/* The destructive gate keeps its red, sized up to a plate so it reads as the
+   one irreversible action in the footer rather than as another chip. The
+   `confirm()` prompt behind it is untouched. */
+.ds-cases .cdx-danger {
+  border: 1px solid color-mix(in srgb, var(--ds-risk) 30%, var(--ds-line));
+  background: color-mix(in srgb, var(--ds-risk-soft) 70%, transparent);
+  color: var(--ds-risk-ink);
+  border-radius: 12px;
+  transition:
+    background-color 180ms ease,
+    border-color 180ms ease;
+}
+
+.ds-cases .cdx-danger:hover {
+  background: color-mix(in srgb, var(--ds-risk-soft) 100%, transparent);
+  border-color: color-mix(in srgb, var(--ds-risk) 55%, var(--ds-line));
+}
+
+.ds-cases .cdx-chip-icon {
+  padding: 0;
+  width: 38px;
+}
+
+/* ── Nested overlays (attachment preview, preset) ─────────────────────────── */
+
+/* The nested overlays sit on the drawer's own scrim, so this veil is one step
+   lighter than the drawer's — stacking two full-strength washes turned the
+   screen behind the preview black. */
+.ds-cases .cdx-nested-scrim {
+  background: color-mix(in srgb, var(--ds-ink) 42%, transparent);
+}
+
+.ds-cases .cdx-nested-card {
+  border-radius: 18px;
+  padding: 5px;
+  border: 1px solid var(--dkc-hair);
+  background: color-mix(in srgb, var(--ds-surface-sunken) 82%, transparent);
+  box-shadow: 0 48px 96px -28px color-mix(in srgb, var(--ds-ink) 60%, transparent);
+}
+
+.ds-cases .cdx-nested-inner {
+  border-radius: 14px;
+  background: var(--ds-surface);
+  border: 1px solid color-mix(in srgb, var(--ds-line) 70%, transparent);
+}
+
+/* ── Kanban columns + table plates (4b) ──────────────────────────────────── */
+
+/* A column is a rail of work, so it gets the quietest surface in the module: a
+   sunken well with a hairline, no accent stroke. The stage colour belongs to the
+   header chip inside it, not to the well. */
+.ds-cases .cas-col {
+  border-radius: 18px;
+  border: 1px solid var(--dkc-hair);
+  background: color-mix(in srgb, var(--ds-surface-sunken) 58%, transparent);
+}
+
+/* Drop target: the one place in the board that lights up, because it is a live
+   answer to "where will this land". State only — never on screen at rest. */
+.ds-cases .cas-col[data-drop='true'] {
+  border-color: var(--dkc-hair-strong);
+  background: color-mix(in srgb, var(--ds-accent) 8%, var(--ds-surface-sunken));
+  box-shadow: 0 0 0 2px color-mix(in srgb, var(--ds-accent) 18%, transparent);
+}
+
+.ds-cases .cas-col-head {
+  border-radius: 12px;
+}
+
+/* Empty slot inside a column: a dashed outline, not a filled card, so an empty
+   column still reads as a container with room in it. */
+.ds-cases .cas-empty {
+  border-radius: 12px;
+  border: 1px dashed var(--ds-line);
+  background: color-mix(in srgb, var(--ds-surface) 46%, transparent);
+  color: var(--ds-muted);
+}
+
+/* The table and archive list share one plate. */
+.ds-cases .cas-table {
+  border-radius: 16px;
+  border: 1px solid var(--dkc-hair);
+  background: linear-gradient(
+    180deg,
+    color-mix(in srgb, var(--ds-surface) 92%, transparent),
+    color-mix(in srgb, var(--ds-surface) 78%, transparent)
+  );
+  box-shadow: var(--dkc-shadow);
+  overflow: hidden;
+}
+
+/* ══ Full-page reader (CaseDetailView) ═════════════════════════════════════ */
+
+/* The reader is a LAYER, not a route: `CaseListView` mounts it as
+   `absolute inset-0 z-40` inside the same content column as the board, so
+   whatever it leaves transparent is the kanban showing through.
+
+   It was painted with `--dkc-plate-soft` — `--ds-surface` at 58% alpha (70% in
+   dark) fading to a 80% sunken mix — which is console material, the same mistake
+   the drawer pane had. It now carries `.ms-sheet` like the drawer does, so the
+   fill is opaque by contract, and only the accent corner wash is its own. */
+.ds-cases.cdx-page {
+  --ms-sheet-wash: radial-gradient(
+    70% 40% at 12% 0%,
+    color-mix(in srgb, var(--ds-accent) 8%, transparent),
+    transparent 64%
+  );
+}
+
+.ds-cases .cdx-page-head {
+  border-bottom: 1px solid var(--dkc-hair);
+  background: color-mix(in srgb, var(--ds-surface) 78%, transparent);
+  -webkit-backdrop-filter: blur(18px) saturate(160%);
+  backdrop-filter: blur(18px) saturate(160%);
+}
+
+.ds-cases .cdx-page-title {
+  letter-spacing: -0.03em;
+  font-variant-numeric: tabular-nums;
+  color: var(--ds-ink);
+}
+
+.ds-cases .cdx-page-sub {
+  color: var(--ds-muted);
+}
+
+/* Fact tiles: the label is a telemetry caption, the value is the loud object. */
+.ds-cases .cdx-fact {
+  position: relative;
+  border-radius: 14px;
+  padding: 14px;
+  border: 1px solid var(--dkc-hair);
+  background: linear-gradient(
+    180deg,
+    color-mix(in srgb, var(--ds-surface) 92%, transparent),
+    color-mix(in srgb, var(--ds-surface) 76%, transparent)
+  );
+  box-shadow: var(--dkc-shadow);
+  overflow: hidden;
+}
+
+.ds-cases .cdx-fact-label {
+  color: var(--ds-muted);
+  font-size: 9px;
+  font-weight: 800;
+  letter-spacing: 0.16em;
+  text-transform: uppercase;
+}
+
+.ds-cases .cdx-fact-value {
+  color: var(--ds-ink);
+  font-weight: 700;
+  font-size: 13px;
+  font-variant-numeric: tabular-nums;
+}
+
+.ds-cases .cdx-fact-sub {
+  color: var(--ds-muted);
+  font-size: 11px;
+}
+
+/* Section sheet */
+.ds-cases .cdx-sheet {
+  border-radius: 16px;
+  border: 1px solid var(--dkc-hair);
+  background: linear-gradient(
+    180deg,
+    color-mix(in srgb, var(--ds-surface) 90%, transparent),
+    color-mix(in srgb, var(--ds-surface) 74%, transparent)
+  );
+  box-shadow: var(--dkc-shadow);
+}
+
+.ds-cases .cdx-sheet-title {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  color: var(--ds-muted);
+  font-size: 10px;
+  font-weight: 800;
+  letter-spacing: 0.16em;
+  text-transform: uppercase;
+}
+
+/* History: a dot per event, timestamps in the mono face the rest of the deck
+   uses for time and money. The vertical connector line was removed — the dots
+   already carry the sequence. */
+.ds-cases .cdx-rail {
+  position: relative;
+}
+
+.ds-cases .cdx-dot {
+  position: absolute;
+  left: 0;
+  top: 5px;
+  width: 7px;
+  height: 7px;
+  border-radius: 9999px;
+  background: var(--ds-accent);
+  box-shadow: 0 0 0 3px color-mix(in srgb, var(--ds-accent) 16%, transparent);
+}
+
+.ds-cases .cdx-time {
+  font-family: var(--ds-numeric);
+  font-variant-numeric: tabular-nums;
+  color: var(--ds-muted);
+  font-size: 10px;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .ds-cases .cdx-chip,
+  .ds-cases .cdx-choice,
+  .ds-cases .cdx-tile,
+  .ds-cases .cdx-danger {
+    transition: none !important;
+  }
+  .ds-cases .cdx-chip:hover,
+  .ds-cases .cdx-tile:hover,
+  .ds-cases .cdx-chip:active,
+  .ds-cases .cdx-choice:active {
+    transform: none;
+  }
+}

@@ -14,6 +14,47 @@
    remaps win over the generated utilities at equal specificity. */
 @import "./components/dashboard/dashboard-dark.css";
 @import "./theme/dark.css";
+/* Token v3 — the redesign's foundation layer. ADDITIVE on purpose: it declares
+   the new surface / radius / type / status vocabulary without redefining any
+   name the modules already read, so the app renders through the old tokens and
+   the new ones at the same time while screens migrate one at a time. Last, so a
+   v3 name can never be shadowed by an older file. */
+@import "./theme/tokens-v3.css";
+/* Kinetic dashboard layer — the command-deck visual language. Additive and
+   scoped to `.ds-deck`, so it touches only the dashboard screen. */
+@import "./components/dashboard/dashboard-kinetic.css";
+/* Phase 2 — the navigation rail adopts the same command-deck material. Scoped
+   to `aside.ds-rail.ds-rail-float`; the header bar and the mobile dock follow
+   in phase 3, below. */
+@import "./theme/shell-kinetic.css";
+/* Phase 3 — the rest of the app shell: the header pill bar and the mobile dock.
+   Scoped to `.ds-headerbar` and `nav.ds-dock`, so module screens are still
+   untouched. Must come after shell.css, whose header/dock rules it refines. */
+@import "./theme/chrome-kinetic.css";
+/* Phase 4 — module content, starting with the Cases workstation. Scoped to
+   `.ds-cases` so the other modules keep their current surfaces until their own
+   section ships. */
+@import "./components/cases/cases-kinetic.css";
+/* The module-surface layer — the plate, hairline ladder and field shape that
+   Billing, the General Ledger and Analytics & Reports all need, declared once.
+   Imported before both module layers: it carries the shared half, they carry the
+   module-only rules on the same `--ms-*` tokens. */
+@import "./theme/module-surface.css";
+/* Phase 4, modules 4–5 — Billing and the General Ledger. Scoped to
+   `.ds-billing` and `.ds-ledger`; material comes from module-surface.css. */
+@import "./components/billing/billing-kinetic.css";
+/* Phase 5 — Analytics & Reports. Scoped to `.ds-reports`, plus the `.rep-surface`
+   hook that the portaled drill-down dialog also carries; material comes from
+   module-surface.css, and only the print pin and the toolbar well are local. */
+@import "./components/reports/reports-kinetic.css";
+/* Phase 4, module 6 — the Catalog. Scoped to `.ds-catalog`; its cards carry
+   `.ms-panel` and its controls `.ms-surface`, so the material is the shared
+   module-surface layer and only the tab groove, pills and card foot are local. */
+@import "./components/catalog/catalog-kinetic.css";
+/* Phase 6 — Settings, the last module. The root carries `.ms-surface` and each
+   tab's card root `.ms-panel`, so the material is entirely the shared
+   module-surface layer; this file owns only the tab rail hook. */
+@import "./components/settings/settings-kinetic.css";
 
 /*
  * D7 — brand accent. These five tokens are the only things `applyBrandColor()`

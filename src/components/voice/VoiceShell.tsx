@@ -14,8 +14,11 @@ import { saveNotificationConfig, announceNotificationConfigChanged } from '../..
 import { closeMonth } from '../../services/monthClose';
 import { loadSlaSettings, saveSlaSettings, computeSlaDueDate } from '../../services/prioritySla';
 import { groqEnabled } from '../../services/voiceGroq';
+import { loadJarvisKeyPresence } from '../../services/jarvisAi';
+import { auditRepo } from '../../db/repos';
 import { recordClip, transcribeWithGroq, type RecordingHandle } from '../../services/voiceGroqStt';
 import type { WriteCommand } from '../../services/voiceWrite';
+import { jarvisAuditChange, jarvisDurableAuditRow, recordJarvisAction } from '../../services/jarvisAudit';
 import { selectCasesToAutoArchive } from '../../context/hooks/autoArchive';
 import { getTodayStr } from '../../utils/dateUtils';
 import { invoiceBalanceDue } from '../../services/financeDomain';
@@ -44,9 +47,8 @@ const getRecognition = (): SpeechRecognitionLike | null => {
   return rec;
 };
 
-/** AI-executed write commands come from the agentic loop â€” the shell runs
-    them immediately through executeWrite. Only destructive actions keep a
-    typed-token gate (the red flow in queueWrite). */
+/** Resolve a clinic hint to exactly one clinic, or nothing. A write never
+    guesses between two matching clinics. */
 const findLabByHint = (labs: { id: string; name: string }[], hint?: string): { id: string; name: string } | null => {
   const h = (hint || '').trim().toLowerCase();
   if (!h) return null;
@@ -56,7 +58,7 @@ const findLabByHint = (labs: { id: string; name: string }[], hint?: string): { i
   return contains.length === 1 ? contains[0] : (contains[0] && contains.length > 1 ? contains[0] : null);
 };
 
-/** Push-to-talk + offline answers. Writes execute immediately through the AI. */
+/** Push-to-talk + offline answers. Every write is confirmed at a gate first. */
 export const VoiceShell: React.FC = () => {
   const {
     user, currentView, userPreferences, labs, invoices, advancePayments, accountAdjustments, cases,
@@ -90,12 +92,20 @@ export const VoiceShell: React.FC = () => {
   const cloudStop = useRef<null | (() => void)>(null);
 
   const voiceEnabled = !!userPreferences?.voice_enabled;
+  /* Key presence lives in the desktop backend; ask once and keep it in state so
+     the mic hint and the cloud-mic path agree with reality. */
+  const [groqReady, setGroqReady] = useState(() => groqEnabled());
+  useEffect(() => {
+    let alive = true;
+    void loadJarvisKeyPresence().then(() => { if (alive) setGroqReady(groqEnabled()); });
+    return () => { alive = false; };
+  }, []);
   /* Cloud mic (Groq Whisper) works in Tauri/WebView2 whenever a Groq key is
      configured â€” it uses fetch + getUserMedia + MediaRecorder, no
      SpeechRecognition API needed. The built-in Chrome/Edge recognizer does not
      exist in WebView2, so cloud mic is the only reliable speech-input path on
      desktop. */
-  const cloudMic = groqEnabled() && typeof navigator !== 'undefined' && Boolean(navigator.mediaDevices?.getUserMedia);
+  const cloudMic = groqReady && typeof navigator !== 'undefined' && Boolean(navigator.mediaDevices?.getUserMedia);
 
   /* â”€â”€ Always-On Mic (VAD + Groq Whisper) â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
       While the orb is open and Always Listen is enabled, a poller watches
@@ -202,17 +212,64 @@ export const VoiceShell: React.FC = () => {
     setOpen((v) => { const next = !v; if (next) setStatus('idle'); return next; });
   };
 
-  /* Writes auto-execute (the AI agentic loop resolved the intent). Only
-     destructive actions park in the red-gate queue: the operator must type the
-     shown token; spoken confirmation is intentionally not accepted. */
-  const queueWrite = (cmd: WriteCommand, note: string, risk: 'destructive' = 'destructive') => {
+  /** Record one AI action in the live trail (Settings → Jarvis Audit) and, for
+      writes, in the durable `audit_events` history so it survives a restart.
+      `outcome` is what actually happened: passing a gate is not applying the
+      change, so a refused or failed write is recorded as FAILED, never as an
+      applied one. */
+  const auditAiAction = (
+    action: string,
+    target: string | null,
+    cmd: WriteCommand | null,
+    risk: 'read' | 'write' | 'destructive',
+    confirmed: boolean,
+    outcome: 'applied' | 'failed' = 'applied',
+    error: string | null = null,
+  ) => {
+    const { before, after } = cmd ? jarvisAuditChange(cmd, { cases, labs }) : { before: null, after: null };
+    recordJarvisAction({
+      userId: user?.id ?? null, action, target, before, after, risk, confirmed,
+      failed: outcome === 'failed',
+    });
+    if (risk === 'read') return;
+    try {
+      auditRepo.log(jarvisDurableAuditRow({
+        actor: user?.name || 'Jarvis',
+        action,
+        target,
+        before,
+        after,
+        risk,
+        confirmed,
+        outcome,
+        error,
+      }));
+    } catch {
+      /* The live trail already holds it, and a write must never fail because
+         the audit row could not be appended. */
+    }
+  };
+
+  /* Every write parks in a gate before it commits — the shell never applies a
+     change the operator has not seen. Non-destructive writes take the amber
+     confirmation (spoken or typed "confirm"); destructive actions take the red
+     typed-token gate, where spoken confirmation is deliberately not accepted.
+     The audit entry is recorded as unconfirmed here and only flips to
+     `confirmed: true` when the gate is actually passed. */
+  const queueWrite = (cmd: WriteCommand, note: string, risk: 'write' | 'destructive') => {
+    auditAiAction(cmd.kind, cmd.caseNumber || cmd.clinicHint || null, cmd, risk, false);
     setPending(cmd);
     setPendingRisk(risk);
     setPendingNote(note);
     setStatus('done');
-    const want = cmd.kind === 'purgeCase' ? `PURGE ${cmd.caseNumber}` : `DELETE ${cmd.caseNumber}`;
-    setExpectTyped(want);
-    setAnswer(`DESTRUCTIVE â€” type â€œ${want}â€ to confirm. This cannot be undone.`);
+    if (risk === 'destructive') {
+      const want = cmd.kind === 'purgeCase' ? `PURGE ${cmd.caseNumber}` : `DELETE ${cmd.caseNumber}`;
+      setExpectTyped(want);
+      setAnswer(`DESTRUCTIVE â€” type â€œ${want}â€ to confirm. This cannot be undone.`);
+      return;
+    }
+    setExpectTyped(null);
+    setAnswer(note);
   };
 
   const submit = async (raw?: string) => {
@@ -225,12 +282,16 @@ export const VoiceShell: React.FC = () => {
       const typedOk = typedMatch();
       const spokenOk = !!want && norm(text) === want;
       if (typedOk || spokenOk) {
-        executeWrite(pending);
+        const cmd = pending;
         setPending(null);
         setPendingNote('');
         setExpectTyped(null);
         setTypedConfirm('');
-        setStatus('done');
+        /* The token is approval, not evidence: the audit row is written once
+           the write has run, and says FAILED when it did not apply. */
+        const outcome = await executeWrite(cmd);
+        auditAiAction(cmd.kind, cmd.caseNumber || cmd.clinicHint || null, cmd, 'destructive', true,
+          outcome.ok ? 'applied' : 'failed', outcome.error);
         return;
       }
       setStatus('typing');
@@ -249,11 +310,14 @@ export const VoiceShell: React.FC = () => {
         setStatus('thinking');
         setBusy(true);
         try {
-          await executeWrite(cmd);
-          setStatus('done');
+          const outcome = await executeWrite(cmd);
+          auditAiAction(cmd.kind, cmd.caseNumber || cmd.clinicHint || null, cmd, 'write', true,
+            outcome.ok ? 'applied' : 'failed', outcome.error);
         } catch {
+          const message = 'Something went wrong applying that change.';
+          auditAiAction(cmd.kind, cmd.caseNumber || cmd.clinicHint || null, cmd, 'write', true, 'failed', message);
           setStatus('error');
-          setAnswer('Something went wrong applying that change.');
+          setAnswer(message);
         } finally {
           setBusy(false);
         }
@@ -281,28 +345,24 @@ export const VoiceShell: React.FC = () => {
           setCurrentView, addLab, updateLab, updateCase, addCaseNote, recordQcCase, archiveCase, recordTransactionV2, recordAdvanceDepositV2,
         },
       });
-      if (result.navigateTo) setCurrentView(result.navigateTo);
+      if (result.navigateTo) {
+        setCurrentView(result.navigateTo);
+        auditAiAction('navigate', result.navigateTo, null, 'read', true);
+      }
       if (result.pendingWrite) {
-        if (result.risk === 'destructive') {
-          // Destructive: the typed-token red gate â€” auto-execute for the rest.
-          queueWrite(result.pendingWrite, text, 'destructive');
-          setBusy(false);
-          return;
-        }
-        // Non-destructive writes auto-execute (the AI resolved the intent);
-        // only destructive actions keep the typed-token red gate above.
-        try {
-          await executeWrite(result.pendingWrite);
-          setAnswer(result.text);
-          setStatus('done');
-        } catch {
-          setStatus('error');
-          setAnswer('Something went wrong applying that change.');
-        } finally {
-          setBusy(false);
-        }
+        // Every write parks in a gate: red typed-token for destructive actions,
+        // amber confirmation for everything else. Nothing commits on the AI's
+        // say-so alone, and the audit line stays unconfirmed until it does.
+        queueWrite(
+          result.pendingWrite,
+          result.text || text,
+          result.risk === 'destructive' ? 'destructive' : 'write',
+        );
+        setBusy(false);
         return;
       }
+      // The registry tool id is the honest "what" for a read; the view is where it happened.
+      auditAiAction(result.toolId ?? 'read', currentView, null, 'read', true);
       setAnswer(result.text);
       setMemoryCount(listMemories().length);
       setStatus('done');
@@ -344,8 +404,20 @@ export const VoiceShell: React.FC = () => {
     return !!want && typed === want;
   };
 
-  const executeWrite = (cmd: WriteCommand) => {
-    if (!cmd) return;
+  /* What a write actually did. The gates log from this instead of from the
+     approval, so a write a permission check refused, a lookup missed or the
+     repo threw on cannot read as applied. */
+  type WriteResult = { ok: boolean; error: string | null };
+  const WRITE_OK: WriteResult = { ok: true, error: null };
+  /** Report a write that did not go through, and hand the reason to the gate. */
+  const failed = (message: string): WriteResult => {
+    setStatus('error');
+    setAnswer(message);
+    return { ok: false, error: message };
+  };
+
+  const executeWrite = (cmd: WriteCommand): WriteResult => {
+    if (!cmd) return WRITE_OK;
     if (cmd.kind === 'createClinic') {
       try {
         const created = addLab({
@@ -363,57 +435,53 @@ export const VoiceShell: React.FC = () => {
         setAnswer(`Clinic â€œ${created.name}â€ created. Open Settings or the directory to add doctor, phone and pricing.`);
         setStatus('done');
       } catch (err) {
-        setStatus('error');
-        setAnswer(err instanceof Error ? err.message : 'Could not create the clinic.');
+        return failed(err instanceof Error ? err.message : 'Could not create the clinic.');
       }
-      return;
+      return WRITE_OK;
     }
     if (cmd.kind === 'setCaseStatus' && cmd.caseNumber && cmd.targetStatus) {
       const blocked = deny('case:edit');
-      if (blocked) { setStatus('error'); setAnswer(blocked); return; }
+      if (blocked) { return failed(blocked); }
       const target = (cases || []).find((c) => c.case_number === cmd.caseNumber);
       if (!target) {
-        setStatus('error');
-        setAnswer(`No case ${cmd.caseNumber} found.`);
-        return;
+        return failed(`No case ${cmd.caseNumber} found.`);
       }
       try {
         updateCase(target.id, { status: cmd.targetStatus } as never, `Voice: moved to ${cmd.targetStatus}`);
         setAnswer(`Case ${cmd.caseNumber} moved to ${cmd.targetStatus}.`);
         setStatus('done');
       } catch (err) {
-        setStatus('error');
-        setAnswer(err instanceof Error ? err.message : 'Could not move the case.');
+        return failed(err instanceof Error ? err.message : 'Could not move the case.');
       }
-      return;
+      return WRITE_OK;
     }
     if (cmd.kind === 'caseUpdateFields' && cmd.caseNumber) {
       const blocked = deny('case:edit');
-      if (blocked) { setStatus('error'); setAnswer(blocked); return; }
+      if (blocked) { return failed(blocked); }
       const target = findCaseByNumber(cmd.caseNumber);
-      if (!target) { setStatus('error'); setAnswer(`No case ${cmd.caseNumber} found.`); return; }
+      if (!target) { return failed(`No case ${cmd.caseNumber} found.`); }
       try {
         const fields = (cmd.updateFields || {}) as never;
         updateCase(target.id, fields, `Voice: updated case fields`);
         const parts = Object.entries(cmd.updateFields || {}).map(([k, v]) => `${k} = ${v}`).join(', ');
         setAnswer(`Case ${cmd.caseNumber} updated â€” ${parts}.`);
-        setStatus('done'); setPending(null); setPendingNote('');      } catch (err) { setStatus('error'); setAnswer(err instanceof Error ? err.message : 'Could not update the case.'); }
-      return;
+        setStatus('done'); setPending(null); setPendingNote('');      } catch (err) { return failed(err instanceof Error ? err.message : 'Could not update the case.'); }
+      return WRITE_OK;
     }
     if (cmd.kind === 'casePriority' && cmd.caseNumber && cmd.priority) {
       const blocked = deny('case:edit');
-      if (blocked) { setStatus('error'); setAnswer(blocked); return; }
+      if (blocked) { return failed(blocked); }
       const target = findCaseByNumber(cmd.caseNumber);
-      if (!target) { setStatus('error'); setAnswer(`No case ${cmd.caseNumber} found.`); return; }
+      if (!target) { return failed(`No case ${cmd.caseNumber} found.`); }
       try {
         updateCase(target.id, { priority: cmd.priority } as never, `Voice: priority ${cmd.priority}`);
         setAnswer(`Priority of ${cmd.caseNumber} set to â€œ${cmd.priority}â€.`);
-        setStatus('done'); setPending(null); setPendingNote('');      } catch (err) { setStatus('error'); setAnswer(err instanceof Error ? err.message : 'Could not set the priority.'); }
-      return;
+        setStatus('done'); setPending(null); setPendingNote('');      } catch (err) { return failed(err instanceof Error ? err.message : 'Could not set the priority.'); }
+      return WRITE_OK;
     }
     if (cmd.kind === 'bulkCaseStatus' && cmd.bulkCaseNumbers?.length && cmd.targetStatus) {
       const blocked = deny('case:edit');
-      if (blocked) { setStatus('error'); setAnswer(blocked); return; }
+      if (blocked) { return failed(blocked); }
       const moved: string[] = [];
       const missing: string[] = [];
       for (const num of cmd.bulkCaseNumbers) {
@@ -423,93 +491,88 @@ export const VoiceShell: React.FC = () => {
         moved.push(num);
       }
       if (!moved.length) {
-        setStatus('error');
-        setAnswer(missing.length ? `No case(s) found: ${missing.join(', ')}.` : 'Nothing matched those case numbers.');
-        return;
+        return failed(missing.length ? `No case(s) found: ${missing.join(', ')}.` : 'Nothing matched those case numbers.');
       }
       setAnswer(`Moved ${moved.length} case(s) to â€œ${cmd.targetStatus}â€${missing.length ? ` â€” not found: ${missing.join(', ')}` : ''}.`);
-      setStatus('done'); setPending(null); setPendingNote('');      return;
+      setStatus('done'); setPending(null); setPendingNote(''); return WRITE_OK;
     }
     if (cmd.kind === 'restoreCase' && cmd.caseNumber) {
       const blocked = deny('case:edit');
-      if (blocked) { setStatus('error'); setAnswer(blocked); return; }
+      if (blocked) { return failed(blocked); }
       const target = findCaseByNumber(cmd.caseNumber);
-      if (!target) { setStatus('error'); setAnswer(`No case ${cmd.caseNumber} found.`); return; }
+      if (!target) { return failed(`No case ${cmd.caseNumber} found.`); }
       try {
         restoreCase(target.id);
         setAnswer(`Case ${cmd.caseNumber} restored to the workstation.`);
-        setStatus('done'); setPending(null); setPendingNote('');      } catch (err) { setStatus('error'); setAnswer(err instanceof Error ? err.message : 'Could not restore the case.'); }
-      return;
+        setStatus('done'); setPending(null); setPendingNote('');      } catch (err) { return failed(err instanceof Error ? err.message : 'Could not restore the case.'); }
+      return WRITE_OK;
     }
     if (cmd.kind === 'caseTemplateSave' && cmd.caseNumber && cmd.templateName) {
       const blocked = deny('case:edit');
-      if (blocked) { setStatus('error'); setAnswer(blocked); return; }
+      if (blocked) { return failed(blocked); }
       const target = findCaseByNumber(cmd.caseNumber);
-      if (!target) { setStatus('error'); setAnswer(`No case ${cmd.caseNumber} found.`); return; }
+      if (!target) { return failed(`No case ${cmd.caseNumber} found.`); }
       try {
         saveAsTemplate(cmd.templateName, target);
         setAnswer(`Template â€œ${cmd.templateName}â€ saved from ${cmd.caseNumber}.`);
-        setStatus('done'); setPending(null); setPendingNote('');      } catch (err) { setStatus('error'); setAnswer(err instanceof Error ? err.message : 'Could not save the template.'); }
-      return;
+        setStatus('done'); setPending(null); setPendingNote('');      } catch (err) { return failed(err instanceof Error ? err.message : 'Could not save the template.'); }
+      return WRITE_OK;
     }
     if (cmd.kind === 'deleteCase' && cmd.caseNumber) {
       const blocked = deny('case:delete');
-      if (blocked) { setStatus('error'); setAnswer(blocked); return; }
+      if (blocked) { return failed(blocked); }
       const target = findCaseByNumber(cmd.caseNumber);
-      if (!target) { setStatus('error'); setAnswer(`No case ${cmd.caseNumber} found.`); return; }
+      if (!target) { return failed(`No case ${cmd.caseNumber} found.`); }
       try {
         deleteCasePermanently(target.id);
         setAnswer(`Case ${cmd.caseNumber} deleted permanently.`);
-        setStatus('done'); setPending(null); setPendingNote('');      } catch (err) { setStatus('error'); setAnswer(err instanceof Error ? err.message : 'Could not delete the case.'); }
-      return;
+        setStatus('done'); setPending(null); setPendingNote('');      } catch (err) { return failed(err instanceof Error ? err.message : 'Could not delete the case.'); }
+      return WRITE_OK;
     }
     if (cmd.kind === 'purgeCase' && cmd.caseNumber) {
       const blocked = deny('case:delete');
-      if (blocked) { setStatus('error'); setAnswer(blocked); return; }
+      if (blocked) { return failed(blocked); }
       const target = findCaseByNumber(cmd.caseNumber);
-      if (!target) { setStatus('error'); setAnswer(`No case ${cmd.caseNumber} found.`); return; }
+      if (!target) { return failed(`No case ${cmd.caseNumber} found.`); }
       try {
         deleteCasePermanently(target.id);
         setAnswer(`Case ${cmd.caseNumber} purged â€” case, notes, attachments and QC data removed.`);
-        setStatus('done'); setPending(null); setPendingNote('');      } catch (err) { setStatus('error'); setAnswer(err instanceof Error ? err.message : 'Could not purge the case.'); }
-      return;
+        setStatus('done'); setPending(null); setPendingNote('');      } catch (err) { return failed(err instanceof Error ? err.message : 'Could not purge the case.'); }
+      return WRITE_OK;
     }
     if (cmd.kind === 'updateClinicDoctor' && cmd.doctorName) {
       const blocked = deny('clinic:edit');
-      if (blocked) { setStatus('error'); setAnswer(blocked); return; }
+      if (blocked) { return failed(blocked); }
       const chosen = findLabByHint(labs || [], cmd.clinicHint);
       if (!chosen) {
-        setStatus('error');
-        setAnswer('I could not match that clinic. Tell me the clinic name again.');
-        return;
+        return failed('I could not match that clinic. Tell me the clinic name again.');
       }
       try {
         updateLab(chosen.id, { contact_person: cmd.doctorName, doctor_name: cmd.doctorName });
         setAnswer(`Doctor for ${chosen.name} set to ${cmd.doctorName}.`);
         setStatus('done');
       } catch (err) {
-        setStatus('error');
-        setAnswer(err instanceof Error ? err.message : 'Could not update the doctor.');
+        return failed(err instanceof Error ? err.message : 'Could not update the doctor.');
       }
-      return;
+      return WRITE_OK;
     }
     if (cmd.kind === 'addCaseNote' && cmd.caseNumber && cmd.noteText) {
       const blocked = deny('case:edit');
-      if (blocked) { setStatus('error'); setAnswer(blocked); return; }
+      if (blocked) { return failed(blocked); }
       const target = (cases || []).find((c) => c.case_number === cmd.caseNumber);
-      if (!target) { setStatus('error'); setAnswer(`No case ${cmd.caseNumber} found.`); return; }
+      if (!target) { return failed(`No case ${cmd.caseNumber} found.`); }
       try {
         addCaseNote(target.id, cmd.noteText, user?.name || 'Voice');
         setAnswer(`Note added on ${cmd.caseNumber}.`);
         setStatus('done');
-        setPending(null);      } catch (err) { setStatus('error'); setAnswer(err instanceof Error ? err.message : 'Could not add the note.'); }
-      return;
+        setPending(null);      } catch (err) { return failed(err instanceof Error ? err.message : 'Could not add the note.'); }
+      return WRITE_OK;
     }
     if (cmd.kind === 'recordQc' && cmd.caseNumber && cmd.qcResult) {
       const blocked = deny('case:edit');
-      if (blocked) { setStatus('error'); setAnswer(blocked); return; }
+      if (blocked) { return failed(blocked); }
       const target = (cases || []).find((c) => c.case_number === cmd.caseNumber);
-      if (!target) { setStatus('error'); setAnswer(`No case ${cmd.caseNumber} found.`); return; }
+      if (!target) { return failed(`No case ${cmd.caseNumber} found.`); }
       try {
         const receipt = recordQcCase({
           action: 'record',
@@ -521,39 +584,39 @@ export const VoiceShell: React.FC = () => {
         const after = receipt?.status_after ? ` Case moved to ${receipt.status_after}.` : '';
         setAnswer(`QC ${cmd.qcResult.toUpperCase()} recorded on ${cmd.caseNumber}.${after}`);
         setStatus('done');
-        setPending(null);      } catch (err) { setStatus('error'); setAnswer(err instanceof Error ? err.message : 'Could not record the QC result.'); }
-      return;
+        setPending(null);      } catch (err) { return failed(err instanceof Error ? err.message : 'Could not record the QC result.'); }
+      return WRITE_OK;
     }
     if (cmd.kind === 'bulkArchive') {
       const blocked = deny('case:edit');
-      if (blocked) { setStatus('error'); setAnswer(blocked); return; }
+      if (blocked) { return failed(blocked); }
       const due = selectCasesToAutoArchive(cases || [], new Date(`${getTodayStr()}T00:00:00`));
-      if (!due.length) { setStatus('error'); setAnswer('Nothing to archive now â€” no delivered case is more than 30 days past delivery.'); return; }
+      if (!due.length) { return failed('Nothing to archive now â€” no delivered case is more than 30 days past delivery.'); }
       let archived = 0;
       for (const c of due) {
         try { archiveCase(c.id); archived += 1; } catch { /* keep going */ }
       }
       setAnswer(`Archived ${archived} delivered case${archived === 1 ? '' : 's'} from more than 30 days ago.`);
-      setStatus('done'); setPending(null);      return;
+      setStatus('done'); setPending(null); return WRITE_OK;
     }
     if (cmd.kind === 'archiveCase' && cmd.caseNumber) {
       const blocked = deny('case:edit');
-      if (blocked) { setStatus('error'); setAnswer(blocked); return; }
+      if (blocked) { return failed(blocked); }
       const target = (cases || []).find((c) => c.case_number === cmd.caseNumber);
-      if (!target) { setStatus('error'); setAnswer(`No case ${cmd.caseNumber} found.`); return; }
-      if (target.status !== 'delivered') { setStatus('error'); setAnswer(`Case ${cmd.caseNumber} is "${target.status}" â€” archive works on delivered cases only.`); setPending(null); setPendingNote(''); return; }
+      if (!target) { return failed(`No case ${cmd.caseNumber} found.`); }
+      if (target.status !== 'delivered') { return failed(`Case ${cmd.caseNumber} is "${target.status}" â€” archive works on delivered cases only.`); }
       try {
         archiveCase(target.id);
         setAnswer(`Case ${cmd.caseNumber} archived.`);
         setStatus('done');
-        setPending(null);      } catch (err) { setStatus('error'); setAnswer(err instanceof Error ? err.message : 'Could not archive the case.'); }
-      return;
+        setPending(null);      } catch (err) { return failed(err instanceof Error ? err.message : 'Could not archive the case.'); }
+      return WRITE_OK;
     }
     if (cmd.kind === 'updateClinicField' && cmd.field && cmd.value) {
       const blocked = deny('clinic:edit');
-      if (blocked) { setStatus('error'); setAnswer(blocked); return; }
+      if (blocked) { return failed(blocked); }
       const chosen = findLabByHint(labs || [], cmd.clinicHint);
-      if (!chosen) { setStatus('error'); setAnswer('I could not match that clinic. Tell me the clinic name again.'); return; }
+      if (!chosen) { return failed('I could not match that clinic. Tell me the clinic name again.'); }
       try {
         const updates: Record<string, string> = cmd.field === 'doctor'
           ? { contact_person: cmd.value, doctor_name: cmd.value }
@@ -561,15 +624,15 @@ export const VoiceShell: React.FC = () => {
         updateLab(chosen.id, updates);
         setAnswer(`${cmd.field} for ${chosen.name} updated.`);
         setStatus('done');
-        setPending(null);      } catch (err) { setStatus('error'); setAnswer(err instanceof Error ? err.message : 'Could not update the clinic.'); }
-      return;
+        setPending(null);      } catch (err) { return failed(err instanceof Error ? err.message : 'Could not update the clinic.'); }
+      return WRITE_OK;
     }
     if (cmd.kind === 'createCase' && cmd.patientName && cmd.clinicHint && cmd.caseTypeName) {
       const blocked = deny('case:create');
-      if (blocked) { setStatus('error'); setAnswer(blocked); return; }
+      if (blocked) { return failed(blocked); }
       const clinic = findLabByHint(labs || [], cmd.clinicHint!);
       const ct = (caseTypes || []).find((c) => c.name.toLowerCase() === cmd.caseTypeName!.toLowerCase());
-      if (!clinic || !ct) { setStatus('error'); setAnswer('Could not resolve the clinic or case type.'); return; }
+      if (!clinic || !ct) { return failed('Could not resolve the clinic or case type.'); }
       try {
         const created = addCase({
           lab_id: clinic.id, lab_name: clinic.name,
@@ -581,15 +644,15 @@ export const VoiceShell: React.FC = () => {
           status: 'received', patient_name: cmd.patientName,
         } as never);
         setAnswer(`Case created for ${cmd.patientName} at ${clinic.name} â€” ${ct.name}, PKR ${cmd.amount.toLocaleString()}. Case number: ${created.case_number}.`);
-        setStatus('done'); setPending(null);      } catch (err) { setStatus('error'); setAnswer(err instanceof Error ? err.message : 'Could not create the case.'); }
-      return;
+        setStatus('done'); setPending(null);      } catch (err) { return failed(err instanceof Error ? err.message : 'Could not create the case.'); }
+      return WRITE_OK;
     }
     if (cmd.kind === 'addClinicContact' || cmd.kind === 'addClinicAddress' || cmd.kind === 'addPricingOverride') {
       const action = cmd.kind === 'addPricingOverride' ? 'pricing:edit' : 'contacts:edit';
       const blocked = deny(action);
-      if (blocked) { setStatus('error'); setAnswer(blocked); return; }
+      if (blocked) { return failed(blocked); }
       const chosen = findLabByHint(labs || [], cmd.clinicHint || '');
-      if (!chosen) { setStatus('error'); setAnswer('I could not match that clinic. Tell me the clinic name again.'); return; }
+      if (!chosen) { return failed('I could not match that clinic. Tell me the clinic name again.'); }
       try {
         if (cmd.kind === 'addClinicContact') {
           addLabContact({ lab_id: chosen.id, name: cmd.contactName!, phone: cmd.contactPhone!, email: cmd.contactEmail ?? '', role: cmd.contactRole || undefined, notes: 'Added by voice assistant', is_primary: !!cmd.isPrimary });
@@ -601,113 +664,112 @@ export const VoiceShell: React.FC = () => {
           addPricingOverride({ lab_id: chosen.id, case_type_id: cmd.caseTypeId!, case_type_name: cmd.caseTypeName!, standard_price: cmd.standardPrice!, custom_price: cmd.customPrice!, discount_percentage: cmd.discountPercentage, effective_date: cmd.effectiveDate });
           setAnswer(`Pricing override set for ${cmd.caseTypeName} at ${chosen.name}: PKR ${cmd.customPrice?.toLocaleString()}.`);
         }
-        setStatus('done'); setPending(null);      } catch (err) { setStatus('error'); setAnswer(err instanceof Error ? err.message : 'Could not save.'); }
-      return;
+        setStatus('done'); setPending(null);      } catch (err) { return failed(err instanceof Error ? err.message : 'Could not save.'); }
+      return WRITE_OK;
     }
     if (cmd.kind === 'applyAdvance' && cmd.invoiceNumber) {
       const blocked = deny('payment:record');
-      if (blocked) { setStatus('error'); setAnswer(blocked); return; }
+      if (blocked) { return failed(blocked); }
       const inv = (invoices || []).find((i) => i.invoice_number.toUpperCase() === cmd.invoiceNumber!.toUpperCase());
-      if (!inv) { setStatus('error'); setAnswer(`No invoice ${cmd.invoiceNumber} found.`); return; }
+      if (!inv) { return failed(`No invoice ${cmd.invoiceNumber} found.`); }
       try {
         const ok = applyAdvanceCreditV2({ clinicId: inv.lab_id, invoiceId: inv.id, amount: cmd.amount, notes: 'Voice-applied advance' });
-        setAnswer(ok
-          ? `Advance of PKR ${cmd.amount.toLocaleString()} applied to ${inv.invoice_number} â€” receipt issued.`
-          : `Could not apply â€” the wallet balance or the invoice balance may have changed.`);
-        setStatus('done'); setPending(null);      } catch (err) { setStatus('error'); setAnswer(err instanceof Error ? err.message : 'Could not apply the advance.'); }
-      return;
+        if (!ok) return failed(`Could not apply â€” the wallet balance or the invoice balance may have changed.`);
+        setAnswer(`Advance of PKR ${cmd.amount.toLocaleString()} applied to ${inv.invoice_number} â€” receipt issued.`);
+        setStatus('done'); setPending(null);      } catch (err) { return failed(err instanceof Error ? err.message : 'Could not apply the advance.'); }
+      return WRITE_OK;
     }
     if (cmd.kind === 'markPaid' && cmd.invoiceNumbers?.length) {
-      if (user && !canPost(user, 'payment:bulk')) { setStatus('error'); setAnswer('Requires the â€œbulk settleâ€ permission.'); return; }
+      if (user && !canPost(user, 'payment:bulk')) { return failed('Requires the â€œbulk settleâ€ permission.'); }
       const nums = new Set(cmd.invoiceNumbers.map((n) => n.toUpperCase()));
       const ids = (invoices || []).filter((i) => nums.has(i.invoice_number.toUpperCase())).map((i) => i.id);
-      if (!ids.length) { setStatus('error'); setAnswer('No matching invoices remained.'); return; }
+      if (!ids.length) { return failed('No matching invoices remained.'); }
       try {
         bulkMarkPaid(ids);
         setAnswer(`${ids.length} invoice${ids.length > 1 ? 's' : ''} marked paid â€” payments journalled for PKR ${cmd.amount.toLocaleString()}.`);
-        setStatus('done'); setPending(null);      } catch (err) { setStatus('error'); setAnswer(err instanceof Error ? err.message : 'Could not mark paid.'); }
-      return;
+        setStatus('done'); setPending(null);      } catch (err) { return failed(err instanceof Error ? err.message : 'Could not mark paid.'); }
+      return WRITE_OK;
     }
     if (cmd.kind === 'printSettingsSave') {
       const blocked = deny('print:edit');
-      if (blocked) { setStatus('error'); setAnswer(blocked); return; }
+      if (blocked) { return failed(blocked); }
       try {
         savePrintSettings(cmd.printSettings as never);
         setAnswer('Print settings saved.');
         setStatus('done');
-        setPending(null);      } catch (err) { setStatus('error'); setAnswer(err instanceof Error ? err.message : 'Could not save print settings.'); }
-      return;
+        setPending(null);      } catch (err) { return failed(err instanceof Error ? err.message : 'Could not save print settings.'); }
+      return WRITE_OK;
     }
     if (cmd.kind === 'printSectionsSave' && cmd.docKind && cmd.sections) {
       const blocked = deny('print:edit');
-      if (blocked) { setStatus('error'); setAnswer(blocked); return; }
+      if (blocked) { return failed(blocked); }
       try {
         saveDocumentSections(cmd.docKind, cmd.sections);
         if (cmd.docKind === 'statement') setStatementBankExcluded(!cmd.sections.includes('bank'));
         if (cmd.docKind === 'invoice') setInvoiceSummaryExcluded(false);
         setAnswer(`${cmd.docKind} sections saved: ${cmd.sections.join(', ')}.`);
         setStatus('done');
-        setPending(null);      } catch (err) { setStatus('error'); setAnswer(err instanceof Error ? err.message : 'Could not save print sections.'); }
-      return;
+        setPending(null);      } catch (err) { return failed(err instanceof Error ? err.message : 'Could not save print sections.'); }
+      return WRITE_OK;
     }
     if (cmd.kind === 'notificationConfigSave') {
       const blocked = deny('notifications:edit');
-      if (blocked) { setStatus('error'); setAnswer(blocked); return; }
+      if (blocked) { return failed(blocked); }
       try {
         saveNotificationConfig(cmd.notification as never);
         announceNotificationConfigChanged();
         setAnswer('Notification configuration saved â€” sweeps will use the new cadence.');
         setStatus('done');
-        setPending(null);      } catch (err) { setStatus('error'); setAnswer(err instanceof Error ? err.message : 'Could not save notification config.'); }
-      return;
+        setPending(null);      } catch (err) { return failed(err instanceof Error ? err.message : 'Could not save notification config.'); }
+      return WRITE_OK;
     }
     if (cmd.kind === 'closeMonth' && cmd.month && cmd.labId) {
-      if (user && !canPost(user, 'payment:record')) { setStatus('error'); setAnswer('Requires the â€œRecord paymentâ€ permission to close a month.'); return; }
+      if (user && !canPost(user, 'payment:record')) { return failed('Requires the â€œRecord paymentâ€ permission to close a month.'); }
       try {
         closeMonth({ invoices: invoices || [], advancePayments: advancePayments || [], accountAdjustments: accountAdjustments || [], labs: labs || [], month: cmd.month, labId: cmd.labId, labName: cmd.labName, actor: user?.name || 'System' });
         setAnswer(`${cmd.month} closed for ${cmd.labName}. Nothing locks â€” corrections can re-close.`);
         setStatus('done');
-        setPending(null);      } catch (err) { setStatus('error'); setAnswer(err instanceof Error ? err.message : 'Could not close the month.'); }
-      return;
+        setPending(null);      } catch (err) { return failed(err instanceof Error ? err.message : 'Could not close the month.'); }
+      return WRITE_OK;
     }
     /* â”€â”€ Case management extras â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€ */
     if (cmd.kind === 'deleteCaseNote' && cmd.caseNumber && cmd.noteText) {
       const blocked = deny('case:edit');
-      if (blocked) { setStatus('error'); setAnswer(blocked); return; }
+      if (blocked) { return failed(blocked); }
       const target = findCaseByNumber(cmd.caseNumber);
       const notes = target ? (caseNotes?.[target.id] || []) : [];
       const lower = cmd.noteText.toLowerCase();
       const hit = notes.find((n) => String(n.note_text || '').toLowerCase().includes(lower));
-      if (!target || !hit) { setStatus('error'); setAnswer(`No note matching â€œ${cmd.noteText.slice(0, 50)}â€ on ${cmd.caseNumber}.`); setPending(null); return; }
+      if (!target || !hit) { return failed(`No note matching â€œ${cmd.noteText.slice(0, 50)}â€ on ${cmd.caseNumber}.`); }
       try {
         deleteCaseNote(target.id, hit.id);
         setAnswer(`Note removed from ${cmd.caseNumber}.`);
         setStatus('done'); setPending(null); setPendingNote('');
-      } catch (err) { setStatus('error'); setAnswer(err instanceof Error ? err.message : 'Could not delete the note.'); }
-      return;
+      } catch (err) { return failed(err instanceof Error ? err.message : 'Could not delete the note.'); }
+      return WRITE_OK;
     }
     if (cmd.kind === 'deleteCaseAttachment' && cmd.caseNumber && cmd.fileName) {
       const blocked = deny('case:edit');
-      if (blocked) { setStatus('error'); setAnswer(blocked); return; }
+      if (blocked) { return failed(blocked); }
       const target = findCaseByNumber(cmd.caseNumber);
       const files = target ? (caseAttachments?.[target.id] || []) : [];
       const lower = cmd.fileName.toLowerCase();
       const hit = files.find((f) => String(f.filename || '').toLowerCase().includes(lower));
-      if (!target || !hit) { setStatus('error'); setAnswer(`No attachment matching â€œ${cmd.fileName}â€ on ${cmd.caseNumber}.`); setPending(null); return; }
+      if (!target || !hit) { return failed(`No attachment matching â€œ${cmd.fileName}â€ on ${cmd.caseNumber}.`); }
       try {
         deleteCaseAttachment(target.id, hit.id);
         setAnswer(`Attachment â€œ${hit.filename}â€ removed from ${cmd.caseNumber}.`);
         setStatus('done'); setPending(null); setPendingNote('');
-      } catch (err) { setStatus('error'); setAnswer(err instanceof Error ? err.message : 'Could not delete the attachment.'); }
-      return;
+      } catch (err) { return failed(err instanceof Error ? err.message : 'Could not delete the attachment.'); }
+      return WRITE_OK;
     }
     if (cmd.kind === 'createCaseFromTemplate' && cmd.templateName && cmd.clinicHint) {
       const blocked = deny('case:create');
-      if (blocked) { setStatus('error'); setAnswer(blocked); return; }
+      if (blocked) { return failed(blocked); }
       const chosen = findLabByHint(labs || [], cmd.clinicHint);
       const tpl = (templates || []).find((t) => t.template_name.toLowerCase() === cmd.templateName!.toLowerCase())
         || (templates || []).find((t) => t.template_name.toLowerCase().includes(cmd.templateName!.toLowerCase()));
-      if (!chosen || !tpl) { setStatus('error'); setAnswer('Could not match that template or clinic.'); return; }
+      if (!chosen || !tpl) { return failed('Could not match that template or clinic.'); }
       const ct = (caseTypes || []).find((t) => t.id === tpl.case_type_id);
       const price = Number(ct?.base_price || 0);
       try {
@@ -721,77 +783,77 @@ export const VoiceShell: React.FC = () => {
         } as never);
         setAnswer(`Case created from template â€œ${tpl.template_name}â€ for ${cmd.patientName || 'the patient'} at ${chosen.name} â€” ${created.case_number}, PKR ${price.toLocaleString()}.`);
         setStatus('done'); setPending(null); setPendingNote('');
-      } catch (err) { setStatus('error'); setAnswer(err instanceof Error ? err.message : 'Could not create the case.'); }
-      return;
+      } catch (err) { return failed(err instanceof Error ? err.message : 'Could not create the case.'); }
+      return WRITE_OK;
     }
     /* â”€â”€ Lab / clinic lifecycle â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€ */
     if (cmd.kind === 'deleteLab') {
       const blocked = deny('clinic:edit');
-      if (blocked) { setStatus('error'); setAnswer(blocked); return; }
+      if (blocked) { return failed(blocked); }
       const chosen = findLabByHint(labs || [], cmd.clinicHint);
-      if (!chosen) { setStatus('error'); setAnswer('I could not match that clinic. Tell me the clinic name again.'); return; }
+      if (!chosen) { return failed('I could not match that clinic. Tell me the clinic name again.'); }
       try {
         deleteLab(chosen.id);
         setAnswer(`${chosen.name} deleted with all its cases, invoices and history.`);
         setStatus('done'); setPending(null); setPendingNote('');
-      } catch (err) { setStatus('error'); setAnswer(err instanceof Error ? err.message : 'Could not delete the clinic.'); }
-      return;
+      } catch (err) { return failed(err instanceof Error ? err.message : 'Could not delete the clinic.'); }
+      return WRITE_OK;
     }
     if (cmd.kind === 'deleteLabContact' && cmd.contactName) {
       const blocked = deny('contacts:edit');
-      if (blocked) { setStatus('error'); setAnswer(blocked); return; }
+      if (blocked) { return failed(blocked); }
       const chosen = findLabByHint(labs || [], cmd.clinicHint);
       const hit = chosen ? (labContacts || []).find((c) => c.lab_id === chosen.id && c.name.toLowerCase().includes(cmd.contactName!.toLowerCase())) : null;
-      if (!chosen || !hit) { setStatus('error'); setAnswer(`No contact matching â€œ${cmd.contactName}â€ at that clinic.`); return; }
+      if (!chosen || !hit) { return failed(`No contact matching â€œ${cmd.contactName}â€ at that clinic.`); }
       try {
         deleteLabContact(hit.id);
         setAnswer(`Contact â€œ${hit.name}â€ removed from ${chosen.name}.`);
         setStatus('done'); setPending(null); setPendingNote('');
-      } catch (err) { setStatus('error'); setAnswer(err instanceof Error ? err.message : 'Could not delete the contact.'); }
-      return;
+      } catch (err) { return failed(err instanceof Error ? err.message : 'Could not delete the contact.'); }
+      return WRITE_OK;
     }
     if (cmd.kind === 'deleteLabAddress' && cmd.addressType) {
       const blocked = deny('contacts:edit');
-      if (blocked) { setStatus('error'); setAnswer(blocked); return; }
+      if (blocked) { return failed(blocked); }
       const chosen = findLabByHint(labs || [], cmd.clinicHint);
       const hit = chosen ? (labAddresses || []).find((a) => a.lab_id === chosen.id && a.type === cmd.addressType) : null;
-      if (!chosen || !hit) { setStatus('error'); setAnswer(`No ${cmd.addressType} address on that clinic.`); return; }
+      if (!chosen || !hit) { return failed(`No ${cmd.addressType} address on that clinic.`); }
       try {
         deleteLabAddress(hit.id);
         setAnswer(`${cmd.addressType} address removed from ${chosen.name}.`);
         setStatus('done'); setPending(null); setPendingNote('');
-      } catch (err) { setStatus('error'); setAnswer(err instanceof Error ? err.message : 'Could not delete the address.'); }
-      return;
+      } catch (err) { return failed(err instanceof Error ? err.message : 'Could not delete the address.'); }
+      return WRITE_OK;
     }
     if (cmd.kind === 'deletePricingOverride' && cmd.caseTypeName) {
       const blocked = deny('pricing:edit');
-      if (blocked) { setStatus('error'); setAnswer(blocked); return; }
+      if (blocked) { return failed(blocked); }
       const chosen = findLabByHint(labs || [], cmd.clinicHint);
       const hit = chosen ? (pricingOverrides || []).find((p) => p.lab_id === chosen.id && p.case_type_name.toLowerCase().includes(cmd.caseTypeName!.toLowerCase())) : null;
-      if (!chosen || !hit) { setStatus('error'); setAnswer(`No ${cmd.caseTypeName} price override at that clinic.`); return; }
+      if (!chosen || !hit) { return failed(`No ${cmd.caseTypeName} price override at that clinic.`); }
       try {
         deletePricingOverride(hit.id);
         setAnswer(`${hit.case_type_name} price override removed from ${chosen.name}.`);
         setStatus('done'); setPending(null); setPendingNote('');
-      } catch (err) { setStatus('error'); setAnswer(err instanceof Error ? err.message : 'Could not delete the pricing override.'); }
-      return;
+      } catch (err) { return failed(err instanceof Error ? err.message : 'Could not delete the pricing override.'); }
+      return WRITE_OK;
     }
     if (cmd.kind === 'setDoctorPreferredLab' && cmd.doctorName) {
       const blocked = deny('clinic:edit');
-      if (blocked) { setStatus('error'); setAnswer(blocked); return; }
+      if (blocked) { return failed(blocked); }
       const chosen = findLabByHint(labs || [], cmd.clinicHint);
-      if (!chosen) { setStatus('error'); setAnswer('I could not match that clinic.'); return; }
+      if (!chosen) { return failed('I could not match that clinic.'); }
       try {
         setDoctorPreferredLab(cmd.doctorName, chosen.id, chosen.name);
         setAnswer(`Dr ${cmd.doctorName} now prefers ${chosen.name}.`);
         setStatus('done'); setPending(null); setPendingNote('');
-      } catch (err) { setStatus('error'); setAnswer(err instanceof Error ? err.message : 'Could not save the preference.'); }
-      return;
+      } catch (err) { return failed(err instanceof Error ? err.message : 'Could not save the preference.'); }
+      return WRITE_OK;
     }
     /* â”€â”€ Catalog extras â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€ */
     if (cmd.kind === 'addCaseType' && cmd.caseTypeName) {
       const blocked = deny('catalog:edit');
-      if (blocked) { setStatus('error'); setAnswer(blocked); return; }
+      if (blocked) { return failed(blocked); }
       try {
         addCaseType({
           name: cmd.caseTypeName,
@@ -803,15 +865,15 @@ export const VoiceShell: React.FC = () => {
         } as never);
         setAnswer(`Case type â€œ${cmd.caseTypeName}â€ added at PKR ${Number(cmd.caseTypeBasePrice || 0).toLocaleString()}.`);
         setStatus('done'); setPending(null); setPendingNote('');
-      } catch (err) { setStatus('error'); setAnswer(err instanceof Error ? err.message : 'Could not add the case type.'); }
-      return;
+      } catch (err) { return failed(err instanceof Error ? err.message : 'Could not add the case type.'); }
+      return WRITE_OK;
     }
     if (cmd.kind === 'updateCaseType' && cmd.caseTypeName) {
       const blocked = deny('catalog:edit');
-      if (blocked) { setStatus('error'); setAnswer(blocked); return; }
+      if (blocked) { return failed(blocked); }
       const ct = (caseTypes || []).find((t) => t.name.toLowerCase() === cmd.caseTypeName!.toLowerCase())
         || (caseTypes || []).find((t) => t.name.toLowerCase().includes(cmd.caseTypeName!.toLowerCase()));
-      if (!ct) { setStatus('error'); setAnswer(`No case type named â€œ${cmd.caseTypeName}â€.`); return; }
+      if (!ct) { return failed(`No case type named â€œ${cmd.caseTypeName}â€.`); }
       try {
         updateCaseType(ct.id, {
           base_price: cmd.caseTypeBasePrice !== undefined ? Number(cmd.caseTypeBasePrice) : undefined,
@@ -822,21 +884,21 @@ export const VoiceShell: React.FC = () => {
         } as never);
         setAnswer(`Case type â€œ${ct.name}â€ updated.`);
         setStatus('done'); setPending(null); setPendingNote('');
-      } catch (err) { setStatus('error'); setAnswer(err instanceof Error ? err.message : 'Could not update the case type.'); }
-      return;
+      } catch (err) { return failed(err instanceof Error ? err.message : 'Could not update the case type.'); }
+      return WRITE_OK;
     }
     if (cmd.kind === 'deleteCaseType' && cmd.caseTypeName) {
       const blocked = deny('catalog:edit');
-      if (blocked) { setStatus('error'); setAnswer(blocked); return; }
+      if (blocked) { return failed(blocked); }
       const ct = (caseTypes || []).find((t) => t.name.toLowerCase() === cmd.caseTypeName!.toLowerCase())
         || (caseTypes || []).find((t) => t.name.toLowerCase().includes(cmd.caseTypeName!.toLowerCase()));
-      if (!ct) { setStatus('error'); setAnswer(`No case type named â€œ${cmd.caseTypeName}â€.`); return; }
+      if (!ct) { return failed(`No case type named â€œ${cmd.caseTypeName}â€.`); }
       try {
         deleteCaseType(ct.id);
         setAnswer(`Case type â€œ${ct.name}â€ deleted from the catalog.`);
         setStatus('done'); setPending(null); setPendingNote('');
-      } catch (err) { setStatus('error'); setAnswer(err instanceof Error ? err.message : 'Could not delete the case type. A category may block it.'); }
-      return;
+      } catch (err) { return failed(err instanceof Error ? err.message : 'Could not delete the case type. A category may block it.'); }
+      return WRITE_OK;
     }
     if (cmd.kind === 'slaSave' && cmd.slaDays) {
       try {
@@ -845,70 +907,70 @@ export const VoiceShell: React.FC = () => {
         const next = loadSlaSettings();
         setAnswer(`SLA updated â€” urgent ${next.urgent}d, high ${next.high}d, normal ${next.normal}d, low ${next.low}d.`);
         setStatus('done'); setPending(null); setPendingNote('');
-      } catch (err) { setStatus('error'); setAnswer(err instanceof Error ? err.message : 'Could not save SLA settings.'); }
-      return;
+      } catch (err) { return failed(err instanceof Error ? err.message : 'Could not save SLA settings.'); }
+      return WRITE_OK;
     }
     /* â”€â”€ Billing depth â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€ */
     if (cmd.kind === 'recordAdjustment' && cmd.adjustmentType) {
       const blocked = deny('payment:record');
-      if (blocked) { setStatus('error'); setAnswer(blocked); return; }
+      if (blocked) { return failed(blocked); }
       const chosen = findLabByHint(labs || [], cmd.clinicHint);
-      if (!chosen) { setStatus('error'); setAnswer('I could not match that clinic.'); return; }
+      if (!chosen) { return failed('I could not match that clinic.'); }
       try {
         const adj = recordAccountAdjustment(chosen.id, cmd.adjustmentType, cmd.amount, cmd.reason || 'Recorded by voice');
         setAnswer(`${cmd.adjustmentType.replace(/_/g, ' ')} of PKR ${cmd.amount.toLocaleString()} recorded for ${chosen.name} â€” ${adj.adjustment_number}.`);
         setStatus('done'); setPending(null); setPendingNote('');
-      } catch (err) { setStatus('error'); setAnswer(err instanceof Error ? err.message : 'Could not record the adjustment.'); }
-      return;
+      } catch (err) { return failed(err instanceof Error ? err.message : 'Could not record the adjustment.'); }
+      return WRITE_OK;
     }
     if (cmd.kind === 'deleteAdjustment') {
       const blocked = deny('payment:edit');
-      if (blocked) { setStatus('error'); setAnswer(blocked); return; }
+      if (blocked) { return failed(blocked); }
       const chosen = findLabByHint(labs || [], cmd.clinicHint);
       const hit = chosen ? (accountAdjustments || [])
         .filter((a) => a.lab_id === chosen.id)
         .filter((a) => !cmd.amount || Math.abs(Number(a.amount) - cmd.amount) < 0.005)
         .filter((a) => !cmd.referenceNumber || String(a.reference_number || '').toLowerCase().includes(cmd.referenceNumber.toLowerCase()))
         .slice(-1)[0] : null;
-      if (!chosen || !hit) { setStatus('error'); setAnswer('No matching adjustment found. Say â€œlist adjustmentsâ€ first.'); return; }
+      if (!chosen || !hit) { return failed('No matching adjustment found. Say â€œlist adjustmentsâ€ first.'); }
       try {
         const ok = deleteAccountAdjustment(hit.id);
-        setAnswer(ok ? `${hit.adjustment_number || hit.id} deleted.` : 'Could not delete that adjustment.');
+        if (!ok) return failed('Could not delete that adjustment.'); setAnswer(`${hit.adjustment_number || hit.id} deleted.`);
         setStatus('done'); setPending(null); setPendingNote('');
-      } catch (err) { setStatus('error'); setAnswer(err instanceof Error ? err.message : 'Could not delete the adjustment.'); }
-      return;
+      } catch (err) { return failed(err instanceof Error ? err.message : 'Could not delete the adjustment.'); }
+      return WRITE_OK;
     }
     if (cmd.kind === 'deletePayment' && cmd.receiptNumber) {
       const blocked = deny('payment:edit');
-      if (blocked) { setStatus('error'); setAnswer(blocked); return; }
+      if (blocked) { return failed(blocked); }
       const want = cmd.receiptNumber.toUpperCase();
       const hit = (allPayments || []).find((p) => [p.receipt_number, p.payment_number, p.id].filter(Boolean).some((x) => String(x).toUpperCase() === want));
-      if (!hit) { setStatus('error'); setAnswer(`No payment ${cmd.receiptNumber} found. Say â€œlist paymentsâ€ first.`); return; }
+      if (!hit) { return failed(`No payment ${cmd.receiptNumber} found. Say â€œlist paymentsâ€ first.`); }
       try {
         const ok = deletePaymentV2(hit.id);
-        setAnswer(ok ? `Payment ${cmd.receiptNumber} deleted and its allocation reversed.` : 'Could not delete that payment.');
+        if (!ok) return failed('Could not delete that payment.'); setAnswer(`Payment ${cmd.receiptNumber} deleted and its allocation reversed.`);
         setStatus('done'); setPending(null); setPendingNote('');
-      } catch (err) { setStatus('error'); setAnswer(err instanceof Error ? err.message : 'Could not delete the payment.'); }
-      return;
+      } catch (err) { return failed(err instanceof Error ? err.message : 'Could not delete the payment.'); }
+      return WRITE_OK;
     }
     if (cmd.kind === 'updatePayment' && cmd.receiptNumber && cmd.newAmount) {
       const blocked = deny('payment:edit');
-      if (blocked) { setStatus('error'); setAnswer(blocked); return; }
+      if (blocked) { return failed(blocked); }
       const want = cmd.receiptNumber.toUpperCase();
       const hit = (allPayments || []).find((p) => [p.receipt_number, p.payment_number, p.id].filter(Boolean).some((x) => String(x).toUpperCase() === want));
-      if (!hit) { setStatus('error'); setAnswer(`No payment ${cmd.receiptNumber} found.`); return; }
+      if (!hit) { return failed(`No payment ${cmd.receiptNumber} found.`); }
       try {
         const ok = updatePaymentAmountV2(hit.id, cmd.newAmount);
-        setAnswer(ok ? `Payment ${cmd.receiptNumber} changed to PKR ${cmd.newAmount.toLocaleString()}.` : 'Refused â€” the new amount may overpay the invoice.');
+        if (!ok) return failed('Refused â€” the new amount may overpay the invoice.'); setAnswer(`Payment ${cmd.receiptNumber} changed to PKR ${cmd.newAmount.toLocaleString()}.`);
         setStatus('done'); setPending(null); setPendingNote('');
-      } catch (err) { setStatus('error'); setAnswer(err instanceof Error ? err.message : 'Could not update the payment.'); }
-      return;
+      } catch (err) { return failed(err instanceof Error ? err.message : 'Could not update the payment.'); }
+      return WRITE_OK;
     }
     if (cmd.kind === 'issueCreditNote' && cmd.invoiceNumber) {
       const blocked = deny('payment:record');
-      if (blocked) { setStatus('error'); setAnswer(blocked); return; }
+      if (blocked) { return failed(blocked); }
       const inv = (invoices || []).find((i) => i.invoice_number.toUpperCase() === cmd.invoiceNumber!.toUpperCase());
-      if (!inv) { setStatus('error'); setAnswer(`No invoice ${cmd.invoiceNumber} found.`); return; }
+      if (!inv) { return failed(`No invoice ${cmd.invoiceNumber} found.`); }
       try {
         const adj = issueCreditNoteV2({
           clinicId: inv.lab_id, invoiceId: inv.id, amount: cmd.amount,
@@ -916,27 +978,27 @@ export const VoiceShell: React.FC = () => {
         });
         setAnswer(`Credit note issued on ${inv.invoice_number} for PKR ${cmd.amount.toLocaleString()} â€” ${adj.adjustment_number}.`);
         setStatus('done'); setPending(null); setPendingNote('');
-      } catch (err) { setStatus('error'); setAnswer(err instanceof Error ? err.message : 'Could not issue the credit note.'); }
-      return;
+      } catch (err) { return failed(err instanceof Error ? err.message : 'Could not issue the credit note.'); }
+      return WRITE_OK;
     }
     if (cmd.kind === 'deleteInvoice' && cmd.invoiceNumber) {
       const blocked = deny('payment:edit');
-      if (blocked) { setStatus('error'); setAnswer(blocked); return; }
+      if (blocked) { return failed(blocked); }
       const inv = (invoices || []).find((i) => i.invoice_number.toUpperCase() === cmd.invoiceNumber!.toUpperCase());
-      if (!inv) { setStatus('error'); setAnswer(`No invoice ${cmd.invoiceNumber} found.`); return; }
+      if (!inv) { return failed(`No invoice ${cmd.invoiceNumber} found.`); }
       try {
         deleteInvoice(inv.id);
         setAnswer(`Invoice ${cmd.invoiceNumber} deleted.`);
         setStatus('done'); setPending(null); setPendingNote('');
-      } catch (err) { setStatus('error'); setAnswer(err instanceof Error ? err.message : 'Could not delete the invoice.'); }
-      return;
+      } catch (err) { return failed(err instanceof Error ? err.message : 'Could not delete the invoice.'); }
+      return WRITE_OK;
     }
     if ((cmd.kind === 'reconcileItem' || cmd.kind === 'flagReconciliation') && cmd.referenceNumber) {
       const blocked = deny('payment:edit');
-      if (blocked) { setStatus('error'); setAnswer(blocked); return; }
+      if (blocked) { return failed(blocked); }
       const want = cmd.referenceNumber.toLowerCase();
       const hit = (reconciliationItems || []).find((r) => String(r.reference_number || '').toLowerCase().includes(want));
-      if (!hit) { setStatus('error'); setAnswer(`No reconciliation item for â€œ${cmd.referenceNumber}â€.`); return; }
+      if (!hit) { return failed(`No reconciliation item for â€œ${cmd.referenceNumber}â€.`); }
       try {
         if (cmd.kind === 'reconcileItem') {
           reconcileItemV2(hit.id, cmd.reason || 'Reconciled by voice');
@@ -946,15 +1008,15 @@ export const VoiceShell: React.FC = () => {
           setAnswer(`Payment ${hit.reference_number} flagged â€” ${cmd.reason || 'exception recorded'}.`);
         }
         setStatus('done'); setPending(null); setPendingNote('');
-      } catch (err) { setStatus('error'); setAnswer(err instanceof Error ? err.message : 'Could not update reconciliation.'); }
-      return;
+      } catch (err) { return failed(err instanceof Error ? err.message : 'Could not update reconciliation.'); }
+      return WRITE_OK;
     }
     /* â”€â”€ Saved vouchers (job slips / invoice log) â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€ */
     if (cmd.kind === 'saveVoucher' && cmd.caseNumber) {
       const blocked = deny('case:edit');
-      if (blocked) { setStatus('error'); setAnswer(blocked); return; }
+      if (blocked) { return failed(blocked); }
       const target = findCaseByNumber(cmd.caseNumber);
-      if (!target) { setStatus('error'); setAnswer(`I canâ€™t find case ${cmd.caseNumber}.`); return; }
+      if (!target) { return failed(`I canâ€™t find case ${cmd.caseNumber}.`); }
       const voucherType = cmd.voucherType || 'job_slip';
       try {
         const saved = saveVoucherToSystem({
@@ -971,28 +1033,26 @@ export const VoiceShell: React.FC = () => {
         });
         setAnswer(`${voucherType === 'invoice' ? 'Invoice' : 'Job slip'} voucher ${saved.voucher_number} logged for ${target.case_number}.`);
         setStatus('done'); setPending(null); setPendingNote('');
-      } catch (err) { setStatus('error'); setAnswer(err instanceof Error ? err.message : 'Could not log the voucher.'); }
-      return;
+      } catch (err) { return failed(err instanceof Error ? err.message : 'Could not log the voucher.'); }
+      return WRITE_OK;
     }
     if (cmd.kind === 'deleteVoucher' && cmd.voucherNumber) {
       const blocked = deny('print:edit');
-      if (blocked) { setStatus('error'); setAnswer(blocked); return; }
+      if (blocked) { return failed(blocked); }
       const want = cmd.voucherNumber.toUpperCase();
       const hit = (savedVouchers || []).find((v) => v.voucher_number.toUpperCase() === want)
         || (savedVouchers || []).find((v) => v.voucher_number.toUpperCase().includes(want));
-      if (!hit) { setStatus('error'); setAnswer(`No voucher ${cmd.voucherNumber} in the register. Say â€œlist vouchersâ€ first.`); return; }
+      if (!hit) { return failed(`No voucher ${cmd.voucherNumber} in the register. Say â€œlist vouchersâ€ first.`); }
       try {
         deleteSavedVoucher(hit.id);
         setAnswer(`Voucher ${hit.voucher_number} deleted from the register.`);
         setStatus('done'); setPending(null); setPendingNote('');
-      } catch (err) { setStatus('error'); setAnswer(err instanceof Error ? err.message : 'Could not delete the voucher.'); }
-      return;
+      } catch (err) { return failed(err instanceof Error ? err.message : 'Could not delete the voucher.'); }
+      return WRITE_OK;
     }
     const { clinic, candidates } = resolveClinicForWrite(cmd.clinicHint) as { clinic?: { id: string; name: string }; candidates?: string[] };
     if (!clinic) {
-      setStatus('error');
-      setAnswer(candidates?.length ? `Which clinic â€” ${candidates.join(', ')}?` : 'I could not match that clinic. Tell me the clinic name again.');
-      return;
+      return failed(candidates?.length ? `Which clinic â€” ${candidates.join(', ')}?` : 'I could not match that clinic. Tell me the clinic name again.');
     }
     try {
       const date = getTodayStr();
@@ -1005,7 +1065,7 @@ export const VoiceShell: React.FC = () => {
         const allocations: { invoiceId: string; amount: number }[] = [];
         if (cmd.invoiceNumber) {
           const inv = clinicInvoices.find((x) => x.inv.invoice_number === cmd.invoiceNumber);
-          if (!inv) { setStatus('error'); setAnswer(`No outstanding invoice ${cmd.invoiceNumber} for ${clinic.name}.`); return; }
+          if (!inv) { return failed(`No outstanding invoice ${cmd.invoiceNumber} for ${clinic.name}.`); }
           const alloc = Math.min(inv.balance, cmd.amount);
           allocations.push({ invoiceId: inv.inv.id, amount: alloc });
           remaining -= alloc;
@@ -1032,9 +1092,9 @@ export const VoiceShell: React.FC = () => {
       }
       setStatus('done');
     } catch (err) {
-      setStatus('error');
-      setAnswer(err instanceof Error ? err.message : 'Could not post the transaction.');
+      return failed(err instanceof Error ? err.message : 'Could not post the transaction.');
     }
+    return WRITE_OK;
   };
 
   const listen = () => {
@@ -1093,7 +1153,7 @@ export const VoiceShell: React.FC = () => {
     const rec = getRecognition();
     if (!rec) {
       setStatus('error');
-      setAnswer(groqEnabled()
+      setAnswer(groqReady
         ? 'Cloud mic failed to start. Check microphone permissions, or type the question.'
         : 'No Groq key saved yet. Paste one in Settings â†’ Jarvis â†’ Groq API key, or type the question.');
       return;
@@ -1289,7 +1349,7 @@ export const VoiceShell: React.FC = () => {
             <button type="button" onClick={listen} aria-label="Listen" title="Listen" className="ds-tap rounded-lg border border-slate-200 p-2 text-slate-600 hover:bg-slate-100"><AudioLines className="h-4 w-4" /></button>
             <button type="submit" disabled={busy} aria-label="Ask" className="ds-tap rounded-lg bg-indigo-600 p-2 text-white hover:bg-indigo-700 disabled:opacity-50"><SendHorizonal className="h-4 w-4" /></button>
           </form>
-          <p className="mt-2 text-[10px] text-slate-400">Mic: {alwaysOnActive ? 'Always listening (VAD + Groq Whisper).' : cloudMic ? 'Groq Whisper cloud transcription (audio goes to Groq).' : 'No cloud mic â€” save a Groq API key in Settings â†’ Jarvis, or type the question.'} {groqEnabled() ? 'Groq routing ON.' : 'Groq routing off â€” offline answers.'}</p>
+          <p className="mt-2 text-[10px] text-slate-400">Mic: {alwaysOnActive ? 'Always listening (VAD + Groq Whisper).' : cloudMic ? 'Groq Whisper cloud transcription (audio goes to Groq).' : 'No cloud mic â€” save a Groq API key in Settings â†’ Jarvis, or type the question.'} {groqReady ? 'Groq routing ON.' : 'Groq routing off â€” offline answers.'}</p>
         </div>
       )}
     </aside>

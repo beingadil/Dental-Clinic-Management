@@ -1,92 +1,74 @@
 /**
- * Optional Groq backchannel for the assistant.
+ * Groq backchannel for the assistant — a thin facade over the Rust transport.
  *
- * NEVER ships a key. The user pastes it into Settings; it lives in a dedicated
- * localStorage entry — not UserPreferences, never in git or the installer.
- * Removing it (Settings → Voice Assistant → Clear) kills Groq immediately.
+ * NEVER ships a key and never holds one: `src-tauri/src/jarvis_ai.rs` stores it
+ * on disk and performs the request. Removing the key (Settings → Jarvis AI →
+ * Clear) kills Groq immediately.
  */
-const KEY = 'ds.voice.groq.key';
+import {
+  clearJarvisApiKey,
+  hasJarvisKey,
+  jarvisChat,
+  setJarvisApiKey,
+  transcribeAudio,
+  type JarvisChatMessage,
+  type JarvisToolCall,
+} from './jarvisAi';
+
 const ENABLED = 'ds.voice.groq.enabled';
 
-export const groqKeyPresent = (): boolean => Boolean(localStorage.getItem(KEY));
-
-/** Key for audio upload — still requires the caller to enforce voice_cloud_transcription. */
-export const getGroqKeyForAudio = (): string | null => {
-  const key = localStorage.getItem(KEY);
-  return key && localStorage.getItem(ENABLED) === 'true' ? key : null;
+export const GROQ_PROVIDER = {
+  id: 'groq',
+  name: 'Groq',
+  baseUrl: 'https://api.groq.com/openai/v1',
+  model: 'openai/gpt-oss-120b',
+  priority: 1,
+  extraHeaders: {},
 };
-export const groqEnabled = (): boolean => groqKeyPresent() && localStorage.getItem(ENABLED) === 'true';
-export const setGroqKey = (key: string): void => {
-  const trimmed = key.trim();
-  if (trimmed) { localStorage.setItem(KEY, trimmed); localStorage.setItem(ENABLED, 'true'); }
-};
-export const clearGroqKey = (): void => { localStorage.removeItem(KEY); localStorage.removeItem(ENABLED); };
-export const setGroqEnabled = (on: boolean): void => { localStorage.setItem(ENABLED, on ? 'true' : 'false'); };
 
-export interface GroqChatMessage { role: 'system' | 'user' | 'assistant' | 'tool'; content: string; tool_call_id?: string; name?: string }
+export const groqKeyPresent = (): boolean => hasJarvisKey('groq');
+
+export const groqEnabled = (): boolean =>
+  groqKeyPresent() && (typeof localStorage === 'undefined' || localStorage.getItem(ENABLED) !== 'false');
+
+export const setGroqKey = (key: string): Promise<void> => setJarvisApiKey('groq', key);
+export const clearGroqKey = (): Promise<void> => clearJarvisApiKey('groq');
+
+export type GroqChatMessage = JarvisChatMessage;
 
 /** Tool-calling variant returning the raw assistant message (may include tool_calls). */
 export async function groqChatTools(
   messages: GroqChatMessage[],
   tools: { type: 'function'; function: { name: string; description: string; parameters: Record<string, unknown> } }[],
   opts?: { maxTokens?: number; timeoutMs?: number; tool_choice?: 'auto' | 'none' | 'any'; temperature?: number },
-): Promise<{ content: string | null; tool_calls?: { id: string; type?: string; function: { name: string; arguments: string } }[] } | null> {
-  const key = typeof localStorage === 'undefined' ? null : localStorage.getItem(KEY);
-  if (!key || localStorage.getItem(ENABLED) !== 'true') return null;
-  const controller = new AbortController();
-  const timer = setTimeout(() => controller.abort(), opts?.timeoutMs ?? 15000);
-  try {
-    const response = await fetch('https://api.groq.com/openai/v1/chat/completions', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${key}` },
-      body: JSON.stringify({
-        model: 'openai/gpt-oss-120b',
-        temperature: opts?.temperature ?? 0.1,
-        max_tokens: opts?.maxTokens ?? 400,
-        messages,
-        tools: tools.length ? tools : undefined,
-        tool_choice: opts?.tool_choice ?? 'auto',
-      }),
-      signal: controller.signal,
-    });
-    if (!response.ok) return null;
-    const data = await response.json();
-    const choice = data?.choices?.[0]?.message;
-    if (!choice) return null;
-    return {
-      content: choice.content ?? null,
-      tool_calls: choice.tool_calls,
-    };
-  } catch {
-    return null;
-  } finally {
-    clearTimeout(timer);
-  }
+): Promise<{ content: string | null; tool_calls?: JarvisToolCall[] } | null> {
+  const reply = await jarvisChat({
+    providers: [GROQ_PROVIDER],
+    messages,
+    tools,
+    maxTokens: opts?.maxTokens,
+    temperature: opts?.temperature,
+    timeoutMs: opts?.timeoutMs,
+    toolChoice: opts?.tool_choice,
+  });
+  if (!reply || reply.error) return null;
+  return { content: reply.content, tool_calls: reply.tool_calls ?? undefined };
 }
 
-export async function groqChat(messages: GroqChatMessage[], opts?: { maxTokens?: number; timeoutMs?: number }): Promise<string | null> {
-  const key = typeof localStorage === 'undefined' ? null : localStorage.getItem(KEY);
-  if (!key || localStorage.getItem(ENABLED) !== 'true') return null;
-  const controller = new AbortController();
-  const timer = setTimeout(() => controller.abort(), opts?.timeoutMs ?? 12000);
-  try {
-    const response = await fetch('https://api.groq.com/openai/v1/chat/completions', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${key}` },
-      body: JSON.stringify({
-        model: 'openai/gpt-oss-120b',
-        temperature: 0.1,
-        max_tokens: opts?.maxTokens ?? 300,
-        messages,
-      }),
-      signal: controller.signal,
-    });
-    if (!response.ok) return null;
-    const data = await response.json();
-    return data?.choices?.[0]?.message?.content ?? null;
-  } catch {
-    return null;
-  } finally {
-    clearTimeout(timer);
-  }
+export async function groqChat(
+  messages: GroqChatMessage[],
+  opts?: { maxTokens?: number; timeoutMs?: number },
+): Promise<string | null> {
+  const reply = await jarvisChat({
+    providers: [GROQ_PROVIDER],
+    messages,
+    tools: [],
+    maxTokens: opts?.maxTokens,
+    timeoutMs: opts?.timeoutMs,
+  });
+  return reply?.error ? null : (reply?.content ?? null);
 }
+
+/** Whisper transcription, uploaded by Rust with the stored key. */
+export const transcribeWithGroq = (audioBase64: string, mime: string): Promise<string | null> =>
+  transcribeAudio(audioBase64, mime);

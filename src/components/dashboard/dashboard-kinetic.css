@@ -1,0 +1,948 @@
+/*
+ * dashboard-kinetic.css — the command-deck layer.
+ *
+ * A visual redesign of the dashboard surface, not a change to the data or the
+ * layout engine. The reference language (Pinterest "Futuristic Dashboard
+ * Design", "Glassmorphism Dashboard UI Dark", "Holographic Dashboard UI"): a
+ * deep aurora field, glass plates with a single lit hairline, orbital signal
+ * rings, and telemetry tiles where the number is the loudest object.
+ *
+ * WHY THE COLOURS ARE ALL DERIVED
+ * Every fill, hairline and glow below is mixed from the existing `--ds-*`
+ * semantic tokens. That keeps the one-accent rule, the status-hue reservation
+ * and the light/dark remap intact — a brand swatch change or a theme flip
+ * repaints this whole layer without a second palette. The ink on each surface
+ * is still a `--ds-*` token, so nothing here introduces an ungraded colour
+ * pairing: text sits on a `--ds-surface`-derived plate in both themes.
+ *
+ * MOTION
+ * The brief is explicitly motion-graphics, so the hero carries slow ambience
+ * (aurora drift, scan sweep, orbital rotation) and the tiles carry a rise on
+ * mount. Every animation is transform/opacity only, every loop is slow enough
+ * to read as atmosphere rather than noise, and `prefers-reduced-motion` turns
+ * all of it off. Nothing animates a layout property.
+ */
+
+/* ── Scope + local material tokens ─────────────────────────────────────── */
+
+.ds-deck {
+  --dk-glass: color-mix(in srgb, var(--ds-surface) 84%, transparent);
+  --dk-glass-soft: color-mix(in srgb, var(--ds-surface) 66%, transparent);
+  --dk-hair: var(--ds-line);
+  --dk-hair-strong: color-mix(in srgb, var(--ds-accent) 40%, var(--ds-line));
+  --dk-grid: color-mix(in srgb, var(--ds-ink) 5%, transparent);
+  --dk-glow: color-mix(in srgb, var(--ds-accent) 20%, transparent);
+  --dk-rim: color-mix(in srgb, #ffffff 62%, transparent);
+  --dk-shadow: 0 1px 0 0 var(--dk-rim) inset,
+               0 22px 46px -34px color-mix(in srgb, var(--ds-ink) 34%, transparent);
+}
+
+.dark .ds-deck {
+  --dk-glass: color-mix(in srgb, var(--ds-surface) 90%, transparent);
+  --dk-glass-soft: color-mix(in srgb, var(--ds-surface) 72%, transparent);
+  --dk-hair: var(--ds-line);
+  --dk-hair-strong: color-mix(in srgb, var(--ds-accent) 62%, var(--ds-line));
+  --dk-grid: color-mix(in srgb, var(--ds-ink) 7%, transparent);
+  --dk-glow: color-mix(in srgb, var(--ds-accent) 34%, transparent);
+  --dk-rim: color-mix(in srgb, #ffffff 10%, transparent);
+  --dk-shadow: 0 1px 0 0 var(--dk-rim) inset,
+               0 26px 54px -38px rgba(0, 0, 0, 0.9);
+}
+
+/* ── Hero: the command deck ────────────────────────────────────────────── */
+
+.dk-hero {
+  position: relative;
+  isolation: isolate;
+  overflow: hidden;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: clamp(18px, 3vw, 40px);
+  padding: clamp(22px, 2.8vw, 36px);
+  border: 1px solid var(--dk-hair);
+  border-radius: 24px;
+  background:
+    radial-gradient(120% 160% at 0% 0%, color-mix(in srgb, var(--ds-accent) 9%, transparent), transparent 58%),
+    linear-gradient(158deg, var(--dk-glass), var(--dk-glass-soft));
+  box-shadow: var(--dk-shadow);
+  animation: dk-rise 640ms cubic-bezier(0.16, 1, 0.3, 1) both;
+}
+
+/* The aurora sits behind the copy inside the hero's own clipping context, so
+   it never reaches the shell or another panel. */
+.dk-aurora {
+  position: absolute;
+  inset: -35%;
+  z-index: -1;
+  pointer-events: none;
+  opacity: 0.7;
+}
+.dk-aurora span {
+  position: absolute;
+  display: block;
+  border-radius: 50%;
+  filter: blur(58px);
+  will-change: transform;
+}
+.dk-aurora span:nth-child(1) {
+  width: 46%;
+  height: 62%;
+  left: 6%;
+  top: 2%;
+  background: color-mix(in srgb, var(--ds-accent) 26%, transparent);
+  animation: dk-drift-a 22s ease-in-out infinite alternate;
+}
+.dk-aurora span:nth-child(2) {
+  width: 38%;
+  height: 54%;
+  right: 14%;
+  top: -8%;
+  background: color-mix(in srgb, var(--ds-qc) 22%, transparent);
+  animation: dk-drift-b 27s ease-in-out infinite alternate;
+}
+.dk-aurora span:nth-child(3) {
+  width: 34%;
+  height: 44%;
+  left: 44%;
+  bottom: -12%;
+  background: color-mix(in srgb, var(--ds-dispatch) 18%, transparent);
+  animation: dk-drift-a 31s ease-in-out infinite alternate-reverse;
+}
+
+/* A perspective grid, faded out before it reaches the copy. */
+.dk-hero-grid {
+  position: absolute;
+  inset: 0;
+  z-index: -1;
+  pointer-events: none;
+  background-image:
+    linear-gradient(var(--dk-grid) 1px, transparent 1px),
+    linear-gradient(90deg, var(--dk-grid) 1px, transparent 1px);
+  background-size: 46px 46px;
+  -webkit-mask-image: radial-gradient(130% 100% at 78% 0%, #000 0%, transparent 68%);
+  mask-image: radial-gradient(130% 100% at 78% 0%, #000 0%, transparent 68%);
+}
+
+.dk-hero-copy {
+  position: relative;
+  min-width: 0;
+  max-width: 62ch;
+}
+
+.dk-eyebrow {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 10px;
+  font-weight: 800;
+  letter-spacing: 0.18em;
+  text-transform: uppercase;
+  color: var(--ds-muted);
+}
+.dk-live-dot {
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: var(--ds-pos);
+  box-shadow: 0 0 0 4px color-mix(in srgb, var(--ds-pos) 16%, transparent);
+  animation: dk-pulse 2.6s ease-in-out infinite;
+}
+.dk-sep {
+  opacity: 0.45;
+}
+
+.dk-title {
+  margin-top: 10px;
+  font-family: var(--ds-font-display);
+  font-size: clamp(26px, 3.3vw, 42px);
+  line-height: 1.03;
+  font-weight: 700;
+  letter-spacing: -0.035em;
+  color: var(--ds-ink);
+}
+.dk-title-name {
+  background: linear-gradient(
+    96deg,
+    var(--ds-accent) 0%,
+    color-mix(in srgb, var(--ds-qc) 70%, var(--ds-accent)) 52%,
+    var(--ds-accent) 100%
+  );
+  -webkit-background-clip: text;
+  background-clip: text;
+  color: transparent;
+}
+
+.dk-sub {
+  margin-top: 9px;
+  font-size: 12.5px;
+  line-height: 1.55;
+  color: var(--ds-body);
+}
+
+.dk-meta {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 10px 16px;
+  margin-top: 20px;
+}
+.dk-date {
+  font-size: 11px;
+  font-weight: 700;
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+  color: var(--ds-ink-soft);
+}
+.dk-clock {
+  font-family: var(--ds-numeric);
+  font-size: 11px;
+  font-weight: 700;
+  letter-spacing: 0.06em;
+  color: var(--ds-muted);
+  padding: 4px 8px;
+  border-radius: 6px;
+  border: 1px solid var(--dk-hair);
+  background: color-mix(in srgb, var(--ds-surface) 55%, transparent);
+}
+.dk-cta {
+  margin-left: auto;
+}
+.dk-cta-arrow {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 20px;
+  height: 20px;
+  margin-right: -6px;
+  border-radius: 50%;
+  background: color-mix(in srgb, var(--ds-accent) 16%, transparent);
+  color: var(--ds-accent);
+  font-size: 12px;
+  transition: transform 220ms cubic-bezier(0.16, 1, 0.3, 1);
+}
+.dk-cta:hover .dk-cta-arrow {
+  transform: translate(2px, -2px);
+}
+
+/* ── Orbital signal dial ───────────────────────────────────────────────── */
+
+.dk-dial {
+  position: relative;
+  flex: 0 0 auto;
+  width: clamp(132px, 15vw, 176px);
+  aspect-ratio: 1;
+  display: grid;
+  place-items: center;
+}
+.dk-dial svg {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  overflow: visible;
+}
+.dk-dial-ring {
+  fill: none;
+  stroke: var(--dk-hair);
+  stroke-width: 1;
+}
+.dk-dial-track {
+  fill: none;
+  stroke: var(--dk-grid);
+  stroke-width: 2.5;
+}
+.dk-dial-arc {
+  fill: none;
+  stroke: url(#dk-dial-arc);
+  stroke-width: 2.5;
+  stroke-linecap: round;
+  transform: rotate(-90deg);
+  transform-origin: 90px 90px;
+  transition: stroke-dasharray 900ms cubic-bezier(0.16, 1, 0.3, 1);
+}
+.dk-dial-dash {
+  fill: none;
+  stroke: var(--ds-muted);
+  stroke-width: 1;
+  stroke-dasharray: 2 9;
+  opacity: 0.5;
+  transform-origin: 90px 90px;
+  animation: dk-spin 34s linear infinite;
+}
+.dk-dot-orbit {
+  transform-origin: 90px 90px;
+  animation: dk-spin 18s linear infinite;
+}
+.dk-dot-orbit circle {
+  fill: var(--ds-accent);
+  filter: drop-shadow(0 0 5px var(--dk-glow));
+}
+.dk-dial-center {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 1px;
+}
+.dk-dial-figure {
+  font-family: var(--ds-numeric);
+  font-variant-numeric: tabular-nums slashed-zero;
+  font-size: clamp(30px, 3.6vw, 42px);
+  line-height: 1;
+  font-weight: 700;
+  letter-spacing: -0.04em;
+  color: var(--ds-ink);
+}
+.dk-dial-label {
+  font-size: 8.5px;
+  font-weight: 800;
+  letter-spacing: 0.2em;
+  color: var(--ds-muted);
+}
+
+/* ── Telemetry strip ───────────────────────────────────────────────────── */
+
+.dk-telemetry {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  /* Equal row track: four KPIs of different content length still end on the
+     same baseline, so the strip reads as one readout instead of four cards that
+     happen to sit next to each other. */
+  grid-auto-rows: 1fr;
+  align-items: stretch;
+  gap: 12px;
+}
+
+/* Fixed-shape tiles: same width (one 1fr track each), same height (1fr row),
+   and one line of label / one line of note so a longer phrase cannot make one
+   tile taller than its neighbours. */
+.dk-tile {
+  height: 100%;
+  justify-content: flex-start;
+}
+
+.dk-tile-label,
+.dk-tile-note {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.dk-tile {
+  position: relative;
+  overflow: hidden;
+  display: flex;
+  flex-direction: column;
+  align-items: stretch;
+  gap: 2px;
+  min-width: 0;
+  padding: 15px 16px 14px;
+  text-align: left;
+  cursor: pointer;
+  border: 1px solid var(--dk-hair);
+  border-radius: 18px;
+  background:
+    radial-gradient(120% 140% at 0% 0%, color-mix(in srgb, var(--ds-accent) 7%, transparent), transparent 62%),
+    linear-gradient(160deg, var(--dk-glass), var(--dk-glass-soft));
+  box-shadow: var(--dk-shadow);
+  transition: transform 240ms cubic-bezier(0.16, 1, 0.3, 1),
+              border-color 240ms ease,
+              box-shadow 240ms ease;
+}
+.dk-tile::after {
+  content: '';
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+  background: linear-gradient(
+    112deg,
+    transparent 32%,
+    color-mix(in srgb, var(--ds-accent) 10%, transparent) 48%,
+    transparent 62%
+  );
+  transform: translateX(-120%);
+  transition: transform 720ms cubic-bezier(0.16, 1, 0.3, 1);
+}
+.dk-tile:hover {
+  transform: translateY(-3px);
+  border-color: var(--dk-hair-strong);
+  box-shadow: 0 1px 0 0 var(--dk-rim) inset,
+              0 26px 50px -34px color-mix(in srgb, var(--ds-accent) 60%, transparent);
+}
+.dk-tile:hover::after {
+  transform: translateX(120%);
+}
+.dk-tile:active {
+  transform: translateY(-1px) scale(0.994);
+}
+.dk-tile:focus-visible {
+  outline: 2px solid var(--ds-accent);
+  outline-offset: 2px;
+}
+
+.dk-tile-top {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  margin-bottom: 8px;
+}
+.dk-tile-icon {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 30px;
+  height: 30px;
+  border-radius: 9px;
+  color: var(--ds-accent);
+  background: color-mix(in srgb, var(--ds-accent) 11%, transparent);
+  border: 1px solid color-mix(in srgb, var(--ds-accent) 22%, transparent);
+}
+.dk-ring-wrap {
+  position: relative;
+  width: 38px;
+  height: 38px;
+  flex-shrink: 0;
+}
+.dk-ring {
+  width: 100%;
+  height: 100%;
+  transform: rotate(-90deg);
+}
+.dk-ring-track {
+  fill: none;
+  stroke: var(--ds-line);
+  stroke-width: 3;
+}
+.dk-ring-fill {
+  fill: none;
+  stroke: var(--ds-accent);
+  stroke-width: 3;
+  stroke-linecap: round;
+  transition: stroke-dashoffset 800ms cubic-bezier(0.16, 1, 0.3, 1);
+}
+
+.dk-tile-label {
+  font-size: 10px;
+  font-weight: 800;
+  letter-spacing: 0.12em;
+  text-transform: uppercase;
+  color: var(--ds-muted);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.dk-tile-figure {
+  display: flex;
+  align-items: baseline;
+  gap: 5px;
+  margin-top: 3px;
+  font-family: var(--ds-numeric);
+  font-variant-numeric: tabular-nums slashed-zero;
+  font-size: clamp(26px, 2.4vw, 32px);
+  line-height: 1.05;
+  font-weight: 700;
+  letter-spacing: -0.035em;
+  color: var(--ds-ink);
+}
+.dk-tile-currency {
+  font-size: 10px;
+  font-weight: 800;
+  letter-spacing: 0.08em;
+  color: var(--ds-ink-soft);
+}
+
+.dk-tile-note {
+  font-size: 10.5px;
+  font-weight: 600;
+  margin-top: 3px;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.dk-tile-action {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  margin-top: 9px;
+  font-size: 9.5px;
+  font-weight: 800;
+  letter-spacing: 0.1em;
+  text-transform: uppercase;
+  color: var(--ds-accent);
+  opacity: 0;
+  transform: translateY(3px);
+  transition: opacity 200ms ease, transform 200ms cubic-bezier(0.16, 1, 0.3, 1);
+}
+.dk-tile:hover .dk-tile-action,
+.dk-tile:focus-visible .dk-tile-action {
+  opacity: 1;
+  transform: translateY(0);
+}
+
+/* ── Panel chrome: glass HUD plates ────────────────────────────────────── */
+
+.ds-deck .ds-panel {
+  background:
+    linear-gradient(
+      180deg,
+      color-mix(in srgb, var(--ds-surface) 8%, transparent),
+      transparent 140px
+    ),
+    linear-gradient(158deg, var(--dk-glass), var(--dk-glass-soft));
+  border: 1px solid var(--dk-hair);
+  border-radius: 18px;
+  box-shadow: var(--dk-shadow);
+  transition: border-color 220ms ease, box-shadow 220ms ease;
+}
+
+.ds-deck .ds-panel:hover {
+  border-color: var(--dk-hair-strong);
+  box-shadow: 0 1px 0 0 var(--dk-rim) inset,
+              0 24px 48px -34px color-mix(in srgb, var(--ds-accent) 42%, transparent);
+}
+
+/* The workflow band is the page axis, not a card — it keeps sitting on the
+   canvas so the aurora reads through it. */
+.ds-deck .ds-rank-lead .ds-panel,
+.ds-deck .ds-rank-lead .ds-panel:hover {
+  background: transparent;
+  border-color: transparent;
+  box-shadow: none;
+}
+
+/* Section marks in panel headers. */
+.dk-mark {
+  font-family: var(--ds-numeric);
+  font-size: 10px;
+  font-weight: 700;
+  letter-spacing: 0.08em;
+  color: color-mix(in srgb, var(--ds-accent) 70%, var(--ds-muted));
+}
+
+/* ── Layout toolbar as a console strip ─────────────────────────────────── */
+
+.ds-deck .ds-glass-pill {
+  background: linear-gradient(
+    180deg,
+    color-mix(in srgb, var(--ds-surface) 72%, transparent),
+    color-mix(in srgb, var(--ds-surface) 48%, transparent)
+  );
+  border-color: var(--dk-hair);
+  box-shadow: 0 1px 0 0 var(--dk-rim) inset,
+              0 8px 20px -14px color-mix(in srgb, var(--ds-ink) 30%, transparent);
+}
+.ds-deck .ds-glass-pill:hover {
+  border-color: var(--dk-hair-strong);
+}
+
+/* ── Motion ────────────────────────────────────────────────────────────── */
+
+@keyframes dk-rise {
+  from { opacity: 0; transform: translateY(16px) scale(0.995); }
+  to { opacity: 1; transform: translateY(0) scale(1); }
+}
+
+@keyframes dk-drift-a {
+  from { transform: translate3d(-3%, -2%, 0) scale(1); }
+  to { transform: translate3d(5%, 4%, 0) scale(1.12); }
+}
+
+@keyframes dk-drift-b {
+  from { transform: translate3d(4%, 2%, 0) scale(1.08); }
+  to { transform: translate3d(-4%, -3%, 0) scale(0.96); }
+}
+
+@keyframes dk-spin {
+  from { transform: rotate(0deg); }
+  to { transform: rotate(360deg); }
+}
+
+@keyframes dk-pulse {
+  0%, 100% { box-shadow: 0 0 0 4px color-mix(in srgb, var(--ds-pos) 16%, transparent); }
+  50% { box-shadow: 0 0 0 7px color-mix(in srgb, var(--ds-pos) 5%, transparent); }
+}
+
+@media (min-width: 720px) {
+  .dk-telemetry {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+}
+
+@media (min-width: 1100px) {
+  .dk-telemetry {
+    grid-template-columns: repeat(4, minmax(0, 1fr));
+  }
+}
+
+@media (max-width: 719px) {
+  .dk-hero {
+    flex-direction: column;
+    align-items: flex-start;
+  }
+  .dk-dial {
+    width: 128px;
+    align-self: flex-end;
+    margin-top: -8px;
+  }
+  .dk-cta {
+    margin-left: 0;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .dk-hero,
+  .dk-aurora span,
+  .dk-dial-dash,
+  .dk-dot-orbit,
+  .dk-live-dot {
+    animation: none !important;
+  }
+  .dk-tile,
+  .dk-tile::after,
+  .dk-dial-arc,
+  .dk-ring-fill {
+    transition: none !important;
+  }
+  .dk-tile:hover {
+    transform: none;
+  }
+}
+
+/* ── Phase 1b · The lower boards ────────────────────────────────────────
+ * The top of the deck got the command treatment first; these are the panels
+ * below it. Same material, but the emphasis is on SCANNABILITY: stage tiles
+ * shaped like a pipeline, lists that light up under the pointer, finance
+ * figures that read as the panel's headline, and empty states that read as
+ * an instrument at rest instead of a blank card.
+ */
+
+/* Panels carry no accent tick any more: the plate's border and shadow do the
+   separating, and a 58px accent dash on every card was noise. */
+.ds-deck .ds-panel {
+  position: relative;
+}
+
+/* ── Production stages as pipeline cells ───────────────────────────────── */
+
+.dk-stage {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  overflow: hidden;
+  padding: 11px 12px 16px;
+  text-align: left;
+  border: 1px solid var(--dk-hair);
+  border-radius: 14px;
+  background: linear-gradient(165deg, var(--dk-glass), var(--dk-glass-soft));
+  box-shadow: inset 0 1px 0 0 var(--dk-rim);
+  transition:
+    transform 220ms cubic-bezier(0.16, 1, 0.3, 1),
+    border-color 220ms ease,
+    box-shadow 220ms ease;
+}
+.dk-stage:hover {
+  transform: translateY(-2px);
+  border-color: var(--dk-hair-strong);
+  box-shadow: inset 0 1px 0 0 var(--dk-rim),
+              0 16px 30px -24px color-mix(in srgb, var(--ds-accent) 70%, transparent);
+}
+.dk-stage:active {
+  transform: translateY(0);
+}
+.dk-stage-index {
+  font-family: var(--ds-numeric);
+  font-size: 8.5px;
+  font-weight: 700;
+  letter-spacing: 0.16em;
+  color: var(--ds-accent);
+  opacity: 0.7;
+}
+.dk-stage-label {
+  max-width: 100%;
+  margin-top: 3px;
+  font-size: 10.5px;
+  font-weight: 700;
+  color: var(--ds-ink-soft);
+}
+.dk-stage-count {
+  margin-top: 5px;
+  font-size: 26px;
+  line-height: 1;
+  letter-spacing: -0.04em;
+}
+.dk-stage-unit {
+  margin-top: 2px;
+  font-size: 9.5px;
+  font-weight: 600;
+  color: var(--ds-muted);
+}
+.dk-stage-age {
+  color: var(--ds-muted);
+  font-weight: 700;
+}
+.dk-stage-age.is-stale {
+  color: var(--ds-warn-ink);
+}
+.dk-stage-track {
+  position: absolute;
+  left: 12px;
+  right: 12px;
+  bottom: 7px;
+  height: 2px;
+  overflow: hidden;
+  border-radius: 2px;
+  background: color-mix(in srgb, var(--ds-line) 80%, transparent);
+}
+.dk-stage-track > span {
+  display: block;
+  height: 100%;
+  border-radius: inherit;
+  transform-origin: left center;
+  background: linear-gradient(90deg, var(--ds-accent), var(--ds-dispatch));
+  animation: dk-grow 720ms cubic-bezier(0.16, 1, 0.3, 1) both;
+}
+
+/* ── Empty states ──────────────────────────────────────────────────────── */
+
+.dk-empty {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 3px;
+  padding: 20px 12px 16px;
+  text-align: center;
+}
+.dk-empty-glyph {
+  display: grid;
+  place-items: center;
+  width: 34px;
+  height: 34px;
+  margin-bottom: 5px;
+  border-radius: 12px;
+  border: 1px solid var(--dk-hair);
+  background: color-mix(in srgb, var(--ds-pos) 8%, transparent);
+}
+.dk-empty-dot {
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  background: var(--ds-pos);
+  box-shadow: 0 0 0 4px color-mix(in srgb, var(--ds-pos) 14%, transparent);
+  animation: dk-pulse 2.6s ease-in-out infinite;
+}
+.dk-empty-title {
+  font-size: 11px;
+  font-weight: 700;
+  color: var(--ds-body);
+}
+.dk-empty-hint {
+  max-width: 38ch;
+  font-size: 10px;
+  line-height: 1.5;
+  color: var(--ds-muted);
+}
+
+/* ── Attention + list rows ─────────────────────────────────────────────── */
+
+.dk-signal-row {
+  display: flex;
+  align-items: flex-start;
+  gap: 10px;
+  margin: 0 -6px;
+  padding: 5px 6px;
+  border-radius: 10px;
+  transition: background-color 160ms ease;
+}
+.dk-signal-row:hover {
+  background: color-mix(in srgb, var(--ds-surface-sunken) 70%, transparent);
+}
+.dk-signal-row.is-dim {
+  opacity: 0.55;
+}
+.dk-signal-icon {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+  width: 24px;
+  height: 24px;
+  margin-top: 1px;
+  border-radius: 8px;
+  box-shadow: inset 0 1px 0 0 color-mix(in srgb, #ffffff 26%, transparent);
+}
+.dk-signal-count {
+  font-size: 12px;
+  color: var(--ds-ink);
+}
+
+/* List rows behave like controls: a real hover plate and a rounded focus area,
+   without changing the row's height or the text's position. */
+.dk-list > li > button {
+  margin: 0 -6px;
+  padding: 4px 6px;
+  width: calc(100% + 12px);
+  border-radius: 10px;
+  transition: background-color 160ms ease, transform 160ms ease;
+}
+.dk-list > li > button:hover {
+  background: color-mix(in srgb, var(--ds-surface-sunken) 78%, transparent);
+}
+.dk-list > li > button:active {
+  transform: scale(0.996);
+}
+
+/* ── Quick actions ─────────────────────────────────────────────────────── */
+
+.dk-action {
+  border: 1px solid var(--dk-hair);
+  border-radius: 14px;
+  background: linear-gradient(165deg, var(--dk-glass), var(--dk-glass-soft));
+  box-shadow: inset 0 1px 0 0 var(--dk-rim);
+  transition:
+    transform 200ms cubic-bezier(0.16, 1, 0.3, 1),
+    border-color 200ms ease,
+    background 200ms ease;
+}
+.dk-action:hover {
+  transform: translateX(2px);
+  border-color: var(--dk-hair-strong);
+  background: linear-gradient(
+    165deg,
+    color-mix(in srgb, var(--ds-accent) 6%, var(--dk-glass)),
+    var(--dk-glass-soft)
+  );
+}
+.dk-action-icon {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+  width: 32px;
+  height: 32px;
+  border-radius: 10px;
+  box-shadow: inset 0 1px 0 0 color-mix(in srgb, #ffffff 24%, transparent);
+}
+.dk-action-arrow {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+  width: 22px;
+  height: 22px;
+  border-radius: 50%;
+  color: var(--ds-muted);
+  background: color-mix(in srgb, var(--ds-ink) 5%, transparent);
+  transition:
+    transform 200ms cubic-bezier(0.16, 1, 0.3, 1),
+    color 200ms ease,
+    background 200ms ease;
+}
+.dk-action:hover .dk-action-arrow {
+  transform: translateX(2px);
+  color: var(--ds-accent);
+  background: color-mix(in srgb, var(--ds-accent) 12%, transparent);
+}
+
+/* ── Revenue ───────────────────────────────────────────────────────────── */
+
+.dk-revenue-figure {
+  font-size: 28px;
+  line-height: 1;
+  letter-spacing: -0.045em;
+}
+.dk-split {
+  display: flex;
+  height: 6px;
+  overflow: hidden;
+  border-radius: 9999px;
+  background: var(--ds-surface-sunken);
+  box-shadow: inset 0 1px 2px color-mix(in srgb, var(--ds-ink) 10%, transparent);
+}
+.dk-split-seg {
+  display: block;
+  height: 100%;
+  transition: width 600ms cubic-bezier(0.16, 1, 0.3, 1);
+}
+
+.dk-chart svg {
+  overflow: visible;
+}
+.dk-chart-line {
+  animation: dk-draw 1100ms cubic-bezier(0.16, 1, 0.3, 1) both;
+  stroke-dasharray: 1;
+}
+
+/* ── Bench meters + lab stats ──────────────────────────────────────────── */
+
+.ds-deck .ds-meter-track {
+  height: 6px;
+  background: var(--ds-surface-sunken);
+  box-shadow: inset 0 1px 2px color-mix(in srgb, var(--ds-ink) 9%, transparent);
+}
+
+.dk-stat-list {
+  display: flex;
+  flex-direction: column;
+}
+.dk-stat-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 7px 0;
+  border-top: 1px dashed color-mix(in srgb, var(--ds-line) 85%, transparent);
+}
+.dk-stat-row:first-child {
+  padding-top: 2px;
+  border-top: 0;
+}
+
+@keyframes dk-grow {
+  from { transform: scaleX(0); }
+  to { transform: scaleX(1); }
+}
+
+@keyframes dk-draw {
+  from { stroke-dashoffset: 1; }
+  to { stroke-dashoffset: 0; }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .dk-stage,
+  .dk-action,
+  .dk-action-arrow,
+  .dk-list > li > button,
+  .dk-split-seg {
+    transition: none !important;
+  }
+  .dk-stage:hover,
+  .dk-action:hover,
+  .dk-action:hover .dk-action-arrow {
+    transform: none;
+  }
+  .dk-stage-track > span,
+  .dk-chart-line,
+  .dk-empty-dot {
+    animation: none !important;
+  }
+  .dk-stage-track > span { transform: scaleX(1); }
+}
+
+@media print {
+  .dk-aurora,
+  .dk-hero-grid {
+    display: none !important;
+  }
+  .dk-hero,
+  .dk-tile,
+  .ds-deck .ds-panel {
+    background: #ffffff !important;
+    box-shadow: none !important;
+    animation: none !important;
+  }
+}

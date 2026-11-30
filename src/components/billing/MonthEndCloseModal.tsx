@@ -212,6 +212,7 @@ const MonthEndCloseBody: React.FC<{ onClose: () => void }> = ({ onClose }) => {
       onClose={onClose}
       label="Month-end closing"
       maxWidth="max-w-4xl"
+      cardClassName="bill-surface"
       tone="slate"
       header={(
         <div className="flex items-center gap-3">

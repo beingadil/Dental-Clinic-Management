@@ -23,6 +23,8 @@ export interface AgentResult {
   navigateTo?: string;
   /** Tool output already final — return without another model round-trip. */
   direct?: boolean;
+  /** Registry id of the tool that produced this result (audit trail). */
+  toolId?: string;
 }
 
 const MAX_ITER = 3;
@@ -217,9 +219,6 @@ If a request needs data you cannot see, say what you would need instead of guess
 ${ctxSection || 'No specific clinic context — ask which clinic the user means.'}${allClinics}`;
 };
 
-const KNOWN_CASE_NUMBER = /\bDS-\d+\b/i;
-const STAGE_WORDS = /\b(ready|delivered|received|qc|quality|revision|rework|in progress|cancelled)\b/i;
-
 /** Ask the user for a missing piece — used when the planner stalls. */
 export const clarify = (question: string): AgentResult => ({ text: question });
 
@@ -281,10 +280,16 @@ const invokeApprovedTool = async (id: string, args: Record<string, unknown>, ctx
   if (result.kind === 'read') {
     // Read output is already natural language — return it directly. This saves
     // a whole second model round-trip (and its tokens) on every read.
-    return { text: result.text ?? 'Done.', navigateTo: result.navigateTo, direct: true };
+    return { text: result.text ?? 'Done.', navigateTo: result.navigateTo, direct: true, toolId: id };
   }
   // It's an action — return it so the caller can show the confirmation panel.
-  return { text: result.summary, pendingWrite: result.pending, risk: result.risk as 'write' | 'destructive', direct: true };
+  return {
+    text: result.summary,
+    pendingWrite: result.pending,
+    risk: result.risk as 'write' | 'destructive',
+    direct: true,
+    toolId: id,
+  };
 };
 
 /** Run the agentic loop: model → tool → result → maybe ask, repeat up to MAX_ITER times. */
@@ -332,4 +337,3 @@ export const runAgenticLoop = async (raw: string, ctx: VoiceToolContext, clinicC
   return clarify("I'm not sure what you mean — could you say it a different way?");
 };
 
-export { KNOWN_CASE_NUMBER, STAGE_WORDS };

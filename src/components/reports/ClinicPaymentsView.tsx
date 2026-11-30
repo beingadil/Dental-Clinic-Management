@@ -6,6 +6,7 @@ import { ClinicPicker } from '../common/ui/ClinicPicker';
 import { formatPKR } from '../../services/financeDomain';
 import { formatDate } from '../../utils/dateUtils';
 import { DataTable, type DataTableColumn } from '../common/ui/DataTable';
+import { ReportShell } from './ReportShell';
 import { usePagination } from '../common/ui/Pagination';
 import { useDebouncedValue } from '../../hooks/useDebouncedValue';
 import {
@@ -382,9 +383,22 @@ export const ClinicPaymentsView: React.FC = () => {
   );
 
   return (
+    <ReportShell
+      title="Clinic payments"
+      description="Every receipt, refund, deposit and note against a clinic account. Read-only — money is recorded in Payment Receive."
+      scope={[
+        {
+          label: 'Clinic',
+          value: clinicId ? (labs.find((l) => l.id === clinicId)?.name ?? 'Selected clinic') : 'All clinics',
+        },
+        { label: 'Period', value: from || to ? `${from || 'earliest'} → ${to || 'latest'}` : 'All time' },
+        { label: 'Rows', value: String(filtered.length) },
+        { label: 'Net', value: formatPKR(totals.net) },
+      ]}
+    >
     <section className="space-y-4">
       {/* Search & filter bar */}
-      <div className="rounded-2xl border border-slate-200 bg-white p-4 shadow-xs">
+      <div className="rep-bar rounded-2xl border border-slate-200 bg-white p-4 shadow-xs">
         <div className="flex flex-wrap items-center gap-2">
           <Building2 className="h-4 w-4 shrink-0 text-slate-400" aria-hidden="true" />
           <div className="min-w-48 flex-1">
@@ -470,7 +484,7 @@ export const ClinicPaymentsView: React.FC = () => {
       </div>
 
       {/* Table */}
-      <div className="overflow-hidden rounded-2xl border border-slate-200 bg-white shadow-xs">
+      <div className="rep-surface overflow-hidden rounded-2xl border border-slate-200 bg-white shadow-xs">
         <div className="flex items-center justify-between border-b border-slate-100 px-4 py-2.5">
           <h3 className="flex items-center gap-2 text-xs font-bold text-slate-700">
             <Receipt className="h-4 w-4 text-slate-400" />
@@ -490,6 +504,7 @@ export const ClinicPaymentsView: React.FC = () => {
         />
       </div>
     </section>
+    </ReportShell>
   );
 };
 

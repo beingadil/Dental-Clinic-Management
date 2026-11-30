@@ -1,0 +1,390 @@
+/*
+ * catalog-kinetic.css — phase 4, module 6: the Catalog.
+ *
+ * Scoped to `.ds-catalog` (CatalogView's root), so nothing here can reach the
+ * cases, billing or settings screens. The pane hook (`.ds-glass-pane.cat-pane`)
+ * is deliberately global: the add/edit material dialog portals to <body>, and a
+ * scoped selector would leave it on the old slate scale exactly where the
+ * controls are densest.
+ *
+ * Material is NOT declared here. A catalog card is the same plate as the
+ * invoices register and a month block, and its inputs are the same field shape as
+ * a report's — those rules live once in `theme/module-surface.css` and both are
+ * consumed through its two hooks:
+ *
+ *   .ms-panel   — one plate: border, two-stop gradient, rim + drop shadow, 16px.
+ *   .ms-surface — the surface/rule/field contract for the controls inside it.
+ *
+ * What is left in this file is only what is the catalogue's own: the page header
+ * stamp, the tab groove, the category pills, the product card's foot and the
+ * shade chips. Every fill and hairline is mixed from `--ds-*` / `--ms-*`, so the
+ * theme flip and the brand swatch flow through with no second palette.
+ *
+ * Nothing here touches behaviour. The `confirm()` on a product delete, the
+ * two-click arm on a shade or a guide, the typed category name before a cascade
+ * delete and the amber / rose reports that carry them are all unchanged — those
+ * blocks are not listed below, on purpose.
+ */
+
+/* ── Page header ──────────────────────────────────────────────────────────── */
+
+/* The breadcrumb becomes a telemetry stamp: tracked out, upper case, small. No
+   rule under it, and no accent edge — the type is the separation. */
+.ds-catalog .cat-head .cat-eyebrow {
+  color: var(--ds-muted);
+  letter-spacing: 0.1em;
+  text-transform: uppercase;
+  font-size: 10px;
+  font-weight: 700;
+}
+
+.ds-catalog .cat-head h1 {
+  color: var(--ds-ink);
+  letter-spacing: -0.03em;
+}
+
+.ds-catalog .cat-head p {
+  color: var(--ds-body);
+}
+
+/* The module glyph is an inset, not a second card. Global, because the same
+   tile is used in the write dialog's header, which portals out of `.ds-catalog`. */
+.cat-icon {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  border-radius: 8px;
+  background: var(--ms-well);
+  border: 1px solid var(--ms-hair);
+  color: var(--ds-ink-soft);
+}
+
+/* ── Module tabs ──────────────────────────────────────────────────────────── */
+
+/* A segmented groove, not four underlined words: the groove is the control and
+   the raised plate is the current tab, so "where am I" is one shape that moves.
+   State comes from `aria-current`, which the component already sets, so the
+   visible plate and the announced tab cannot disagree. */
+.ds-catalog .cat-tabs {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  padding: 3px;
+  border-radius: 12px;
+  background: var(--ms-well);
+  border: 1px solid var(--ms-hair);
+  box-shadow: inset 0 1px 3px 0 color-mix(in srgb, var(--ds-ink) 9%, transparent);
+}
+
+.ds-catalog .cat-tab {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 6px 11px;
+  border-radius: 9px;
+  border: 1px solid transparent;
+  font-size: 11px;
+  font-weight: 700;
+  color: var(--ds-body);
+  cursor: pointer;
+  transition:
+    color 160ms ease,
+    background-color 160ms ease,
+    border-color 160ms ease;
+}
+
+.ds-catalog .cat-tab:hover {
+  color: var(--ds-ink);
+  background: color-mix(in srgb, var(--ds-accent) 6%, transparent);
+}
+
+.ds-catalog .cat-tab[aria-current='page'] {
+  color: var(--ds-accent-strong);
+  background: linear-gradient(
+    180deg,
+    color-mix(in srgb, var(--ds-surface) 96%, transparent),
+    color-mix(in srgb, var(--ds-surface) 82%, transparent)
+  );
+  border-color: color-mix(in srgb, var(--ds-accent) 42%, var(--ms-hair));
+  box-shadow:
+    inset 0 1px 0 0 color-mix(in srgb, #ffffff 60%, transparent),
+    0 6px 14px -10px color-mix(in srgb, var(--ds-accent) 80%, transparent);
+}
+
+.dark .ds-catalog .cat-tab[aria-current='page'] {
+  background: linear-gradient(
+    180deg,
+    color-mix(in srgb, var(--ds-accent) 26%, var(--ds-surface)),
+    color-mix(in srgb, var(--ds-accent) 14%, var(--ds-surface))
+  );
+  color: var(--ds-accent);
+}
+
+/* ── Category pills ───────────────────────────────────────────────────────── */
+
+/* Same pill family as the view switcher in Cases and the report tabs, so a
+   filter row reads the same in every module. */
+.ds-catalog .cat-pill {
+  padding: 6px 11px;
+  border-radius: 9px;
+  border: 1px solid transparent;
+  font-size: 11px;
+  font-weight: 700;
+  color: var(--ds-body);
+  white-space: nowrap;
+  cursor: pointer;
+  transition:
+    color 160ms ease,
+    background-color 160ms ease,
+    border-color 160ms ease;
+}
+
+.ds-catalog .cat-pill:hover {
+  color: var(--ds-ink);
+  background: color-mix(in srgb, var(--ds-accent) 6%, transparent);
+}
+
+.ds-catalog .cat-pill[data-active='true'] {
+  color: var(--ds-accent-strong);
+  background: linear-gradient(
+    180deg,
+    color-mix(in srgb, var(--ds-surface) 96%, transparent),
+    color-mix(in srgb, var(--ds-surface) 82%, transparent)
+  );
+  border-color: color-mix(in srgb, var(--ds-accent) 42%, var(--ms-hair));
+  box-shadow:
+    inset 0 1px 0 0 color-mix(in srgb, #ffffff 60%, transparent),
+    0 6px 14px -10px color-mix(in srgb, var(--ds-accent) 80%, transparent);
+}
+
+.dark .ds-catalog .cat-pill[data-active='true'] {
+  background: linear-gradient(
+    180deg,
+    color-mix(in srgb, var(--ds-accent) 26%, var(--ds-surface)),
+    color-mix(in srgb, var(--ds-accent) 14%, var(--ds-surface))
+  );
+  color: var(--ds-accent);
+}
+
+/* ── Product cards ────────────────────────────────────────────────────────── */
+
+/* The card is a plate (`.ms-panel` in the markup). Only the hover response and
+   the foot belong here: a price list is read by scanning three numbers per
+   product, so the foot is one sunken strip with one rule above it, not three
+   bordered cells. */
+.ds-catalog .cat-card {
+  transition:
+    border-color 180ms ease,
+    box-shadow 180ms ease,
+    transform 200ms cubic-bezier(0.16, 1, 0.3, 1);
+}
+
+.ds-catalog .cat-card:hover {
+  border-color: color-mix(in srgb, var(--ds-accent) 30%, var(--ms-hair));
+  transform: translateY(-1px);
+}
+
+.ds-catalog .cat-facts {
+  border-top: 1px solid var(--ms-hair-faint);
+  background: var(--ms-well);
+  border-radius: 10px;
+}
+
+/* Small caps chips: the category, the unit basis, the shade guide. Neutral on
+   purpose — a price list's only loud object is the price. */
+.ds-catalog .cat-chip {
+  display: inline-flex;
+  align-items: center;
+  border-radius: 6px;
+  border: 1px solid var(--ms-hair);
+  background: var(--ms-well);
+  color: var(--ds-body);
+  font-size: 9.5px;
+  font-weight: 700;
+  letter-spacing: 0.03em;
+}
+
+/* ── Empty state ──────────────────────────────────────────────────────────── */
+
+.ds-catalog .cat-empty {
+  border-radius: 16px;
+  border: 1px dashed var(--ms-hair);
+  background: color-mix(in srgb, var(--ds-surface) 52%, transparent);
+}
+
+/* ── Write dialog ─────────────────────────────────────────────────────────── */
+
+/* The pane sits on a scrim, so it carries `.ms-sheet` and takes the shared
+   opaque fill from module-surface.css — no gradient is declared here, which is
+   what stops this dialog from drifting back to a translucent panel. Only its
+   geometry (radius, hairline, shadow) belongs to the catalog. */
+.ds-glass-pane.cat-pane {
+  border-radius: 16px;
+  border: 1px solid var(--ms-hair);
+  box-shadow: var(--ms-shadow);
+}
+
+/* ── View switch + price list ───────────────────────────────────────────────
+ * The list is the default view and the module's primary reading surface: one
+ * row per material, the price right-aligned in a tabular column, and the two
+ * facts that affect a quote beside it. The card grid stays for browsing. */
+
+.ds-catalog .cat-seg {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  padding: 3px;
+  border-radius: 12px;
+  border: 1px solid var(--ms-hair);
+  background: var(--ms-well);
+  flex-shrink: 0;
+}
+
+.ds-catalog .cat-seg-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 5px 9px;
+  border: 0;
+  border-radius: 9px;
+  background: transparent;
+  font-size: 11px;
+  font-weight: 700;
+  color: var(--ds-muted);
+  cursor: pointer;
+  transition: background-color 140ms ease, color 140ms ease;
+}
+
+.ds-catalog .cat-seg-btn:hover {
+  color: var(--ds-ink);
+}
+
+.ds-catalog .cat-seg-btn[data-active='true'] {
+  background: var(--ds-surface);
+  color: var(--ds-ink);
+}
+
+.ds-catalog .cat-list {
+  border: 1px solid var(--ms-hair);
+  border-radius: 16px;
+  background: linear-gradient(180deg, var(--ms-plate), var(--ms-plate-soft));
+  overflow: hidden;
+}
+
+.ds-catalog .cat-list-head,
+.ds-catalog .cat-list-row {
+  display: grid;
+  align-items: center;
+  gap: 12px;
+  padding: 9px 14px;
+  grid-template-columns: minmax(0, 1fr) 104px 52px 76px 64px;
+}
+
+.ds-catalog .cat-list-head {
+  border-bottom: 1px solid var(--ms-hair);
+  font-size: 9px;
+  font-weight: 800;
+  letter-spacing: 0.16em;
+  text-transform: uppercase;
+  color: var(--ds-muted);
+}
+
+.ds-catalog .cat-list-row + .cat-list-row {
+  border-top: 1px solid var(--ms-hair-faint);
+}
+
+.ds-catalog .cat-list-row:hover {
+  background: var(--ms-well);
+}
+
+.ds-catalog .cat-list-name {
+  font-size: 12.5px;
+  font-weight: 700;
+  color: var(--ds-ink);
+}
+
+.ds-catalog .cat-list-sub {
+  margin-top: 1px;
+  font-size: 10.5px;
+  color: var(--ds-muted);
+}
+
+.ds-catalog .cat-list-value {
+  font-size: 12px;
+  font-weight: 700;
+  color: var(--ds-ink);
+  font-variant-numeric: tabular-nums;
+}
+
+.ds-catalog .cat-list-meta {
+  font-size: 11px;
+  color: var(--ds-ink-soft);
+  font-variant-numeric: tabular-nums;
+}
+
+/* Row actions stay out of the way until the row is live: a permanent column of
+   pencil/trash icons is what made the grid look busy. */
+.ds-catalog .cat-list-actions {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  opacity: 0;
+  transition: opacity 120ms ease;
+}
+
+.ds-catalog .cat-list-row:hover .cat-list-actions,
+.ds-catalog .cat-list-row:focus-within .cat-list-actions {
+  opacity: 1;
+}
+
+.ds-catalog .cat-row-btn {
+  padding: 4px;
+  border: 0;
+  border-radius: 8px;
+  background: transparent;
+  color: var(--ds-muted);
+  cursor: pointer;
+  transition: background-color 120ms ease, color 120ms ease;
+}
+
+.ds-catalog .cat-row-btn:hover {
+  background: var(--ds-surface);
+  color: var(--ds-ink);
+}
+
+.ds-catalog .cat-row-btn-risk:hover {
+  background: var(--ds-risk-soft);
+  color: var(--ds-risk-ink);
+}
+
+/* Narrow screens keep the two columns that price a job — the material and the
+   amount — and drop the secondary facts, reversing the old behaviour of hiding
+   the price behind the description. */
+@media (max-width: 767px) {
+  .ds-catalog .cat-list-head {
+    display: none;
+  }
+  .ds-catalog .cat-list-row {
+    grid-template-columns: minmax(0, 1fr) auto auto;
+  }
+  .ds-catalog .cat-list-meta {
+    display: none;
+  }
+  .ds-catalog .cat-list-actions {
+    opacity: 1;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .ds-catalog .cat-card,
+  .ds-catalog .cat-seg-btn,
+  .ds-catalog .cat-list-actions,
+  .ds-catalog .cat-row-btn,
+  .ds-catalog .cat-tab,
+  .ds-catalog .cat-pill {
+    transition: none !important;
+  }
+  .ds-catalog .cat-card:hover {
+    transform: none;
+  }
+}

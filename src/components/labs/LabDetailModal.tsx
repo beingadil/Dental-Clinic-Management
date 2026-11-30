@@ -365,7 +365,7 @@ export const LabDetailModal: React.FC<LabDetailModalProps> = ({ lab, onClose, in
 
   return (
     <div className={`fixed inset-0 z-50 bg-slate-900/70 backdrop-blur-xs flex items-center justify-center ${isFullScreen ? 'p-0' : 'p-2 sm:p-4 md:p-6'} overflow-y-auto`}>
-      <div className={`ds-glass-pane overflow-hidden flex flex-col transition-all duration-150 ${
+      <div className={`ds-glass-pane ms-sheet overflow-hidden flex flex-col transition-all duration-150 ${
         isFullScreen 
           ? 'w-full h-full max-w-none max-h-screen rounded-none' 
           : 'w-full max-w-[98vw] xl:max-w-[1600px] 2xl:max-w-[1800px] max-h-[96vh] rounded-2xl my-auto'
@@ -1152,7 +1152,7 @@ export const LabDetailModal: React.FC<LabDetailModalProps> = ({ lab, onClose, in
       {/* Typed Confirmation DELETE Modal */}
       {deleteModalOpen && (
         <div className="fixed inset-0 z-[60] bg-slate-900/70 backdrop-blur-xs flex items-center justify-center p-4">
-          <div className="ds-glass-pane rounded-2xl max-w-md w-full p-5 space-y-4">
+          <div className="ds-glass-pane ms-sheet rounded-2xl max-w-md w-full p-5 space-y-4">
             <div className="flex items-center gap-3 text-ink-danger">
               <ShieldAlert className="w-6 h-6 shrink-0" />
               <h3 className="font-bold text-base text-ds-ink">

@@ -26,8 +26,14 @@ import { SqliteEngine } from '../../src/db/engine';
 // the month-end closing feature: ~10KB is the table's own floor. The index it
 // carries comes from the UNIQUE(month, lab_id) constraint, so the index count
 // held at 17 — no redundant index was added for this query.
+//
+// Migration 033 added `commission_payouts` (partner, period, snapshot, paid_on):
+// 8,192 B = exactly two pages, measured on this schema (577,536 -> 585,728). Its
+// UNIQUE(person_id, period_key) is an SQLite AUTOindex, which `indexesOf`
+// excludes by name, so the deliberate index count is unchanged at 17. The
+// ceiling moves by two pages plus one page of headroom, not by a round number.
 const PAGE = 4096;
-const FLOOR_CEILING = 577536;
+const FLOOR_CEILING = 589824;
 
 let SQL: any;
 let engine: SqliteEngine;

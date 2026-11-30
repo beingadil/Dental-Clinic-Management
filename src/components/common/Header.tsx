@@ -279,7 +279,7 @@ export const Header: React.FC = () => {
       {/* ZONE B · Command bar. The app's highest-traffic control, so it is the
           one place that gets a real focus ring instead of a border swap. */}
       <div ref={searchContainerRef} className="flex-1 max-w-[760px] min-w-0 relative">
-        <div className="ds-command">
+        <div className="ds-command group">
           <span
             className="absolute left-3 text-ds-muted flex items-center pointer-events-none group-focus-within:text-ds-accent"
             aria-hidden="true"
@@ -680,7 +680,7 @@ export const Header: React.FC = () => {
               setShowUserMenu(!showUserMenu);
               setShowNotifMenu(false);
             }}
-            className="ds-row-target h-9 flex items-center gap-2.5 p-1 pr-2 hover:bg-ds-sunken rounded-full transition-colors active:scale-[0.98] text-left cursor-pointer"
+            className="dkh-user ds-row-target flex items-center active:scale-[0.98] text-left cursor-pointer"
             aria-label="Account menu"
             aria-expanded={showUserMenu}
           >

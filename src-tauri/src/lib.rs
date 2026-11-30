@@ -12,6 +12,7 @@ use tauri_plugin_opener::OpenerExt;
 pub mod pdf_save;
 pub mod file_export;
 mod app_patch;
+pub mod jarvis_ai;
 pub use app_patch::apply_app_patch;
 #[cfg(windows)]
 use winreg::enums::HKEY_CURRENT_USER;
@@ -1351,6 +1352,11 @@ pub fn run() {
             update_cleanup_settled,
             update_diagnostics,
             apply_app_patch,
+            jarvis_ai::jarvis_ai_set_key,
+            jarvis_ai::jarvis_ai_clear_key,
+            jarvis_ai::jarvis_ai_keys_present,
+            jarvis_ai::jarvis_chat,
+            jarvis_ai::jarvis_transcribe,
             pdf_save::save_webview_as_pdf,
             file_export::save_file_bytes
         ])

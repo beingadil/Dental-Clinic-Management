@@ -1,5 +1,7 @@
 import React from 'react';
+import { AlertTriangle } from 'lucide-react';
 import { CaseStatus, InvoiceStatusV2, PriorityLevel } from '../../../types';
+import { StatusChip, type StatusTone } from './StatusChip';
 
 export interface BadgeProps {
   children?: React.ReactNode;
@@ -56,95 +58,115 @@ export const Badge: React.FC<BadgeProps> = ({
   );
 };
 
+/**
+ * A case stage in the five-signal estate.
+ *
+ * This used to spend six hues: indigo in progress, VIOLET for QC, CYAN for
+ * ready, emerald delivered, amber revision, rose cancelled. QC and ready are
+ * both "moving through the lab" — different steps, same signal — so they now
+ * share `progress`, and the word on the chip says which step it is. Only a
+ * stage the operator must act on (ready to dispatch) and a closed case
+ * (delivered) get their own tone.
+ *
+ * The stage is still readable without colour: every chip carries its word, and
+ * the words are the same ones the workstation, the job slip and the printed
+ * case sheet already use.
+ */
 export const CaseStatusBadge: React.FC<{ status: CaseStatus; size?: 'xs' | 'sm' | 'md'; className?: string }> = ({
   status,
-  size = 'sm',
-  className = ''
+  className = '',
 }) => {
-  switch (status) {
-    case 'draft':
-      return <Badge variant="neutral" dot size={size} className={`bg-slate-100 text-slate-700 border-dashed border-slate-300 ${className}`}>Draft</Badge>;
-    case 'received':
-      return <Badge variant="neutral" dot size={size} className={className}>Received</Badge>;
-    case 'in_progress':
-      return <Badge variant="primary" dot size={size} className={className}>In Progress</Badge>;
-    case 'qc':
-      return <Badge variant="purple" dot size={size} className={className}>QC Check</Badge>;
-    case 'ready':
-      return <Badge variant="cyan" dot size={size} className={className}>Ready</Badge>;
-    case 'delivered':
-      return <Badge variant="success" dot size={size} className={className}>Delivered</Badge>;
-    case 'revision':
-      return <Badge variant="warning" dot size={size} className={className}>Revision</Badge>;
-    case 'cancelled':
-      return <Badge variant="danger" dot size={size} className={className}>Cancelled</Badge>;
-    default:
-      return <Badge variant="neutral" size={size} className={className}>{status}</Badge>;
-  }
+  const map: Record<CaseStatus, { tone: StatusTone; label: string }> = {
+    draft: { tone: 'neutral', label: 'Draft' },
+    received: { tone: 'neutral', label: 'Received' },
+    in_progress: { tone: 'progress', label: 'In Progress' },
+    qc: { tone: 'progress', label: 'QC Check' },
+    ready: { tone: 'due', label: 'Ready' },
+    delivered: { tone: 'settled', label: 'Delivered' },
+    revision: { tone: 'due', label: 'Revision' },
+    cancelled: { tone: 'neutral', label: 'Cancelled' },
+  };
+  const entry = map[status] ?? { tone: 'neutral' as StatusTone, label: String(status) };
+  return (
+    <StatusChip tone={entry.tone} dot className={className}>
+      {entry.label}
+    </StatusChip>
+  );
 };
 
-export const PriorityBadge: React.FC<{ priority: PriorityLevel; size?: 'xs' | 'sm' | 'md'; className?: string }> = ({
-  priority,
-  size = 'xs',
-  className = ''
-}) => {
+/**
+ * Priority, in the same estate as every other signal.
+ *
+ * The old urgent chip carried a PULSING dot. On a board where a third of the
+ * rows were urgent, that was thirty animations competing for the same
+ * attention, and the pulse said "alarm" without saying what about. Urgency is
+ * the word and the late tone; motion is not a message.
+ */
+export const PriorityBadge: React.FC<{
+  priority: PriorityLevel;
+  size?: 'xs' | 'sm' | 'md';
+  className?: string;
+}> = ({ priority, className = '' }) => {
   switch (priority) {
     case 'urgent':
       return (
-        <span className={`inline-flex items-center gap-1 font-bold text-[11px] px-2 py-0.5 rounded-full bg-rose-50 text-rose-700 border border-rose-200 uppercase tracking-wider ${className}`}>
-          <span className="w-1.5 h-1.5 rounded-full bg-fill-danger animate-pulse" />
+        <StatusChip tone="late" icon={AlertTriangle} className={`uppercase tracking-wider ${className}`}>
           Urgent
-        </span>
+        </StatusChip>
       );
     case 'high':
       return (
-        <span className={`inline-flex items-center gap-1 font-semibold text-[11px] px-2 py-0.5 rounded-full bg-amber-50 text-amber-800 border border-amber-200 ${className}`}>
-          <span className="w-1.5 h-1.5 rounded-full bg-fill-warning" />
+        <StatusChip tone="due" dot className={className}>
           High
-        </span>
+        </StatusChip>
       );
     case 'normal':
       return (
-        <span className={`inline-flex items-center gap-1 font-medium text-[11px] px-2 py-0.5 rounded-full bg-slate-50 text-slate-600 border border-slate-200 ${className}`}>
+        <StatusChip tone="neutral" className={className}>
           Normal
-        </span>
+        </StatusChip>
       );
     case 'low':
       return (
-        <span className={`inline-flex items-center gap-1 font-medium text-[11px] px-2 py-0.5 rounded-full bg-slate-50 text-slate-500 border border-slate-200/60 ${className}`}>
+        <StatusChip tone="neutral" className={className}>
           Low
-        </span>
+        </StatusChip>
       );
     default:
-      return <Badge variant="neutral" size={size} className={className}>{priority}</Badge>;
+      return (
+        <StatusChip tone="neutral" className={className}>
+          {priority}
+        </StatusChip>
+      );
   }
 };
 
-const INVOICE_STATUS: Record<InvoiceStatusV2, { label: string; variant: BadgeProps['variant'] }> = {
-  draft: { label: 'Draft', variant: 'neutral' },
-  open: { label: 'Open', variant: 'info' },
-  partially_paid: { label: 'Partial', variant: 'warning' },
-  paid: { label: 'Paid', variant: 'success' },
-  overdue: { label: 'Overdue', variant: 'danger' },
-  disputed: { label: 'Disputed', variant: 'warning' },
-  voided: { label: 'Voided', variant: 'default' },
+const INVOICE_STATUS: Record<InvoiceStatusV2, { label: string; tone: StatusTone }> = {
+  draft: { label: 'Draft', tone: 'neutral' },
+  open: { label: 'Open', tone: 'progress' },
+  partially_paid: { label: 'Partial', tone: 'due' },
+  paid: { label: 'Paid', tone: 'settled' },
+  overdue: { label: 'Overdue', tone: 'late' },
+  disputed: { label: 'Disputed', tone: 'due' },
+  voided: { label: 'Voided', tone: 'neutral' },
 };
 
 /**
  * V-18 — one mapping from an invoice state to a chip, so the same state cannot
  * read emerald in the invoice list and amber in the register. Statuses use the
- * app's existing semantic palette: emerald paid, amber partial/disputed, rose
- * overdue, sky open, slate draft/void.
+ * five-signal estate: settled paid, due partial/disputed, late overdue,
+ * progress open, neutral draft/void. The word is the same one the ledger badge,
+ * the printed invoice and the register use (see financeDomain's SETTLEMENT_LABEL).
  */
 export const InvoiceStatusBadge: React.FC<{
   status: InvoiceStatusV2;
   size?: 'xs' | 'sm' | 'md';
   className?: string;
-}> = ({ status, size = 'xs', className = '' }) => {
-  const entry = INVOICE_STATUS[status] || { label: String(status), variant: 'neutral' as const };
+}> = ({ status, className = '' }) => {
+  const entry = INVOICE_STATUS[status] || { label: String(status), tone: 'neutral' as StatusTone };
   return (
-    <Badge variant={entry.variant} dot size={size} className={`uppercase ${className}`}>
+    <StatusChip tone={entry.tone} dot className={`uppercase ${className}`}>
       {entry.label}
-    </Badge>
+    </StatusChip>
   );
 };

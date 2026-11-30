@@ -86,8 +86,11 @@ const inputCls = `w-full rounded-xl bg-ds-surface/60 px-3.5 py-2.5 text-sm text-
   placeholder:text-ink-muted shadow-[inset_0_1px_0_rgba(255,255,255,0.6)] transition-all duration-500 ${EASE}
   hover:ring-ds-line/80 focus:outline-none focus:ring-2 focus:ring-brand-600/40`;
 
-const bezelCard = `rounded-[1.5rem] bg-ds-surface/40 p-1.5 ring-1 ring-ds-line shadow-[0_1px_2px_rgba(15,23,42,0.06)]`;
-const bezelCardInner = `rounded-[calc(1.5rem-0.375rem)] bg-ds-surface/60 p-6 shadow-[inset_0_1px_1px_rgba(255,255,255,0.6)]`;
+/* One deck plate, drawn by `.cdx-plate` / `.cdx-plate-inner` in
+   cases-kinetic.css: outer rim, inner sheet, single hairline. The two names stay
+   because the markup nests them and the inner one owns the padding. */
+const bezelCard = `cdx-plate`;
+const bezelCardInner = `cdx-plate-inner`;
 
 /**
  * A nested overlay (attachment preview, preset template) opened from inside the
@@ -109,7 +112,7 @@ const NestedDialog: React.FC<{ onClose: () => void; label: string; children: Rea
       role="dialog"
       aria-modal="true"
       aria-label={label}
-      className="absolute inset-0 z-[60] flex items-center justify-center bg-slate-950/70 p-4"
+      className="cdx-nested-scrim absolute inset-0 z-[60] flex items-center justify-center p-4"
     >
       {children}
     </div>
@@ -1007,7 +1010,7 @@ export const CaseDetailModal: React.FC<CaseDetailModalProps> = ({
                           type="button"
                           aria-label={`Decrease ${label.toLowerCase()} stages`}
                           onClick={() => set(Math.max(0, value - 1))}
-                          className="flex h-9 w-9 items-center justify-center rounded-lg border border-slate-200 bg-white text-slate-600 hover:bg-slate-100 cursor-pointer text-base font-bold leading-none"
+                          className="cdx-choice flex h-9 w-9 items-center justify-center cursor-pointer text-base font-bold leading-none"
                         >
                           −
                         </button>
@@ -1026,7 +1029,7 @@ export const CaseDetailModal: React.FC<CaseDetailModalProps> = ({
                           type="button"
                           aria-label={`Increase ${label.toLowerCase()} stages`}
                           onClick={() => set(Math.min(99, value + 1))}
-                          className="flex h-9 w-9 items-center justify-center rounded-lg border border-slate-200 bg-white text-slate-600 hover:bg-slate-100 cursor-pointer text-base font-bold leading-none"
+                          className="cdx-choice flex h-9 w-9 items-center justify-center cursor-pointer text-base font-bold leading-none"
                         >
                           +
                         </button>
@@ -1051,8 +1054,8 @@ export const CaseDetailModal: React.FC<CaseDetailModalProps> = ({
             ) : (
               <div className="mb-5">
                 <Eyebrow>FDI Charting</Eyebrow>
-                <p className="mt-2 rounded-xl border border-slate-200 bg-slate-50 px-4 py-3 text-xs leading-relaxed text-slate-600">
-                  <span className="font-bold text-slate-800">Not applicable to this product.</span>{' '}
+                <p className="cdx-log-row mt-2 px-4 py-3 text-xs leading-relaxed text-ds-body">
+                  <span className="font-bold text-ds-ink">Not applicable to this product.</span>{' '}
                   {caseTypes.find((ct) => ct.id === caseTypeId)?.name} is not per-tooth work, so no
                   teeth or shade are recorded, and neither appears on the job slip or invoice.
                 </p>
@@ -1165,20 +1168,16 @@ export const CaseDetailModal: React.FC<CaseDetailModalProps> = ({
                     type="button"
                     aria-pressed={isActive}
                     onClick={() => handlePriorityToggle(p)}
-                    className={`group flex flex-col items-start gap-2 rounded-2xl p-3.5 text-left transition-all duration-500 ${EASE} active:scale-[0.97] ${
-                      isActive
-                        ? 'bg-slate-900 text-white shadow-[0_12px_28px_-12px_rgba(15,23,42,0.5)]'
-                        : 'bg-white ring-1 ring-slate-200 hover:ring-slate-300'
-                    }`}
+                    className={`cdx-choice group flex flex-col items-start gap-2 p-3.5 text-left ${EASE}`}
                     title={`SLA: ready in ${PRIORITY_SLA_DAYS[p]} day${PRIORITY_SLA_DAYS[p] === 1 ? '' : 's'}`}
                   >
                     <span className="flex items-center gap-1.5">
                       <span className={`h-1.5 w-1.5 rounded-full ${priorityDot[p]} ${p === 'urgent' && isActive ? 'animate-pulse' : ''}`} />
-                      <span className={`text-xs font-bold ${isActive ? 'text-white' : 'text-slate-900'}`}>
+                      <span className="cdx-choice-label text-xs font-bold">
                         {p === 'normal' ? 'Medium' : p.charAt(0).toUpperCase() + p.slice(1)}
                       </span>
                     </span>
-                    <span className={`font-mono text-[10px] tracking-wider ${isActive ? 'text-slate-300' : 'text-ink-muted'}`}>
+                    <span className="cdx-choice-meta font-mono text-[10px] tracking-wider">
                       {PRIORITY_SLA_DAYS[p]}D TURNAROUND
                     </span>
                   </button>
@@ -1201,7 +1200,7 @@ export const CaseDetailModal: React.FC<CaseDetailModalProps> = ({
                   "Bench Department, 1 of 6" before entering the set. */}
               <span
                 id="bench-department-label"
-                className="mb-1.5 block text-[11px] font-semibold uppercase tracking-[0.14em] text-slate-600"
+                className="mb-1.5 block text-[11px] font-semibold uppercase tracking-[0.14em] text-ds-muted"
               >
                 Bench Department
               </span>
@@ -1211,11 +1210,7 @@ export const CaseDetailModal: React.FC<CaseDetailModalProps> = ({
                   type="button"
                   aria-pressed={department === ''}
                   onClick={() => setDepartment('')}
-                  className={`rounded-xl px-3 py-2 text-xs font-semibold transition-all duration-300 ${EASE} active:scale-[0.97] ${
-                    department === ''
-                      ? 'bg-slate-900 text-white'
-                      : 'bg-white text-slate-600 ring-1 ring-slate-200 hover:ring-slate-300'
-                  }`}
+                  className={`cdx-choice px-3 py-2 text-xs font-semibold ${EASE}`}
                 >
                   Not routed
                 </button>
@@ -1225,11 +1220,7 @@ export const CaseDetailModal: React.FC<CaseDetailModalProps> = ({
                   type="button"
                   aria-pressed={department === d}
                   onClick={() => setDepartment(d)}
-                    className={`rounded-xl px-3 py-2 text-xs font-semibold transition-all duration-300 ${EASE} active:scale-[0.97] ${
-                      department === d
-                        ? 'bg-slate-900 text-white'
-                        : 'bg-white text-slate-600 ring-1 ring-slate-200 hover:ring-slate-300'
-                    }`}
+                    className={`cdx-choice px-3 py-2 text-xs font-semibold ${EASE}`}
                   >
                     {d}
                   </button>
@@ -1387,17 +1378,17 @@ export const CaseDetailModal: React.FC<CaseDetailModalProps> = ({
      column) it falls back to the initial containing block, i.e. the viewport,
      so those entry points look identical to before. */
   return (
-    <div className={`no-print-backdrop absolute inset-0 z-50 flex items-center justify-center overflow-y-auto bg-slate-950/60 backdrop-blur-sm ${isFullScreen ? 'p-0' : 'p-2 sm:p-4 md:p-6'}`}>
+    <div className={`ds-cases cdx-scrim no-print-backdrop absolute inset-0 z-50 flex items-center justify-center overflow-y-auto backdrop-blur-sm ${isFullScreen ? 'p-0' : 'p-2 sm:p-4 md:p-6'}`}>
       <div
         ref={dialogRef}
         role="dialog"
         aria-modal="true"
         aria-labelledby="case-detail-title"
-        className={`ds-glass-pane flex flex-col overflow-hidden transition-all duration-500 ${EASE} my-auto ${shellSize}`}
+        className={`cdx-pane ds-glass-pane ms-sheet flex flex-col overflow-hidden transition-all duration-500 ${EASE} my-auto ${shellSize}`}
         style={{ borderRadius: isFullScreen ? 0 : '2rem' }}
       >
         {/* ---------------------------- Header ---------------------------- */}
-        <div className="relative shrink-0 px-6 py-4 border-b border-ds-line bg-transparent">
+        <div className="cdx-head relative shrink-0 px-6 py-4 border-b border-ds-line bg-transparent">
           <div className="flex items-center justify-between gap-4">
             <div className="min-w-0">
               <Eyebrow className="text-ink-muted">
@@ -1430,7 +1421,7 @@ export const CaseDetailModal: React.FC<CaseDetailModalProps> = ({
                 <button
                   type="button"
                   onClick={() => setShowJobSlipModal(true)}
-                  className={`inline-flex items-center gap-1.5 rounded-full bg-ds-sunken ring-1 ring-ds-line px-4 py-2 text-xs font-bold text-ds-ink transition-all duration-500 hover:bg-ds-surface/80 active:scale-[0.97] ${EASE}`}
+                  className="cdx-chip"
                   title="Print Job Slip / Workstation Routing Ticket"
                 >
                   <Printer className="h-4 w-4" />
@@ -1441,7 +1432,7 @@ export const CaseDetailModal: React.FC<CaseDetailModalProps> = ({
                 <button
                   type="button"
                   onClick={() => setTemplateModalOpen(true)}
-                  className={`hidden items-center gap-1.5 rounded-full bg-ds-sunken ring-1 ring-ds-line px-4 py-2 text-xs font-bold text-ds-ink transition-all duration-500 hover:bg-ds-surface/80 active:scale-[0.97] md:inline-flex ${EASE}`}
+                  className="cdx-chip hidden md:inline-flex"
                   title="Save the current teeth, shade and instructions as a reusable preset"
                 >
                   <Bookmark className="h-4 w-4" />
@@ -1451,7 +1442,7 @@ export const CaseDetailModal: React.FC<CaseDetailModalProps> = ({
               <button
                 type="button"
                 onClick={() => setIsFullScreen(!isFullScreen)}
-                className="rounded-full p-2 text-ink-muted bg-ds-sunken ring-1 ring-ds-line transition-colors hover:text-ds-ink hover:bg-ds-surface/80"
+                className="cdx-chip cdx-chip-icon"
                 title={isFullScreen ? 'Restore window size' : 'Expand to full page'}
                 aria-label={isFullScreen ? 'Restore window size' : 'Expand to full page'}
               >
@@ -1460,7 +1451,7 @@ export const CaseDetailModal: React.FC<CaseDetailModalProps> = ({
               <button
                 type="button"
                 onClick={onClose}
-                className="rounded-full p-2 text-ink-muted bg-ds-sunken ring-1 ring-ds-line transition-colors hover:text-ds-ink hover:bg-ds-surface/80"
+                className="cdx-chip cdx-chip-icon"
                 aria-label="Close case details"
               >
                 <X className="h-5 w-5" />
@@ -1471,7 +1462,7 @@ export const CaseDetailModal: React.FC<CaseDetailModalProps> = ({
 
         {/* ------------------ Wizard stepper — identical in create & edit ------------------ */}
         {(
-          <div className="shrink-0 border-b border-ds-line bg-transparent px-6 py-4">
+          <div className="cdx-stepper shrink-0 border-b border-ds-line bg-transparent px-6 py-4">
             <div className="flex items-center justify-between">
               {/* Desktop rail */}
               <div className="hidden flex-1 items-center gap-1 md:flex">
@@ -1488,12 +1479,12 @@ export const CaseDetailModal: React.FC<CaseDetailModalProps> = ({
                         type="button"
                         disabled={locked}
                         onClick={() => goToStep(i)}
-                        className={`group flex items-center gap-2.5 rounded-full py-1.5 pl-1.5 pr-3.5 transition-all duration-500 ${EASE} ${
+                        className={`cdx-step group flex items-center gap-2.5 py-1.5 pl-1.5 pr-3.5 transition-all duration-500 ${EASE} ${
                           locked ? 'cursor-not-allowed' : 'cursor-pointer hover:bg-ds-surface/70'
                         }`}
                       >
                         <span
-                          className={`flex h-9 w-9 items-center justify-center rounded-full font-mono text-[11px] font-bold transition-all duration-500 ${EASE} ${
+                          className={`cdx-step-num flex h-9 w-9 items-center justify-center font-mono text-[11px] font-bold transition-all duration-500 ${EASE} ${
                             active
                               ? 'bg-brand-600 text-white shadow-[0_8px_20px_-8px_rgba(79,70,229,0.65)]'
                               : done
@@ -1516,7 +1507,7 @@ export const CaseDetailModal: React.FC<CaseDetailModalProps> = ({
               </div>
               {/* Mobile compact */}
               <div className="flex w-full items-center justify-between md:hidden">
-                <span className="text-xs font-bold text-slate-900">
+                <span className="text-xs font-bold text-ds-ink">
                   Step {step + 1} of {STEPS.length} — {STEPS[step].label}
                 </span>
                 <div className="flex items-center gap-1.5">
@@ -1524,7 +1515,7 @@ export const CaseDetailModal: React.FC<CaseDetailModalProps> = ({
                     <span
                       key={s.key}
                       className={`h-1.5 rounded-full transition-all duration-500 ${EASE} ${
-                        i === step ? 'w-6 bg-slate-900' : i < step ? 'w-1.5 bg-brand-600/60' : 'w-1.5 bg-slate-300'
+                        i === step ? 'w-6 bg-ds-ink' : i < step ? 'w-1.5 bg-brand-600/60' : 'w-1.5 bg-ds-line'
                       }`}
                     />
                   ))}
@@ -1541,7 +1532,7 @@ export const CaseDetailModal: React.FC<CaseDetailModalProps> = ({
             On a 768px screen that left the odontogram roughly 450px of usable
             height, which is what sliced the mandibular arch in half behind the
             footer. The chart is the work; the air around it was not. */}
-          <div className="min-h-0 flex-1 overflow-y-auto px-6 py-5 md:px-8 md:py-6">
+          <div className="cdx-body min-h-0 flex-1 overflow-y-auto px-6 py-5 md:px-8 md:py-6">
               {isEdit ? (
                 <div className="space-y-6">
                   {/* Step 3 · live stage control (editing only) */}
@@ -1606,9 +1597,9 @@ export const CaseDetailModal: React.FC<CaseDetailModalProps> = ({
                         <Eyebrow>Status history</Eyebrow>
                         <div className="mt-3 max-h-44 space-y-2 overflow-y-auto pr-1">
                           {initialCase.history.map((h) => (
-                            <div key={h.id} className="flex items-center justify-between rounded-xl bg-slate-50 px-3 py-2.5 text-xs">
+                            <div key={h.id} className="cdx-log-row flex items-center justify-between px-3 py-2.5 text-xs">
                               <div className="flex min-w-0 items-center gap-2">
-                                <span className="rounded-full bg-slate-900 px-2.5 py-0.5 font-mono text-[10px] font-bold uppercase tracking-wider text-white">
+                                <span className="cdx-log-chip px-2.5 py-0.5 font-mono text-[10px] font-bold uppercase tracking-wider">
                                   {h.status}
                                 </span>
                                 <span className="truncate text-slate-600">{h.notes || 'Status updated'}</span>
@@ -1660,14 +1651,13 @@ export const CaseDetailModal: React.FC<CaseDetailModalProps> = ({
                               return (
                                 <div
                                   key={att.id}
-                                  className={`flex flex-col justify-between gap-2.5 rounded-xl bg-white p-3 ring-1 transition-all duration-500 ${EASE} ${
-                                    isMainPhoto ? 'ring-2 ring-brand-600/50' : 'ring-slate-200 hover:ring-slate-300'
-                                  }`}
+                                  className="cdx-tile flex flex-col justify-between gap-2.5"
+                                  data-main={isMainPhoto}
                                 >
                                   <div className="flex items-start gap-3">
                                     <div
                                       onClick={() => setPreviewModalAttachment(att)}
-                                      className="flex h-14 w-14 shrink-0 cursor-pointer items-center justify-center overflow-hidden rounded-lg bg-slate-100 ring-1 ring-slate-200"
+                                      className="cdx-thumb flex h-14 w-14 shrink-0 cursor-pointer items-center justify-center overflow-hidden"
                                       title="Click to view full preview & metadata"
                                     >
                                       {isImage ? (
@@ -1704,7 +1694,7 @@ export const CaseDetailModal: React.FC<CaseDetailModalProps> = ({
                                     </div>
                                   </div>
 
-                                  <div className="flex items-center justify-between border-t border-slate-200 pt-2">
+                                  <div className="cdx-tile-foot flex items-center justify-between border-t pt-2">
                                     <div className="flex items-center gap-1">
                                       <button
                                         type="button"
@@ -1764,7 +1754,7 @@ export const CaseDetailModal: React.FC<CaseDetailModalProps> = ({
                             })}
                           </div>
                         ) : (
-                          <div className="mt-4 rounded-2xl border-2 border-dashed border-slate-200 bg-white py-6 text-center">
+                          <div className="cdx-dropzone mt-4 py-6 text-center">
                             <Paperclip className="mx-auto mb-1.5 h-8 w-8 text-slate-300" />
                             <p className="text-xs font-bold text-slate-900">No scans or photos attached yet.</p>
                             <p className="mt-0.5 text-[11px] text-ink-muted">
@@ -1794,7 +1784,7 @@ export const CaseDetailModal: React.FC<CaseDetailModalProps> = ({
             </div>
 
             {/* ---------------------------- Footer ---------------------------- */}
-            <div className="flex shrink-0 items-center justify-between gap-3 border-t border-ds-line bg-transparent px-6 py-4">
+            <div className="cdx-foot flex shrink-0 items-center justify-between gap-3 border-t border-ds-line bg-transparent px-6 py-4">
               {isEdit && initialCase ? (
                 <button
                   type="button"
@@ -1804,7 +1794,7 @@ export const CaseDetailModal: React.FC<CaseDetailModalProps> = ({
                       onClose();
                     }
                   }}
-                  className={`inline-flex items-center gap-1.5 rounded-full px-4 py-2.5 text-xs font-bold text-rose-700 ring-1 ring-rose-600/25 transition-all duration-500 hover:bg-rose-50/50 active:scale-[0.97] ${EASE}`}
+                  className={`cdx-danger inline-flex items-center gap-1.5 px-4 py-2.5 text-xs font-bold active:scale-[0.97] ${EASE}`}
                 >
                   <Trash2 className="h-4 w-4" />
                   Delete Case
@@ -1872,8 +1862,8 @@ export const CaseDetailModal: React.FC<CaseDetailModalProps> = ({
           onClose={() => setPreviewModalAttachment(null)}
           label={getAttachmentCategory(previewModalAttachment.filename, previewModalAttachment.file_type).category}
         >
-          <div className="w-full max-w-2xl rounded-[1.5rem] bg-slate-100 p-2 ring-1 ring-slate-900/10 shadow-[0_48px_96px_-24px_rgba(15,23,42,0.5)]">
-            <div className="rounded-[calc(1.5rem-0.5rem)] bg-white p-5">
+          <div className="cdx-nested-card w-full max-w-2xl">
+            <div className="cdx-nested-inner p-5">
               <div className="mb-4 flex items-center justify-between">
                 <span className={`rounded-full px-3 py-1 text-[10px] font-bold ${getAttachmentCategory(previewModalAttachment.filename, previewModalAttachment.file_type).badge}`}>
                   {getAttachmentCategory(previewModalAttachment.filename, previewModalAttachment.file_type).category}
@@ -1881,7 +1871,7 @@ export const CaseDetailModal: React.FC<CaseDetailModalProps> = ({
                 <button
                   type="button"
                   onClick={() => setPreviewModalAttachment(null)}
-                  className="rounded-full p-1.5 text-ink-muted transition-colors hover:bg-slate-100 hover:text-slate-900"
+                  className="rounded-full p-1.5 text-ink-muted transition-colors hover:bg-ds-sunken hover:text-ds-ink"
                   aria-label="Close attachment preview"
                 >
                   <X className="h-4 w-4" />
@@ -1935,7 +1925,7 @@ export const CaseDetailModal: React.FC<CaseDetailModalProps> = ({
                   ['Type', previewModalAttachment.file_type || '—'],
                   ['Uploaded by', previewModalAttachment.uploaded_by || 'Lab Staff'],
                 ].map(([k, v]) => (
-                  <div key={k} className="rounded-xl bg-slate-50 px-3 py-2">
+                  <div key={k} className="cdx-log-row px-3 py-2">
                     <div className="text-[9px] font-bold uppercase tracking-[0.18em] text-ink-muted">{k}</div>
                     <div className="mt-0.5 truncate font-semibold text-slate-900" title={v}>{v}</div>
                   </div>
@@ -1960,8 +1950,8 @@ export const CaseDetailModal: React.FC<CaseDetailModalProps> = ({
       {/* ---------------------------- Save as Template modal ---------------------------- */}
       {templateModalOpen && (
         <NestedDialog onClose={() => setTemplateModalOpen(false)} label="Save as Preset Template">
-          <div className="w-full max-w-md rounded-[1.5rem] bg-slate-100 p-2 ring-1 ring-slate-900/10 shadow-[0_48px_96px_-24px_rgba(15,23,42,0.5)]">
-            <div className="space-y-4 rounded-[calc(1.5rem-0.5rem)] bg-white p-5">
+          <div className="cdx-nested-card w-full max-w-md">
+            <div className="cdx-nested-inner space-y-4 p-5">
               <div className="flex items-center justify-between">
                 <h3 className="flex items-center gap-2 text-sm font-bold text-slate-900">
                   <Bookmark className="h-4 w-4 text-brand-700" /> Save as Preset Template
@@ -1969,7 +1959,7 @@ export const CaseDetailModal: React.FC<CaseDetailModalProps> = ({
                 <button
                   type="button"
                   onClick={() => setTemplateModalOpen(false)}
-                  className="rounded-full p-1.5 text-ink-muted transition-colors hover:bg-slate-100 hover:text-slate-900"
+                  className="rounded-full p-1.5 text-ink-muted transition-colors hover:bg-ds-sunken hover:text-ds-ink"
                   aria-label="Close preset template dialog"
                 >
                   <X className="h-4 w-4" />
@@ -1992,7 +1982,7 @@ export const CaseDetailModal: React.FC<CaseDetailModalProps> = ({
                 <button
                   type="button"
                   onClick={() => setTemplateModalOpen(false)}
-                  className={`rounded-full px-4 py-2 text-xs font-bold text-slate-600 transition-colors hover:bg-slate-100 ${EASE}`}
+                  className={`rounded-full px-4 py-2 text-xs font-bold text-ds-body transition-colors hover:bg-ds-sunken ${EASE}`}
                 >
                   Cancel
                 </button>

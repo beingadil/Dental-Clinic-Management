@@ -1,20 +1,22 @@
 /**
  * Settings → Jarvis AI — provider keys, failover order and connection tests.
  *
- * Keys live in localStorage only (never in git or the installer). Every field
- * saves immediately; the voice assistant picks the highest-priority enabled
- * provider that has a key and fails over on 429/5xx automatically.
+ * Keys are stored by the desktop backend (`src-tauri/src/jarvis_ai.rs`), never
+ * in the page or the bundle — the page only ever learns *whether* a key exists.
+ * Every field saves immediately; the voice assistant picks the highest-priority
+ * enabled provider that has a key and fails over on 429/5xx automatically.
  */
-import React, { useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import {
   Bot, CheckCircle2, Eye, EyeOff, KeyRound, Loader2, PlugZap,
   ShieldCheck, Sparkles, TriangleAlert, Zap,
 } from 'lucide-react';
 import {
-  getProviders, setProviderKey, setProviderEnabled, setProviderModel,
+  getProviders, refreshProviderKeys, setProviderKey, setProviderEnabled, setProviderModel,
   setProviderBaseUrl, testProvider,
   type AiProviderId, type AiChatResult,
 } from '../../services/voiceAiRouter';
+import { loadJarvisKeyPresence } from '../../services/jarvisAi';
 
 const META: Record<AiProviderId, { tagline: string; hint: string; accent: string }> = {
   groq: {
@@ -51,16 +53,32 @@ export const JarvisAiTab: React.FC = () => {
   const [results, setResults] = useState<Partial<Record<AiProviderId, { ok: boolean; error: AiChatResult['error'] }>>>({});
 
   const active = useMemo(
-    () => providers.filter((p) => p.enabled && !!p.apiKey).sort((a, b) => a.priority - b.priority),
+    () => providers.filter((p) => p.enabled && p.hasKey).sort((a, b) => a.priority - b.priority),
     [providers],
   );
 
   const refresh = () => setProviders(getProviders());
 
-  const saveKey = (id: AiProviderId) => {
+  /* Presence comes from the desktop backend; ask once on mount. */
+  useEffect(() => {
+    let alive = true;
+    void loadJarvisKeyPresence().then(() => {
+      if (!alive) return;
+      refreshProviderKeys();
+      setProviders(getProviders());
+    });
+    return () => { alive = false; };
+  }, []);
+
+  const saveKey = async (id: AiProviderId) => {
     const key = (drafts[id] ?? '').trim();
-    setProviderKey(id, key);
+    await setProviderKey(id, key);
     setDrafts((d) => ({ ...d, [id]: '' }));
+    refresh();
+  };
+
+  const clearKey = async (id: AiProviderId) => {
+    await setProviderKey(id, '');
     refresh();
   };
 
@@ -75,42 +93,42 @@ export const JarvisAiTab: React.FC = () => {
   return (
     <div className="space-y-6">
       {/* Summary */}
-      <section className="bg-white rounded-2xl border border-slate-200 shadow-2xs p-5">
-        <div className="flex flex-col md:flex-row md:items-center justify-between gap-4">
-          <div className="flex items-start gap-3">
-            <div className="w-11 h-11 rounded-2xl bg-indigo-600 text-white flex items-center justify-center shadow-[inset_0_1px_0_rgba(255,255,255,0.25)]">
+      <section className="ms-panel p-5">
+        <header className="set-tab-head flex-col md:flex-row md:items-start justify-between">
+          <div className="flex items-start gap-3 min-w-0">
+            <span className="set-tab-icon">
               <Bot className="w-5 h-5" />
-            </div>
-            <div>
-              <h2 className="text-sm font-bold text-slate-900 flex items-center gap-2">
+            </span>
+            <div className="min-w-0">
+              <h2 className="set-tab-title flex items-center gap-2 flex-wrap">
                 Jarvis AI providers
                 <span className="text-[10px] font-bold uppercase tracking-widest text-indigo-600 bg-indigo-50 border border-indigo-100 rounded-full px-2 py-0.5">
                   CAG engine
                 </span>
               </h2>
-              <p className="text-xs text-slate-500 mt-1 max-w-xl">
+              <p className="set-tab-sub max-w-xl">
                 Jarvis understands any phrasing through tool calling. Providers are tried in priority order and
                 fail over automatically on rate limits, so one free tier running dry never stops the assistant.
               </p>
             </div>
           </div>
-          <div className="flex items-center gap-2 text-xs font-semibold text-slate-700 bg-slate-50 border border-slate-200 rounded-xl px-3 py-2">
+          <div className="set-inset flex items-center gap-2 text-xs font-semibold text-ds-ink-soft shrink-0">
             <Zap className={`w-4 h-4 ${active.length ? 'text-emerald-600' : 'text-amber-500'}`} />
             {active.length
               ? `${active.length} active · ${active.map((p) => p.name).join(' → ')}`
               : 'No provider configured'}
           </div>
-        </div>
+        </header>
         <div className="mt-4 grid grid-cols-1 sm:grid-cols-3 gap-3 text-[11px]">
-          <div className="flex items-start gap-2 rounded-xl border border-slate-200 bg-slate-50/60 p-3">
+          <div className="set-inset flex items-start gap-2">
             <ShieldCheck className="w-4 h-4 text-emerald-600 shrink-0" />
-            <span className="text-slate-600"><strong className="text-slate-900">Keys stay local.</strong> Stored in this browser only — never committed or bundled.</span>
+            <span className="text-slate-600"><strong className="text-slate-900">Keys stay on this device.</strong> Held by the desktop backend and used only for the provider call — never placed in the page or bundled.</span>
           </div>
-          <div className="flex items-start gap-2 rounded-xl border border-slate-200 bg-slate-50/60 p-3">
+          <div className="set-inset flex items-start gap-2">
             <PlugZap className="w-4 h-4 text-indigo-600 shrink-0" />
             <span className="text-slate-600"><strong className="text-slate-900">Priority failover.</strong> 429/5xx moves to the next enabled provider in one request.</span>
           </div>
-          <div className="flex items-start gap-2 rounded-xl border border-slate-200 bg-slate-50/60 p-3">
+          <div className="set-inset flex items-start gap-2">
             <Sparkles className="w-4 h-4 text-violet-600 shrink-0" />
             <span className="text-slate-600"><strong className="text-slate-900">No phrase lists.</strong> Intent comes from the model’s tool calls, not keyword matching.</span>
           </div>
@@ -121,7 +139,7 @@ export const JarvisAiTab: React.FC = () => {
       <div className="grid grid-cols-1 gap-4">
         {providers.map((p) => {
           const meta = META[p.id];
-          const configured = !!p.apiKey;
+          const configured = p.hasKey;
           const result = results[p.id];
           return (
             <section key={p.id} className={`bg-white rounded-2xl border shadow-2xs overflow-hidden ${p.enabled && configured ? 'border-emerald-200' : 'border-slate-200'}`}>
@@ -165,7 +183,7 @@ export const JarvisAiTab: React.FC = () => {
                         type={reveal[p.id] ? 'text' : 'password'}
                         value={drafts[p.id] ?? ''}
                         onChange={(e) => setDrafts((d) => ({ ...d, [p.id]: e.target.value }))}
-                        placeholder={configured ? `Saved ${p.apiKey!.slice(0, 6)}…${p.apiKey!.slice(-4)} — enter a new key to replace` : 'Paste the provider API key'}
+                        placeholder={configured ? 'A key is saved on this device — enter a new one to replace it' : 'Paste the provider API key'}
                         autoComplete="off"
                         spellCheck={false}
                         className="w-full h-10 pl-9 pr-10 rounded-xl border border-slate-300 bg-white text-xs text-slate-900 placeholder:text-slate-400 focus:outline-none focus:ring-2 focus:ring-indigo-500/30 focus:border-indigo-400"
@@ -181,7 +199,7 @@ export const JarvisAiTab: React.FC = () => {
                     </div>
                     <button
                       type="button"
-                      onClick={() => saveKey(p.id)}
+                      onClick={() => void saveKey(p.id)}
                       disabled={!(drafts[p.id] ?? '').trim()}
                       className="h-10 px-4 rounded-xl bg-slate-900 text-white text-xs font-bold hover:bg-slate-800 disabled:opacity-40 disabled:cursor-not-allowed cursor-pointer inline-flex items-center justify-center gap-1.5"
                     >
@@ -190,7 +208,7 @@ export const JarvisAiTab: React.FC = () => {
                     {configured && (
                       <button
                         type="button"
-                        onClick={() => { setProviderKey(p.id, ''); refresh(); }}
+                        onClick={() => void clearKey(p.id)}
                         className="h-10 px-3 rounded-xl border border-slate-300 text-slate-600 text-xs font-semibold hover:bg-slate-50 cursor-pointer"
                       >
                         Clear

@@ -96,7 +96,7 @@ export const LOCKABLE_MODULES: readonly LockableModuleDef[] = [
   {
     id: 'reports',
     label: 'Analytics & Reports',
-    description: 'General Ledger, Reports & Statements and the Insight board.',
+    description: 'The read-only books: General Ledger, Statements, Clinic Payments and the Insight board.',
     /* The rail reuses REPORTS_ENTRY_ID for the first tab, so it is an alias of
        the General Ledger surface rather than a fourth destination. Coverage
        lists the real tabs only; moduleForView still maps the alias in. */

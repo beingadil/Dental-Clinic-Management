@@ -232,8 +232,13 @@
     background: transparent;
     transition: background-color 160ms ease;
   }
+  /* The active row is carried by its plate and its accent label. The 3px bar
+     that used to sit on the leading edge was removed: it read as a stray
+     outline beside the plate rather than as part of it. The pseudo-element
+     stays (transparent) so the reduced-motion rules above still have a
+     selector to match. */
   .ds-nav-row[data-active='true']::before {
-    background: var(--ds-accent);
+    background: transparent;
   }
   .ds-nav-row:focus-visible {
     outline: 2px solid var(--ds-accent);

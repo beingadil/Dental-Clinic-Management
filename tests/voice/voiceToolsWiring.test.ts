@@ -162,17 +162,19 @@ describe('VoiceShell write execution', () => {
     ).toEqual([]);
   });
 
-  it('auto-executes non-destructive writes; no Confirm phrases anywhere', () => {
-    // Writes auto-execute via executeWrite (submitted by the AI agentic loop).
-    expect(shell.includes('const executeWrite = (cmd: WriteCommand) =>'),
-      'VoiceShell.tsx should auto-execute writes via executeWrite').toBe(true);
-    expect(shell.includes('await executeWrite(result.pendingWrite)'),
-      'VoiceShell.submit should call executeWrite for auto-executed writes').toBe(true);
+  it('gates every write; no auto-execute, no Confirm phrases', () => {
+    // Writes only run from the confirmation branches, never from the loop.
+    expect(shell.includes('const executeWrite = (cmd: WriteCommand): WriteResult =>'),
+      'VoiceShell.tsx should execute writes via executeWrite').toBe(true);
+    expect(/executeWrite\(\s*result\.pendingWrite/.test(shell),
+      'no write may execute straight from the agentic loop result').toBe(false);
+    expect(/queueWrite\(\s*result\.pendingWrite,/.test(shell),
+      'every pending write must park in queueWrite').toBe(true);
     // Fixed-phrase flow is gone.
     expect(/Confirm:/.test(shell), 'no "Confirm:" phrases remain in the voice stack').toBe(false);
-    expect(shell.includes('confirmPending'), 'confirmPending is removed (auto-execute)').toBe(false);
-    // Only destructive actions park in the red gate.
-    expect(shell.includes('queueWrite'), 'destructive flow stays via queueWrite').toBe(true);
+    expect(shell.includes('confirmPending'), 'confirmPending is removed').toBe(false);
+    // Both gates are present: amber for writes, red typed token for destructive.
+    expect(shell.includes("pendingRisk === 'write'"), 'amber write gate intact').toBe(true);
     expect(shell.includes("pendingRisk === 'destructive'"), 'destructive gate intact').toBe(true);
     expect(/slotMode|STAGE_TOKEN_MAP|detectStageWord|rankCandidates|setCaseContext/.test(shell),
       'no fixed-phrase routing helpers remain').toBe(false);

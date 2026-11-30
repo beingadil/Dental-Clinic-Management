@@ -1,0 +1,332 @@
+/*
+ * settings-kinetic.css — phase 6: Settings, the last module on the deck.
+ *
+ * Settings is the largest module and the least uniform: twelve tabs assembled
+ * from Tailwind's raw slate scale, where "a card" was five different whites and
+ * "a divider" four greys. Restyling each tab element by element would have been
+ * a thousand-line copy of the material that Billing, Reports and the Catalog
+ * already share, which is exactly the drift module-surface.css exists to stop.
+ *
+ * So the migration is two hooks, not a restyle:
+ *   · the module root carries `.ms-surface`, and every `bg-white`, `bg-slate-50`,
+ *     `border-slate-100/200/300`, row divider and form field inside it resolves
+ *     to the shared contract (one plate, one well, one hairline, one field
+ *     shape, one accent focus ring);
+ *   · each tab's card root carries `.ms-panel`, so a settings card is the same
+ *     plate as an invoice register, a month block and a catalog tile.
+ *
+ * What is left here is only what Settings actually owns: the tab rail. The rail
+ * is one hook (`set-nav-row` + `data-active`) because the tab list is generated
+ * from the permission registry, and a tab must be able to be active in exactly
+ * one language.
+ *
+ * Nothing here touches behaviour. Role gating lives in SettingsView and each
+ * tab's action sites; the typed-PURGE wipe gate, the amber confirmations and the
+ * rose destructive framing are built from amber/rose utilities that the surface
+ * contract deliberately does not list, so they keep their own voice.
+ */
+
+/* ── Tab head + section rhythm ────────────────────────────────────────────
+ * Application Defaults (and every tab that follows it) is read as one sheet:
+ * a named header, then sections separated by a hairline. The first pass kept the
+ * old skeleton — label above every control, a bordered "Professional Settings"
+ * box inside the card, a second card for dashboard layouts — which is why the
+ * tab read as cards inside cards no matter what the material did. */
+
+.ds-settings .set-tab-head {
+  display: flex;
+  align-items: flex-start;
+  gap: 12px;
+  padding-bottom: 18px;
+  border-bottom: 1px solid var(--ms-hair);
+}
+
+.ds-settings .set-tab-icon {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+  width: 38px;
+  height: 38px;
+  border-radius: 12px;
+  border: 1px solid var(--ms-hair);
+  background: var(--ms-well);
+  color: var(--ds-accent);
+}
+
+.ds-settings .set-tab-title {
+  font-size: 14px;
+  font-weight: 800;
+  letter-spacing: -0.01em;
+  color: var(--ds-ink);
+}
+
+.ds-settings .set-tab-sub {
+  margin-top: 2px;
+  font-size: 11.5px;
+  color: var(--ds-muted);
+  max-width: 60ch;
+}
+
+.ds-settings .set-stack {
+  margin-top: 18px;
+}
+
+.ds-settings .set-section + .set-section {
+  margin-top: 18px;
+  padding-top: 18px;
+  border-top: 1px solid var(--ms-hair-faint);
+}
+
+.ds-settings .set-section-title {
+  font-size: 10px;
+  font-weight: 800;
+  letter-spacing: 0.16em;
+  text-transform: uppercase;
+  color: var(--ds-muted);
+}
+
+.ds-settings .set-section-hint {
+  margin-top: 2px;
+  font-size: 11px;
+  color: var(--ds-muted);
+}
+
+.ds-settings .set-section-body {
+  margin-top: 12px;
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+}
+
+.ds-settings .set-grid {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 14px 20px;
+}
+
+@media (min-width: 900px) {
+  .ds-settings .set-grid {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+}
+
+.ds-settings .set-label {
+  display: block;
+  margin-bottom: 6px;
+  font-size: 11px;
+  font-weight: 700;
+  color: var(--ds-ink-soft);
+}
+
+.ds-settings .set-hint {
+  margin-top: 6px;
+  font-size: 10.5px;
+  line-height: 1.5;
+  color: var(--ds-muted);
+}
+
+/* An inset (not a plate): anything inside a card that needs its own grouping
+   borrows the well, so a module can never build a card inside a card. */
+.ds-settings .set-inset {
+  padding: 12px;
+  border-radius: 14px;
+  border: 1px solid var(--ms-hair);
+  background: var(--ms-well);
+}
+
+.ds-settings .set-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 7px 0;
+}
+
+.ds-settings .set-row + .set-row {
+  border-top: 1px solid var(--ms-hair-faint);
+}
+
+/* An inset that owns its own padding (a <details>, a table wrapper). The `p-0`
+   utility loses to the unlayered `.set-inset` rule, so the flush variant is a
+   hook rather than a class combination. */
+.ds-settings .set-inset-flush {
+  padding: 0;
+  border-radius: 14px;
+  border: 1px solid var(--ms-hair);
+  background: var(--ms-well);
+  overflow: hidden;
+}
+
+/* A tab that keeps its own grid rather than the two-column settings grid (the
+   users register, the module picker) still uses one section rhythm. */
+.ds-settings .set-section > * + * {
+  margin-top: 12px;
+}
+
+/* Fields and buttons: one shape each, borrowed from the module-surface
+   contract's field (10px radius, hairline, 88% surface) rather than re-typed. */
+.ds-settings .set-input {
+  width: 100%;
+  padding: 9px 10px;
+  border-radius: 10px;
+  border: 1px solid var(--ms-hair);
+  background-color: color-mix(in srgb, var(--ds-surface) 88%, transparent);
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--ds-ink);
+}
+
+.ds-settings .set-input::placeholder {
+  color: var(--ds-muted);
+}
+
+.ds-settings .set-input:focus {
+  outline: none;
+  border-color: color-mix(in srgb, var(--ds-accent) 55%, var(--ms-hair));
+  box-shadow: 0 0 0 3px color-mix(in srgb, var(--ds-accent) 20%, transparent);
+}
+
+.ds-settings .set-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  padding: 8px 12px;
+  border-radius: 10px;
+  border: 1px solid var(--ms-hair);
+  font-size: 11.5px;
+  font-weight: 700;
+  cursor: pointer;
+  transition: background-color 140ms ease, color 140ms ease, border-color 140ms ease;
+}
+
+.ds-settings .set-btn-primary {
+  background: var(--ds-ink);
+  border-color: var(--ds-ink);
+  color: var(--ds-surface);
+}
+
+.ds-settings .set-btn-primary:hover {
+  background: color-mix(in srgb, var(--ds-ink) 88%, var(--ds-surface));
+}
+
+.ds-settings .set-btn-ghost {
+  background: var(--ds-surface);
+  color: var(--ds-ink);
+}
+
+.ds-settings .set-btn-ghost:hover {
+  background: var(--ds-surface-sunken);
+}
+
+.ds-settings .set-btn-quiet {
+  background: transparent;
+  color: var(--ds-ink-soft);
+}
+
+.ds-settings .set-btn-quiet:hover:not(:disabled) {
+  background: var(--ms-well);
+  color: var(--ds-ink);
+}
+
+.ds-settings .set-icon-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  padding: 4px;
+  border: 0;
+  border-radius: 8px;
+  background: transparent;
+  color: var(--ds-muted);
+  cursor: pointer;
+  transition: background-color 120ms ease, color 120ms ease;
+}
+
+.ds-settings .set-icon-btn:hover {
+  background: var(--ds-surface);
+  color: var(--ds-ink);
+}
+
+.ds-settings .set-icon-btn-risk:hover {
+  background: var(--ds-risk-soft);
+  color: var(--ds-risk-ink);
+}
+
+/* Segmented control (theme): the active segment is the raised surface, not an
+   accent border — the same language as the catalog's view switch. */
+.ds-settings .set-seg {
+  display: inline-flex;
+  align-items: stretch;
+  gap: 2px;
+  width: 100%;
+  padding: 3px;
+  border-radius: 12px;
+  border: 1px solid var(--ms-hair);
+  background: var(--ms-well);
+}
+
+.ds-settings .set-seg-btn {
+  flex: 1;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 5px;
+  padding: 6px 8px;
+  border: 0;
+  border-radius: 9px;
+  background: transparent;
+  font-size: 11px;
+  font-weight: 700;
+  color: var(--ds-muted);
+  cursor: pointer;
+  transition: background-color 140ms ease, color 140ms ease;
+}
+
+.ds-settings .set-seg-btn:hover {
+  color: var(--ds-ink);
+}
+
+.ds-settings .set-seg-btn[data-active='true'] {
+  background: var(--ds-surface);
+  color: var(--ds-ink);
+}
+
+/* ── Tab rail ─────────────────────────────────────────────────────────────── */
+
+.ds-settings .set-nav-row {
+  transition:
+    background-color 140ms ease,
+    color 140ms ease,
+    border-color 140ms ease;
+}
+
+/* Selection is a WELL and a weight, not an accent stroke. The previous rail
+   marked the open tab with a brand-tinted border, which is the same "blue line"
+   the navigation pass removed everywhere else; the deck marks the current row
+   the way the case board marks a live column — a sunken fill and a hairline. */
+.ds-settings .set-nav-row[data-active='true'] {
+  background: var(--ms-well);
+  border-color: var(--ms-hair);
+  color: var(--ds-ink);
+  font-weight: 700;
+}
+
+/* The icon is the only accent on the row, and it is ink, not a stroke. */
+.ds-settings .set-nav-row[data-active='true'] svg {
+  color: var(--ds-accent);
+}
+
+.ds-settings .set-nav-row:not([data-active='true']):hover {
+  background: color-mix(in srgb, var(--ms-well) 70%, transparent);
+  color: var(--ds-ink);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .ds-settings .set-nav-row,
+  .ds-settings .set-seg-btn,
+  .ds-settings .set-btn,
+  .ds-settings .set-icon-btn {
+    transition: none !important;
+  }
+}

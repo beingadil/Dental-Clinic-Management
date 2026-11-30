@@ -23,14 +23,16 @@
 - Floating orb / bubble (bottom corner).
 - Always-on mic — user talks while working, asking for things.
 - Groq Whisper for transcription when key configured; offline fallback to deterministic registry + clarification.
-- Groq routing online-only; API key stored in localStorage only, never committed.
+- LLM requests and keys live in Rust (`src-tauri/src/jarvis_ai.rs`): `jarvis_chat` performs the request with provider failover, keys sit in the app-data `jarvis-ai.json`, and the page only learns *which* providers have one. Nothing in `src/` may `fetch` a provider or keep a key in localStorage.
 
 **Rollout:** Build one module at a time (cases → billing → ledger → catalog → settings). No big-bang release. Respect existing role-based permissions. Audit-log every AI action (who, what, before/after values).
 
 ## Relevant Files
 
 - `src/components/voice/VoiceShell.tsx` — existing voice shell (orb, mic, TTS, confirmation)
-- `src/services/voiceGroq.ts` — Groq chat + STT client (localStorage key, never shipped)
+- `src/services/voiceGroq.ts` — Groq facade over the Rust transport (no key, no fetch)
+- `src/services/jarvisAi.ts` — IPC client for `jarvis_chat` / `jarvis_transcribe` / key presence
+- `src-tauri/src/jarvis_ai.rs` — Rust LLM transport, key custody and `jarvis-ui-action` emission
 - `src/services/voiceAgent.ts` — existing agentic loop (Groq tool calling → invokeApprovedTool)
 - `src/services/voiceRegistry.ts` — existing tool registry
 - `src/context/AppContext.tsx` — app state, userPreferences, route context

@@ -93,3 +93,6 @@ hackathon-assets/
 
 # Generated RAG build artifact
 public/rag/
+
+# Local visual-audit screenshots (generated, never shipped)
+/audit/

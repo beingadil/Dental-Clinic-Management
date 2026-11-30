@@ -98,11 +98,6 @@ const TONE_BAR: Record<WorkloadRow['tone'], string> = {
 
 const EM = '—';
 
-/** Small uppercase label above a group of figures. */
-const Eyebrow: React.FC<{ children: React.ReactNode; className?: string }> = ({ children, className = '' }) => (
-  <span className={`ds-eyebrow ${className}`}>{children}</span>
-);
-
 /**
  * A chip is a LABEL, not a sticker.
  *
@@ -157,18 +152,86 @@ const PanelHead: React.FC<{
  * whole card is the single button — see KpiCards.
  */
 const Empty: React.FC<{ message: string; hint?: string }> = ({ message, hint }) => (
-  <div className="flex flex-col items-center justify-center text-center py-6 px-3">
-    <p className="text-[11px] font-semibold text-ds-body">{message}</p>
-    {hint && <p className="text-[10px] text-ds-muted mt-0.5">{hint}</p>}
+  <div className="dk-empty">
+    <span className="dk-empty-glyph" aria-hidden="true">
+      <span className="dk-empty-dot" />
+    </span>
+    <p className="dk-empty-title">{message}</p>
+    {hint && <p className="dk-empty-hint">{hint}</p>}
   </div>
 );
 
 /* ── 0 · Greeting ─────────────────────────────────────────────────────── */
 
+/**
+ * A figure that settles into its new value instead of snapping.
+ *
+ * The dashboard's numbers change once per load, so a 700ms count is information
+ * ("this is the new total") rather than decoration. It animates from the figure
+ * already on screen, never from zero, so a refresh does not restate history it
+ * already showed. Reduced motion paints the final value immediately.
+ */
+const AnimatedNumber: React.FC<{ value: number; className?: string }> = ({ value, className }) => {
+  const [shown, setShown] = React.useState(0);
+  const fromRef = React.useRef(0);
+
+  React.useEffect(() => {
+    const reduce =
+      typeof window !== 'undefined' &&
+      window.matchMedia?.('(prefers-reduced-motion: reduce)').matches;
+    if (reduce) {
+      fromRef.current = value;
+      setShown(value);
+      return;
+    }
+    const from = fromRef.current;
+    const start = performance.now();
+    let raf = 0;
+    const tick = (t: number) => {
+      const p = Math.min(1, (t - start) / 720);
+      const eased = 1 - Math.pow(1 - p, 3);
+      setShown(from + (value - from) * eased);
+      if (p < 1) raf = requestAnimationFrame(tick);
+      else fromRef.current = value;
+    };
+    raf = requestAnimationFrame(tick);
+    return () => cancelAnimationFrame(raf);
+  }, [value]);
+
+  return <span className={className}>{Math.round(shown).toLocaleString('en-US')}</span>;
+};
+
+/** The live clock. Ticks because a command deck should prove it is current. */
+const LiveClock: React.FC = () => {
+  const [now, setNow] = React.useState(() => new Date());
+  React.useEffect(() => {
+    const id = window.setInterval(() => setNow(new Date()), 1000);
+    return () => window.clearInterval(id);
+  }, []);
+  return (
+    <span className="dk-clock">
+      {now.toLocaleTimeString('en-US', { hour: '2-digit', minute: '2-digit', second: '2-digit' })}
+    </span>
+  );
+};
+
+/**
+ * The command deck.
+ *
+ * Replaces the plain greeting row with the page's one expressive surface: an
+ * aurora field, a live clock and an orbital signal dial whose arc is the share
+ * of registered cases that are still live. Everything the old header stated is
+ * still stated — greeting, date, New Case — and the dial adds the figure that
+ * was already in the first KPI, without restating it as a second number.
+ */
 export const GreetingHeader: React.FC<{
   userName: string;
   onNewCase: () => void;
-}> = ({ userName, onNewCase }) => {
+  activeCases: number;
+  inProduction: number;
+  clinicCount: number;
+  totalCases: number;
+}> = ({ userName, onNewCase, activeCases, inProduction, clinicCount, totalCases }) => {
   // Time-of-day greeting from the real clock.
   //
   // The old rule was `hour < 12 → "Good morning"`, which greeted a technician
@@ -185,38 +248,80 @@ export const GreetingHeader: React.FC<{
     day: 'numeric',
     year: 'numeric',
   });
-  const timeLine = now.toLocaleTimeString('en-US', { hour: '2-digit', minute: '2-digit' });
+
+  // Share of ALL registered cases that are still live. The dial is read as a
+  // share, so an empty lab paints an empty arc rather than a full one.
+  const liveness = totalCases > 0 ? Math.min(1, activeCases / totalCases) : 0;
+  const circumference = 2 * Math.PI * 70;
 
   return (
-    <section
-      className="flex flex-col md:flex-row md:items-center justify-between gap-4 pb-1"
-      data-purpose="dashboard-greeting"
-    >
-      <div className="min-w-0">
-        <h1 className="flex items-center gap-2.5 text-[19px] sm:text-[23px] font-semibold tracking-[-0.025em] text-ds-ink leading-none">
-          <span className="truncate">
-            {greeting}, {userName}
-          </span>
+    <section className="dk-hero" data-purpose="dashboard-greeting">
+      <div className="dk-aurora" aria-hidden="true">
+        <span />
+        <span />
+        <span />
+      </div>
+      <div className="dk-hero-grid" aria-hidden="true" />
+
+      <div className="dk-hero-copy min-w-0">
+        <span className="dk-eyebrow">
+          <span className="dk-live-dot" aria-hidden="true" />
+          <span>Bench Command</span>
+          <span className="dk-sep" aria-hidden="true">/</span>
+          <span>{clinicCount} clinics live</span>
+        </span>
+
+        <h1 className="dk-title">
+          {greeting}, <span className="dk-title-name">{userName}</span>
           <HourGlyph hour={hour} />
         </h1>
-        <p className="text-[12px] text-ds-body mt-1.5">
-          Today&apos;s bench, today&apos;s promises and what the clinics owe.
+
+        <p className="dk-sub">
+          {activeCases} cases live, {inProduction} on the bench. Every promise, every queue and
+          every rupee owed — on one board.
         </p>
+
+        <div className="dk-meta">
+          <span className="dk-date">{dateLine}</span>
+          <LiveClock />
+          <button type="button" onClick={onNewCase} className="ds-hit ds-glass-pill dk-cta">
+            <Plus className="w-4 h-4" strokeWidth={2.4} />
+            <span>New Case</span>
+            <span className="dk-cta-arrow" aria-hidden="true">
+              ↗
+            </span>
+          </button>
+        </div>
       </div>
 
-      <div className="flex items-center gap-4 shrink-0">
-        <div className="text-right leading-tight">
-          <div className="text-[12px] font-semibold text-ds-ink-soft whitespace-nowrap">{dateLine}</div>
-          <div className="text-[11px] text-ds-muted tabular-nums">{timeLine}</div>
-        </div>
-        <button
-          type="button"
-          onClick={onNewCase}
-          className="ds-hit ds-glass-pill"
-        >
-          <Plus className="w-4 h-4" strokeWidth={2.4} />
-          <span>New Case</span>
-        </button>
+      {/* Decorative: the paragraph already states the same figures, so a
+          screen reader hears the fact once, in a sentence. */}
+      <div className="dk-dial" aria-hidden="true">
+        <svg viewBox="0 0 180 180">
+          <defs>
+            <linearGradient id="dk-dial-arc" x1="0" y1="0" x2="1" y2="1">
+              <stop offset="0%" stopColor="var(--ds-accent)" />
+              <stop offset="100%" stopColor="var(--ds-dispatch)" />
+            </linearGradient>
+          </defs>
+          <circle className="dk-dial-ring" cx="90" cy="90" r="58" />
+          <circle className="dk-dial-track" cx="90" cy="90" r="70" />
+          <circle
+            className="dk-dial-arc"
+            cx="90"
+            cy="90"
+            r="70"
+            strokeDasharray={`${Math.max(0.001, liveness) * circumference} ${circumference}`}
+          />
+          <circle className="dk-dial-dash" cx="90" cy="90" r="82" />
+          <g className="dk-dot-orbit">
+            <circle cx="90" cy="8" r="3.2" />
+          </g>
+        </svg>
+        <span className="dk-dial-center">
+          <span className="dk-dial-figure">{activeCases}</span>
+          <span className="dk-dial-label">LIVE CASES</span>
+        </span>
       </div>
     </section>
   );
@@ -243,6 +348,8 @@ const HourGlyph: React.FC<{ hour: number }> = ({ hour }) => {
 /* ── 1 · KPI row ──────────────────────────────────────────────────────── */
 
 interface KpiTileSpec {
+  /** 0–1 share the ring in the tile corner fills to. Always a real ratio. */
+  signal?: number;
   key: string;
   label: string;
   value: string;
@@ -257,13 +364,32 @@ interface KpiTileSpec {
   currency?: boolean;
 }
 
-export const KpiCards: React.FC<{ kpis: KpiRow; onGo: (view: string) => void }> = ({ kpis, onGo }) => {
+export const KpiCards: React.FC<{
+  kpis: KpiRow;
+  onGo: (view: string) => void;
+  /** Registered cases (all statuses) — the active tile's denominator. */
+  totalCases?: number;
+  /** Deliveries beyond today, so today's share is a real proportion. */
+  upcomingCount?: number;
+  billed?: number;
+  collected?: number;
+}> = ({ kpis, onGo, totalCases, upcomingCount = 0, billed, collected }) => {
   const noteCls = {
     pos: 'text-ds-pos-ink',
     risk: 'text-ds-risk',
     muted: 'text-ds-body',
     warn: 'text-ds-warn-ink',
   };
+
+  /* Every ring below is a ratio of two figures the board already shows. No
+     invented history, no decorative percentage: a ring that cannot be traced
+     to the data is a lie drawn in a circle. */
+  const allCases = Math.max(totalCases ?? kpis.activeCases, 1);
+  const billedTotal = Math.max(billed ?? kpis.totalBilled, 0);
+  const collectedTotal = Math.max(collected ?? kpis.totalCollected, 0);
+  const outstandingAmount =
+    kpis.outstanding > 0 ? kpis.outstanding : Math.max(0, billedTotal - collectedTotal);
+  const outstandingShare = billedTotal > 0 ? Math.min(1, outstandingAmount / billedTotal) : 0;
 
   const tiles: KpiTileSpec[] = [
     {
@@ -279,6 +405,7 @@ export const KpiCards: React.FC<{ kpis: KpiRow; onGo: (view: string) => void }> 
       noteTone: kpis.activeDelta > 0 ? 'pos' : kpis.activeDelta < 0 ? 'risk' : 'muted',
       actionLabel: 'View all',
       onAction: () => onGo('cases'),
+      signal: Math.min(1, kpis.activeCases / allCases),
     },
     {
       key: 'production',
@@ -293,6 +420,7 @@ export const KpiCards: React.FC<{ kpis: KpiRow; onGo: (view: string) => void }> 
       noteTone: kpis.inProductionDueToday > 0 ? 'risk' : 'muted',
       actionLabel: 'View all',
       onAction: () => onGo('cases'),
+      signal: kpis.activeCases > 0 ? Math.min(1, kpis.inProduction / kpis.activeCases) : 0,
     },
     {
       key: 'deliveries',
@@ -304,6 +432,10 @@ export const KpiCards: React.FC<{ kpis: KpiRow; onGo: (view: string) => void }> 
       noteTone: 'muted',
       actionLabel: 'View schedule',
       onAction: () => onGo('cases'),
+      signal:
+        kpis.deliveriesToday + upcomingCount > 0
+          ? Math.min(1, kpis.deliveriesToday / (kpis.deliveriesToday + upcomingCount))
+          : 0,
     },
     {
       key: 'outstanding',
@@ -323,58 +455,71 @@ export const KpiCards: React.FC<{ kpis: KpiRow; onGo: (view: string) => void }> 
       actionLabel: 'View invoices',
       onAction: () => onGo('billing'),
       currency: true,
+      signal: outstandingShare,
     },
   ];
 
+  const ringC = 2 * Math.PI * 15;
+
+  /* ── The day strip ────────────────────────────────────────────────────
+   * Four KPI cards became one strip, and that is a reading change, not a
+   * styling one.
+   *
+   * The wall gave each number a card of its own: a border, a shadow, an icon
+   * tile and a 28px figure, four times over. Nothing in that arrangement said
+   * which number mattered NOW, and the same figures appeared again a screen
+   * lower in Revenue & Collections and Needs Attention — the audit counted
+   * OUTSTANDING printed four times above the fold.
+   *
+   * A strip reads as one line of a readout: label, figure, what it means, and
+   * the same four destinations. The cells share one plate, so the eye compares
+   * them instead of counting them. Every cell is still its own button with the
+   * same accessible name, so nothing about the interaction changed.
+   */
   return (
-    <section className="grid grid-cols-1 sm:grid-cols-2 2xl:grid-cols-4 gap-4" data-purpose="kpi-row">
+    <section className="dk-telemetry" data-purpose="kpi-row" aria-label="Live lab telemetry">
       {tiles.map((tile, i) => {
         const Icon = tile.icon;
-        /* A real <button>, not <article role="button">.
-
-           The article carried onClick, onKeyDown, role and tabIndex AND
-           contained a <button> footer — nested interactive controls, which is
-           invalid and meant Enter on the footer fired the action twice (once
-           from the button's click, once from the keydown bubbling up). Making
-           the whole card the button removes the duplication and gives it a
-           real focus ring for free.
-
-           The hover cue is a border and an accent arrow, not a shadow lift:
-           the design rules ban hover-lift on every card, and four floating
-           tiles that all rise together say nothing about which one is live. */
+        const pct = Math.max(0, Math.min(1, tile.signal ?? 0));
         return (
           <button
             key={tile.key}
             type="button"
             onClick={tile.onAction}
-            className="ds-panel relative p-4 pb-9 ds-enter text-left cursor-pointer group hover:border-ds-accent-ring transition-colors focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ds-accent"
-            style={{ ['--ds-i' as string]: i }}
-            aria-label={`${tile.label}: ${tile.value}`}
+            className="dk-tile ds-enter"
+            style={{ ['--ds-i' as string]: i + 1 }}
+            aria-label={`${tile.label}: ${tile.currency ? `PKR ${tile.value}` : tile.value}`}
           >
-            <div className="flex items-center gap-2.5">
-              <span className={`ds-icon-tile ${TONE_ICON_BG[tile.tone]}`}>
-                <Icon className="w-[18px] h-[18px]" strokeWidth={2} />
+            <span className="dk-tile-top">
+              <span className="dk-tile-icon">
+                <Icon className="w-[15px] h-[15px]" strokeWidth={2} aria-hidden="true" />
               </span>
-              <Eyebrow className="truncate">{tile.label}</Eyebrow>
-            </div>
-
-            <div className="mt-3 flex items-baseline gap-1.5 min-w-0">
-              {tile.currency && <span className="ds-figure text-[15px] text-ds-ink-soft">PKR</span>}
-              <span
-                className={`ds-figure ${tile.currency ? 'text-[20px]' : 'text-[28px] leading-none'}`}
-              >
-                {tile.value}
+              <span className="dk-ring-wrap" aria-hidden="true">
+                <svg className="dk-ring" viewBox="0 0 40 40">
+                  <circle className="dk-ring-track" cx="20" cy="20" r="15" />
+                  <circle
+                    className="dk-ring-fill"
+                    cx="20"
+                    cy="20"
+                    r="15"
+                    strokeDasharray={ringC}
+                    strokeDashoffset={ringC * (1 - pct)}
+                  />
+                </svg>
               </span>
-            </div>
+            </span>
 
-            <p className={`text-[11px] font-semibold mt-1.5 truncate ${noteCls[tile.noteTone]}`}>
-              {tile.note}
-            </p>
+            <span className="dk-tile-label">{tile.label}</span>
 
-            {/* Visual affordance only. It is part of the card button, so it is a
-                span rather than a second button — nesting one control inside
-                another is what caused the double-fire above. */}
-            <span className="absolute right-5 bottom-4 ds-link pointer-events-none">
+            <span className="dk-tile-figure min-w-0">
+              {tile.currency && <span className="dk-tile-currency">PKR</span>}
+              <AnimatedNumber value={Number(tile.value.replace(/,/g, '')) || 0} />
+            </span>
+
+            <span className={`dk-tile-note ${noteCls[tile.noteTone]}`}>{tile.note}</span>
+
+            {/* Visual affordance only — the whole tile is already the control. */}
+            <span className="dk-tile-action" aria-hidden="true">
               {tile.actionLabel} <ArrowRight className="w-3 h-3 inline -mt-0.5" />
             </span>
           </button>
@@ -442,25 +587,34 @@ export const ProductionWorkflow: React.FC<{
               title={`${stage.count} ${stage.unit} in ${stage.label}${
                 age ? ` · oldest here ${age}` : ''
               }`}
-              className={`flex-1 basis-[86px] min-w-0 rounded-2xl ds-glass-chip px-1.5 py-3 text-center cursor-pointer transition hover:brightness-[0.97] active:scale-[0.98] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ds-accent`}
+              className="dk-stage flex-1 basis-[92px] min-w-0 cursor-pointer focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ds-accent"
             >
-              <span className="block text-[11px] font-bold text-ds-ink-soft truncate">
-                {stage.label}
+              <span className="dk-stage-index" aria-hidden="true">
+                {String(i + 1).padStart(2, '0')}
               </span>
-              <span className="ds-figure block text-[24px] leading-tight mt-1.5">{stage.count}</span>
-              <span className="block text-[10px] text-ds-body">
+              <span className="dk-stage-label truncate">{stage.label}</span>
+              <span className="dk-stage-count ds-figure">{stage.count}</span>
+              <span className="dk-stage-unit">
                 {age ? (
                   <>
                     {stage.unit}
-                    <span
-                      className={`ml-1 font-bold ${stale ? 'text-ds-warn-ink' : 'text-ds-muted'}`}
-                    >
-                      · {age}
-                    </span>
+                    <span className={`dk-stage-age ${stale ? 'is-stale' : ''}`}> · {age}</span>
                   </>
                 ) : (
                   stage.unit
                 )}
+              </span>
+              {/* Width is this stage's share of the busiest stage: a readout of
+                  the pipeline's shape, not a target or a percentage of capacity. */}
+              <span className="dk-stage-track" aria-hidden="true">
+                <span
+                  style={{
+                    width: `${Math.max(
+                      4,
+                      (stage.count / Math.max(1, ...stages.map((s) => s.count))) * 100,
+                    )}%`,
+                  }}
+                />
               </span>
             </button>
           </React.Fragment>
@@ -498,19 +652,15 @@ export const NeedsAttention: React.FC<{
         const Icon = ATTENTION_ICON[row.tone];
         const dim = row.count === 0;
         return (
-          <li key={row.key} className={`flex items-start gap-2.5 ${dim ? 'opacity-50' : ''}`}>
-            <span
-              className={`w-6 h-6 rounded-full flex items-center justify-center shrink-0 mt-0.5 ${
-                TONE_ICON_BG[row.tone]
-              }`}
-            >
+          <li key={row.key} className={`dk-signal-row ${dim ? 'is-dim' : ''}`}>
+            <span className={`dk-signal-icon ${TONE_ICON_BG[row.tone]}`}>
               <Icon className="w-3.5 h-3.5" strokeWidth={2.2} />
             </span>
 
             <div className="min-w-0 flex-1">
               <div className="flex items-center justify-between gap-2">
                 <span className="text-[11.5px] font-bold text-ds-ink truncate">
-                  {row.count} {row.title}
+                  <span className="ds-figure dk-signal-count">{row.count}</span> {row.title}
                 </span>
                 {!dim && (
                   <button type="button" onClick={() => onReview(row.key)} className="ds-link shrink-0 ds-glass-button">
@@ -562,7 +712,7 @@ export const TodaySchedule: React.FC<{
     {rows.length === 0 ? (
       <Empty message="No deliveries scheduled today" hint="Pick a future date to stage a run." />
     ) : (
-      <ol className="mt-3.5 space-y-3">
+      <ol className="dk-list mt-3.5 space-y-3">
         {rows.map((row, i) => (
           <li key={row.id} className="relative pl-5">
             {/* Vertical rail: the connector stops at the last dot. */}
@@ -728,7 +878,7 @@ const RevenueChart: React.FC<{ series: { label: string; value: number }[] }> = (
           ))}
         </div>
 
-        <div className="relative flex-1 min-w-0">
+        <div className="dk-chart relative flex-1 min-w-0">
           <svg
             ref={svgRef}
             viewBox={`0 0 ${W} ${H}`}
@@ -770,7 +920,16 @@ const RevenueChart: React.FC<{ series: { label: string; value: number }[] }> = (
             ))}
 
             <path d={geometry.area} fill="url(#ds-rev-fill)" />
-            <path d={geometry.d} fill="none" stroke="var(--ds-pos)" strokeWidth="2" strokeLinecap="round" />
+            <path
+              d={geometry.d}
+              className="dk-chart-line"
+              fill="none"
+              stroke="var(--ds-pos)"
+              strokeWidth="2"
+              strokeLinecap="round"
+              pathLength={1}
+              strokeDasharray="1"
+            />
 
             {/* Crosshair sits under the markers so the active dot reads on top. */}
             {activePoint && (
@@ -871,9 +1030,9 @@ export const RevenueCollections: React.FC<{
       ) : (
         <>
 
-      <div className="mt-3 grid grid-cols-1 2xl:grid-cols-2 gap-4">
+      <div className="mt-3 space-y-4">
         <div className="min-w-0">
-          <div className="ds-figure text-[24px] leading-none">
+          <div className="ds-figure dk-revenue-figure">
             {revenue.billed > 0 ? formatPKR(revenue.billed) : EM}
           </div>
           <p className="text-[11px] mt-1.5 font-semibold text-ds-pos-ink flex items-center gap-1">
@@ -887,10 +1046,10 @@ export const RevenueCollections: React.FC<{
             )}
           </p>
 
-          <div className="flex h-2.5 rounded-full overflow-hidden bg-ds-sunken mt-3" role="img" aria-label="Collection split">
-            <span className="bg-ds-pos" style={{ width: `${collectedShare * 100}%` }} />
-            <span className="bg-ds-warn" style={{ width: `${outstandingShare * 100}%` }} />
-            <span className="bg-ds-risk" style={{ width: `${overdueShare * 100}%` }} />
+          <div className="dk-split mt-3" role="img" aria-label="Collection split">
+            <span className="dk-split-seg bg-ds-pos" style={{ width: `${collectedShare * 100}%` }} />
+            <span className="dk-split-seg bg-ds-warn" style={{ width: `${outstandingShare * 100}%` }} />
+            <span className="dk-split-seg bg-ds-risk" style={{ width: `${overdueShare * 100}%` }} />
           </div>
 
           <dl className="mt-3 space-y-1.5">
@@ -913,7 +1072,10 @@ export const RevenueCollections: React.FC<{
           </button>
         </div>
 
-        <div className="min-w-0 2xl:border-l 2xl:border-ds-line 2xl:pl-4">
+        {/* The chart takes its own full-width row. Beside the figure it was
+            answering in a 250px column, which made a twelve-point series look
+            like a sparkline. */}
+        <div className="min-w-0">
           <RevenueChart series={revenue.series} />
         </div>
       </div>
@@ -961,7 +1123,7 @@ export const CasesAtRisk: React.FC<{
     {rows.length === 0 ? (
       <Empty message="Nothing at risk" hint="Every open case is tracking to its promised date." />
     ) : (
-      <ul className="mt-3.5 space-y-3">
+      <ul className="dk-list mt-3.5 space-y-3">
         {rows.map((row) => {
           const Icon = RISK_ICON[row.level];
           return (
@@ -1012,7 +1174,7 @@ export const RecentActivity: React.FC<{ rows: ActivityRow[] }> = ({ rows }) => (
     {rows.length === 0 ? (
       <Empty message="No activity yet" hint="Case movements appear here as work happens." />
     ) : (
-      <ul className="mt-3.5 space-y-3">
+      <ul className="dk-list mt-3.5 space-y-3">
         {rows.map((row) => {
           const Icon = ACTIVITY_ICON[row.tone];
           return (
@@ -1055,16 +1217,18 @@ export const QuickActions: React.FC<{ actions: QuickAction[] }> = ({ actions }) 
             key={action.key}
             type="button"
             onClick={action.onClick}
-            className="ds-glass-pill-row ds-tap group flex items-center gap-2.5 px-2.5 py-2 text-left cursor-pointer focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ds-accent !rounded-2xl"
+            className="dk-action ds-tap group flex items-center gap-2.5 px-2.5 py-2 text-left cursor-pointer focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ds-accent"
           >
-            <span className={`ds-icon-tile !w-8 !h-8 rounded-lg ${TONE_ICON_BG[action.tone]}`}>
+            <span className={`dk-action-icon ${TONE_ICON_BG[action.tone]}`}>
               <Icon className="w-4 h-4" strokeWidth={2} />
             </span>
             <span className="min-w-0 flex-1">
               <span className="block text-[11.5px] font-bold text-ds-ink truncate">{action.label}</span>
               <span className="block text-[10px] text-ds-muted truncate">{action.hint}</span>
             </span>
-            <ArrowRight className="w-3.5 h-3.5 text-ds-muted shrink-0 group-hover:text-ds-accent transition-colors" />
+            <span className="dk-action-arrow" aria-hidden="true">
+              <ArrowRight className="w-3.5 h-3.5" />
+            </span>
           </button>
         );
       })}
@@ -1152,9 +1316,9 @@ export const LabPerformance: React.FC<{ rows: PerformanceRow[] }> = ({ rows }) =
       {supported.length === 0 ? (
         <Empty message="Nothing completed yet" hint="Metrics appear once cases are delivered." />
       ) : (
-        <dl className="mt-3.5 space-y-2">
+        <dl className="dk-stat-list mt-3.5">
           {supported.map((row) => (
-            <div key={row.label} className="flex items-center justify-between gap-3 text-[11.5px]">
+            <div key={row.label} className="dk-stat-row text-[11.5px]">
               <dt className="text-ds-body truncate">{row.label}</dt>
               <dd className="ds-figure text-[11.5px] font-bold truncate max-w-[52%]" title={row.value}>
                 {row.value}
@@ -1186,7 +1350,7 @@ export const UpcomingDeliveries: React.FC<{
         hint="Every open case is due today or already past — see Today's Schedule."
       />
     ) : (
-      <ul className="mt-3.5 space-y-3">
+      <ul className="dk-list mt-3.5 space-y-3">
         {rows.map((row) => (
           <li key={row.id}>
             <button

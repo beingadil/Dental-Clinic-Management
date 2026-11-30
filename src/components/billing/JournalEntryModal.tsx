@@ -44,6 +44,7 @@ export const JournalEntryModal: React.FC<JournalEntryModalProps> = ({
       onClose={onClose}
       label="Journal entry inspector"
       maxWidth="max-w-4xl xl:max-w-5xl"
+      cardClassName="bill-surface"
       headerClassName="px-6 py-4"
       header={
         <div className="flex items-center gap-2.5">

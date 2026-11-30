@@ -1,0 +1,374 @@
+//! Jarvis AI transport — every LLM call goes through Rust.
+//!
+//! AGENTS.md is explicit: LLM API calls and API keys live inside Tauri
+//! commands, never in the React layer. The webview builds the request (system
+//! prompt, tool schemas, conversation) and hands it here; this module owns the
+//! keys on disk and the HTTPS call to the provider.
+//!
+//! What the frontend can never do again: read a key, print a key, keep one in
+//! localStorage, or POST to a provider itself. `jarvis_ai_keys_present` answers
+//! presence (an id list) only — a key value never crosses the IPC boundary in
+//! either direction.
+//!
+//! UI actions are emitted, not executed: a `navigate` / `fillForm` tool call
+//! becomes a `jarvis-ui-action` event that `JarvisProvider` applies to React
+//! state, exactly as AGENTS.md describes.
+use serde::{Deserialize, Serialize};
+use std::collections::BTreeMap;
+use std::fs;
+use std::path::PathBuf;
+use std::time::Duration;
+use tauri::{AppHandle, Emitter, Manager};
+
+/// Keys live beside the database in the OS app-data directory, never in the
+/// webview's storage. The file holds `{ "keys": { "groq": "…" } }`.
+const STORE_FILE: &str = "jarvis-ai.json";
+
+#[derive(Serialize, Deserialize, Default, Clone)]
+pub struct JarvisAiStore {
+    #[serde(default)]
+    keys: BTreeMap<String, String>,
+}
+
+fn store_path(app: &AppHandle) -> Result<PathBuf, String> {
+    let dir = app
+        .path()
+        .app_data_dir()
+        .map_err(|e| format!("cannot resolve app data dir: {e}"))?;
+    fs::create_dir_all(&dir).map_err(|e| format!("cannot create app data dir: {e}"))?;
+    Ok(dir.join(STORE_FILE))
+}
+
+fn read_store(app: &AppHandle) -> JarvisAiStore {
+    store_path(app)
+        .ok()
+        .and_then(|p| fs::read_to_string(p).ok())
+        .and_then(|raw| serde_json::from_str::<JarvisAiStore>(&raw).ok())
+        .unwrap_or_default()
+}
+
+fn write_store(app: &AppHandle, store: &JarvisAiStore) -> Result<(), String> {
+    let path = store_path(app)?;
+    let tmp = path.with_extension("json.tmp");
+    let body = serde_json::to_string_pretty(store).map_err(|e| e.to_string())?;
+    fs::write(&tmp, body).map_err(|e| format!("cannot write AI key file: {e}"))?;
+    fs::rename(&tmp, &path).map_err(|e| format!("cannot save AI key file: {e}"))
+}
+
+/// Provider ids are fixed, lowercase slugs — never a path or a URL.
+fn normalize_provider_id(raw: &str) -> Result<String, String> {
+    let id = raw.trim().to_ascii_lowercase();
+    if id.is_empty() || id.len() > 32 {
+        return Err("invalid provider id".into());
+    }
+    if !id.chars().all(|c| c.is_ascii_alphanumeric() || c == '-') {
+        return Err("invalid provider id".into());
+    }
+    Ok(id)
+}
+
+/// Stores a provider key on disk. An empty key clears it.
+#[tauri::command]
+pub fn jarvis_ai_set_key(app: AppHandle, provider_id: String, key: String) -> Result<bool, String> {
+    let id = normalize_provider_id(&provider_id)?;
+    let trimmed = key.trim();
+    if trimmed.len() > 512 {
+        return Err("API key is implausibly long".into());
+    }
+    let mut store = read_store(&app);
+    if trimmed.is_empty() {
+        store.keys.remove(&id);
+    } else {
+        store.keys.insert(id.clone(), trimmed.to_string());
+    }
+    write_store(&app, &store)?;
+    Ok(!trimmed.is_empty())
+}
+
+#[tauri::command]
+pub fn jarvis_ai_clear_key(app: AppHandle, provider_id: String) -> Result<(), String> {
+    let id = normalize_provider_id(&provider_id)?;
+    let mut store = read_store(&app);
+    store.keys.remove(&id);
+    write_store(&app, &store)
+}
+
+/// Which providers have a key. Presence only — values never leave Rust.
+#[tauri::command]
+pub fn jarvis_ai_keys_present(app: AppHandle) -> Result<Vec<String>, String> {
+    Ok(read_store(&app).keys.keys().cloned().collect())
+}
+
+#[derive(Deserialize, Clone)]
+pub struct ProviderRef {
+    id: String,
+    #[serde(default)]
+    name: String,
+    base_url: String,
+    model: String,
+    #[serde(default)]
+    priority: u32,
+    #[serde(default)]
+    extra_headers: BTreeMap<String, String>,
+}
+
+#[derive(Deserialize, Serialize, Clone)]
+pub struct ChatMessage {
+    role: String,
+    #[serde(default)]
+    content: Option<String>,
+    #[serde(default)]
+    tool_call_id: Option<String>,
+    #[serde(default)]
+    name: Option<String>,
+}
+
+#[derive(Serialize, Clone)]
+pub struct FunctionCall {
+    name: String,
+    arguments: String,
+}
+
+#[derive(Serialize, Clone)]
+pub struct ToolCall {
+    id: String,
+    #[serde(rename = "type")]
+    kind: String,
+    function: FunctionCall,
+}
+
+#[derive(Serialize)]
+pub struct ChatReply {
+    content: Option<String>,
+    tool_calls: Option<Vec<ToolCall>>,
+    provider: String,
+    provider_name: String,
+    error: Option<String>,
+}
+
+#[derive(Serialize, Clone)]
+pub struct UiAction {
+    action: String,
+    target: String,
+    data: serde_json::Value,
+}
+
+fn classify_status(status: u16) -> &'static str {
+    match status {
+        429 => "rate_limited",
+        401 | 403 => "invalid_key",
+        402 => "insufficient_credit",
+        500..=599 => "server_error",
+        _ => "invalid_model",
+    }
+}
+
+/// Emit the UI half of a tool call so `JarvisProvider` can apply it to React
+/// state. The shell still runs the tool itself; this event is the documented
+/// Rust → UI channel, not a second executor.
+fn emit_ui_action(app: &AppHandle, call: &ToolCall) {
+    let args: serde_json::Value =
+        serde_json::from_str(&call.function.arguments).unwrap_or(serde_json::Value::Null);
+    let payload = match call.function.name.as_str() {
+        "navigate" => args
+            .get("view")
+            .and_then(|v| v.as_str())
+            .map(|view| UiAction {
+                action: "navigate".into(),
+                target: view.to_string(),
+                data: serde_json::Value::Null,
+            }),
+        "fillForm" => args.get("target").and_then(|v| v.as_str()).map(|target| UiAction {
+            action: "fill_form".into(),
+            target: target.to_string(),
+            data: args.get("data").cloned().unwrap_or(serde_json::Value::Null),
+        }),
+        _ => None,
+    };
+    if let Some(payload) = payload {
+        let _ = app.emit("jarvis-ui-action", payload);
+    }
+}
+
+/// The agentic loop's model request: one chat-completions call, with the same
+/// priority-order failover the app had in the webview.
+#[tauri::command]
+pub async fn jarvis_chat(
+    app: AppHandle,
+    providers: Vec<ProviderRef>,
+    messages: Vec<ChatMessage>,
+    tools: Vec<serde_json::Value>,
+    max_tokens: Option<u32>,
+    temperature: Option<f32>,
+    timeout_ms: Option<u64>,
+    tool_choice: Option<String>,
+) -> Result<ChatReply, String> {
+    let store = read_store(&app);
+    let mut ordered: Vec<ProviderRef> = providers
+        .into_iter()
+        .filter(|p| store.keys.contains_key(&p.id.trim().to_ascii_lowercase()))
+        .collect();
+    ordered.sort_by_key(|p| p.priority);
+
+    let first = ordered.first().cloned();
+    if first.is_none() {
+        return Ok(ChatReply {
+            content: None,
+            tool_calls: None,
+            provider: "groq".into(),
+            provider_name: "Groq".into(),
+            error: Some("invalid_key".into()),
+        });
+    }
+
+    let client = reqwest::Client::builder()
+        .timeout(Duration::from_millis(timeout_ms.unwrap_or(15_000).clamp(1_000, 120_000)))
+        .build()
+        .map_err(|e| e.to_string())?;
+
+    let mut last_error = "network_error".to_string();
+    for provider in &ordered {
+        let key = match store.keys.get(&provider.id.trim().to_ascii_lowercase()) {
+            Some(k) => k.clone(),
+            None => continue,
+        };
+        let url = format!("{}/chat/completions", provider.base_url.trim_end_matches('/'));
+        let mut body = serde_json::json!({
+            "model": provider.model,
+            "temperature": temperature.unwrap_or(0.1),
+            "max_tokens": max_tokens.unwrap_or(400),
+            "messages": messages,
+        });
+        if !tools.is_empty() {
+            body["tools"] = serde_json::Value::Array(tools.clone());
+            body["tool_choice"] = serde_json::Value::String(
+                tool_choice.clone().unwrap_or_else(|| "auto".to_string()),
+            );
+        }
+
+        let mut request = client
+            .post(&url)
+            .header("Content-Type", "application/json")
+            .header("Authorization", format!("Bearer {key}"))
+            .json(&body);
+        for (name, value) in &provider.extra_headers {
+            request = request.header(name.as_str(), value.as_str());
+        }
+
+        let response = match request.send().await {
+            Ok(r) => r,
+            Err(_) => {
+                last_error = "network_error".into();
+                continue;
+            }
+        };
+        if !response.status().is_success() {
+            last_error = classify_status(response.status().as_u16()).to_string();
+            continue;
+        }
+        let data: serde_json::Value = match response.json().await {
+            Ok(v) => v,
+            Err(_) => {
+                last_error = "server_error".into();
+                continue;
+            }
+        };
+        let message = &data["choices"][0]["message"];
+        let content = message["content"].as_str().map(|s| s.to_string());
+        let tool_calls: Vec<ToolCall> = message["tool_calls"]
+            .as_array()
+            .map(|calls| {
+                calls
+                    .iter()
+                    .map(|c| ToolCall {
+                        id: c["id"].as_str().unwrap_or_default().to_string(),
+                        kind: "function".into(),
+                        function: FunctionCall {
+                            name: c["function"]["name"].as_str().unwrap_or_default().to_string(),
+                            arguments: c["function"]["arguments"]
+                                .as_str()
+                                .unwrap_or("{}")
+                                .to_string(),
+                        },
+                    })
+                    .collect()
+            })
+            .unwrap_or_default();
+        for call in &tool_calls {
+            emit_ui_action(&app, call);
+        }
+        return Ok(ChatReply {
+            content,
+            tool_calls: if tool_calls.is_empty() { None } else { Some(tool_calls) },
+            provider: provider.id.clone(),
+            provider_name: if provider.name.is_empty() {
+                provider.id.clone()
+            } else {
+                provider.name.clone()
+            },
+            error: None,
+        });
+    }
+
+    let fallback_provider = first.as_ref().map(|p| p.id.clone()).unwrap_or_else(|| "groq".into());
+    let fallback_name = first
+        .as_ref()
+        .map(|p| if p.name.is_empty() { p.id.clone() } else { p.name.clone() })
+        .unwrap_or_else(|| "Groq".into());
+    Ok(ChatReply {
+        content: None,
+        tool_calls: None,
+        provider: fallback_provider,
+        provider_name: fallback_name,
+        error: Some(last_error),
+    })
+}
+
+/// Whisper transcription, also Rust-side: the key must never reach the page,
+/// and audio uploads are a plain provider call like any other.
+#[tauri::command]
+pub async fn jarvis_transcribe(
+    app: AppHandle,
+    audio_b64: String,
+    mime: Option<String>,
+) -> Result<Option<String>, String> {
+    let store = read_store(&app);
+    let key = match store.keys.get("groq") {
+        Some(k) => k.clone(),
+        None => return Ok(None),
+    };
+    let bytes = crate::base64_decode(&audio_b64)?;
+    if bytes.is_empty() {
+        return Ok(None);
+    }
+    let form = reqwest::multipart::Form::new()
+        .part(
+            "file",
+            reqwest::multipart::Part::bytes(bytes)
+                .file_name("voice.webm")
+                .mime_str(mime.as_deref().unwrap_or("audio/webm"))
+                .map_err(|e| e.to_string())?,
+        )
+        .text("model", "whisper-large-v3-turbo")
+        .text("response_format", "text")
+        .text("temperature", "0")
+        .text("language", "en");
+
+    let client = reqwest::Client::builder()
+        .timeout(Duration::from_secs(30))
+        .build()
+        .map_err(|e| e.to_string())?;
+    let response = client
+        .post("https://api.groq.com/openai/v1/audio/transcriptions")
+        .header("Authorization", format!("Bearer {key}"))
+        .multipart(form)
+        .send()
+        .await
+        .map_err(|e| format!("transcription request failed: {e}"))?;
+    if !response.status().is_success() {
+        return Ok(None);
+    }
+    let text = response.text().await.map_err(|e| e.to_string())?;
+    let trimmed = text.trim().to_string();
+    Ok(if trimmed.is_empty() { None } else { Some(trimmed) })
+}

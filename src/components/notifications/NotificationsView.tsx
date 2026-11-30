@@ -42,7 +42,13 @@ export const NotificationsView: React.FC = () => {
     user,
   } = useApp();
 
-  const [activeTab, setActiveTab] = useState<'all' | 'unread' | 'overdue' | 'billing' | 'status' | 'archived'>('all');
+  /* The inbox opens on what is UNRESOLVED, not on everything.
+
+     'all' made the first screen the whole history — 642 rows, most of them
+     already read or archived — so the operator had to filter before they could
+     triage. 'unread' is the open queue: everything still asking for a decision.
+     The other tabs stay one click away. */
+  const [activeTab, setActiveTab] = useState<'all' | 'unread' | 'overdue' | 'billing' | 'status' | 'archived'>('unread');
   const [searchQuery, setSearchQuery] = useState('');
   const [selectedIds, setSelectedIds] = useState<string[]>([]);
   const [showTestModal, setShowTestModal] = useState(false);
@@ -314,15 +320,15 @@ export const NotificationsView: React.FC = () => {
             <button
               key={tab.id}
               onClick={() => setActiveTab(tab.id as any)}
-              className={`px-3.5 py-1.5 rounded-lg text-xs font-semibold transition-all whitespace-nowrap flex items-center gap-1.5 cursor-pointer ${
+              className={`px-3.5 py-1.5 rounded-lg border text-xs font-semibold transition-all whitespace-nowrap flex items-center gap-1.5 cursor-pointer ${
                 activeTab === tab.id
-                  ? 'bg-slate-900 text-white shadow-2xs'
-                  : 'text-slate-600 hover:text-slate-900 hover:bg-slate-100'
+                  ? 'bg-ds-accent-soft text-ds-accent-strong border-ds-accent-ring'
+                  : 'border-transparent text-ds-muted hover:text-ds-ink hover:bg-ds-sunken'
               }`}
             >
               <span>{tab.label}</span>
-              <span className={`text-[11px] px-1.5 py-0.5 rounded font-bold ${
-                activeTab === tab.id ? 'bg-slate-800 text-slate-200' : 'bg-slate-100 text-slate-600'
+              <span className={`text-[11px] px-1.5 py-0.5 rounded font-bold tabular-nums ${
+                activeTab === tab.id ? 'bg-ds-surface text-ds-accent-strong' : 'bg-ds-sunken text-ds-muted'
               }`}>
                 {tab.count}
               </span>
@@ -338,7 +344,7 @@ export const NotificationsView: React.FC = () => {
             value={searchQuery}
             onChange={(e) => setSearchQuery(e.target.value)}
             placeholder="Filter notifications..."
-            className="w-full pl-9 pr-7 py-1.5 text-xs bg-slate-50 border border-slate-200 rounded-lg focus:outline-none focus:border-slate-400 text-slate-900 placeholder:text-ink-muted"
+            className="ds-input w-full pl-9 pr-7 text-xs placeholder:text-ds-muted"
           />
           {searchQuery && (
             <button
@@ -353,7 +359,7 @@ export const NotificationsView: React.FC = () => {
 
       {/* Bulk Action Bar (Visible when notifications are selected) */}
       {selectedIds.length > 0 && (
-        <div className="bg-slate-900 text-white rounded-xl p-3 px-4 shadow-sm flex flex-wrap items-center justify-between gap-3 animate-in fade-in duration-150">
+        <div className="ds-plane border border-ds-accent-ring px-4 py-3 flex flex-wrap items-center justify-between gap-3 animate-in fade-in duration-150">
           <div className="flex items-center gap-3">
             <input
               type="checkbox"
@@ -589,7 +595,7 @@ export const NotificationsView: React.FC = () => {
       {/* Test Notification Creation Modal */}
       {showTestModal && (
         <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/50 backdrop-blur-xs p-4">
-          <div className="ds-glass-pane rounded-2xl max-w-md w-full p-6 space-y-4 animate-in zoom-in-95 duration-150">
+          <div className="ds-glass-pane ms-sheet rounded-2xl max-w-md w-full p-6 space-y-4 animate-in zoom-in-95 duration-150">
             <div className="flex items-center justify-between pb-3 border-b border-slate-100">
               <div className="flex items-center gap-2">
                 <div className="p-2 bg-indigo-100 text-indigo-700 rounded-xl">

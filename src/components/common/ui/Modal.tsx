@@ -87,7 +87,7 @@ export const Modal: React.FC<ModalProps> = ({
         aria-modal="true"
         aria-label={labelledBy ? undefined : label}
         aria-labelledby={labelledBy}
-        className={`ds-glass-pane rounded-2xl w-full ${maxWidth} overflow-hidden animate-in fade-in zoom-in-95 duration-150 my-auto ${cardClassName}`}
+        className={`ds-glass-pane ms-sheet rounded-2xl w-full ${maxWidth} overflow-hidden animate-in fade-in zoom-in-95 duration-150 my-auto ${cardClassName}`}
       >
         {(header || !hideClose) && (
           <div

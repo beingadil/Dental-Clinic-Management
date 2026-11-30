@@ -1,0 +1,450 @@
+import type { AccountAdjustment, DentalLab, Invoice, PaymentRecord } from '../types';
+import { auditRepo, commissionPayoutsRepo } from '../db/repos';
+import {
+  commissionFor,
+  effectiveRate,
+  type ClinicAssignment,
+  type Person,
+} from './persons';
+
+/**
+ * Commission domain.
+ *
+ * WHAT A PARTNER IS PAID ON
+ * Collected, not billed. A partner's commission is a share of money the lab has
+ * actually received, so an invoice that was issued but never paid earns nothing
+ * yet — it accrues when the cash arrives, inside the period the cash arrived in.
+ * Billed value is still shown, because "we billed 1.8M and collected 48k" is the
+ * conversation the report exists to start, but it is context, not the basis.
+ *
+ * Money received means: direct payments and advance deposits, minus refunds.
+ * An advance APPLICATION is deliberately excluded: that credit was already
+ * counted as collected on the day it was deposited, and counting it again when
+ * it is spent against an invoice would pay the partner twice for one rupee.
+ *
+ * PERIODS
+ * A statement period ends on a cutoff day (1–28) rather than the calendar month,
+ * because that is how the lab settles with partners. The period is identified by
+ * the month it ENDS in, and every period is [previous cutoff + 1 day, cutoff].
+ */
+
+export interface CommissionPeriod {
+  /** `YYYY-MM` of the month the period ends in. Stable across cutoff changes. */
+  key: string;
+  /** Short label for headings: "Oct 2026". */
+  label: string;
+  /** Inclusive ISO dates (`YYYY-MM-DD`). */
+  start: string;
+  end: string;
+}
+
+const pad = (n: number) => String(n).padStart(2, '0');
+const iso = (d: Date) => `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`;
+const clampCutoff = (day: number) => Math.min(28, Math.max(1, Math.round(day) || 1));
+
+/** Last day of a month, so a cutoff of 31 can never overflow into the next month. */
+const monthEnd = (year: number, monthIndex: number, day: number): Date => {
+  const lastDay = new Date(year, monthIndex + 1, 0).getDate();
+  return new Date(year, monthIndex, Math.min(clampCutoff(day), lastDay));
+};
+
+/**
+ * `count` consecutive periods, oldest first, ending with the period that
+ * contains (or most recently closed before) `today`.
+ */
+export const buildPeriods = (
+  cutoffDay: number,
+  count: number,
+  today: Date = new Date(),
+): CommissionPeriod[] => {
+  const cutoff = clampCutoff(cutoffDay);
+  const safeCount = Math.max(1, Math.min(36, Math.round(count) || 1));
+
+  /* The period CONTAINING today ends at the next cutoff on or after today.
+     With a cutoff of the 5th, 28 November sits in the period that ends 5
+     December — not the one that ended on 5 November. Getting this backwards
+     hides the period the operator is actually working in, which is the one bug
+     this report cannot afford. */
+  let endMonth = today.getMonth();
+  let endYear = today.getFullYear();
+  if (today.getDate() > cutoff) {
+    endMonth += 1;
+    if (endMonth > 11) {
+      endMonth = 0;
+      endYear += 1;
+    }
+  }
+
+  const out: CommissionPeriod[] = [];
+  for (let i = 0; i < safeCount; i++) {
+    const absoluteMonth = endYear * 12 + endMonth - i;
+    const year = Math.floor(absoluteMonth / 12);
+    const monthIndex = ((absoluteMonth % 12) + 12) % 12;
+    const end = monthEnd(year, monthIndex, cutoff);
+    const prev = monthEnd(year, monthIndex - 1, cutoff);
+    const start = new Date(prev);
+    start.setDate(start.getDate() + 1);
+    out.push({
+      key: `${end.getFullYear()}-${pad(end.getMonth() + 1)}`,
+      label: `${end.toLocaleString('default', { month: 'short' })} ${end.getFullYear()}`,
+      start: iso(start),
+      end: iso(end),
+    });
+  }
+  return out.reverse();
+};
+
+/** Which period a date falls in, for a given cutoff. `null` when it predates all. */
+export const periodKeyForDate = (dateISO: string, cutoffDay: number): string | null => {
+  const day = (dateISO || '').slice(0, 10);
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(day)) return null;
+  const cutoff = clampCutoff(cutoffDay);
+  const [y, m, d] = day.split('-').map(Number);
+  let year = y;
+  let month = m; // 1-based: the month the period ends in
+  if (d < cutoff) {
+    month -= 1;
+    if (month < 1) {
+      month = 12;
+      year -= 1;
+    }
+  }
+  return `${year}-${pad(month)}`;
+};
+
+export interface CommissionClinicRow {
+  labId: string;
+  labName: string;
+  cases: number;
+  billed: number;
+  collected: number;
+  rate: number;
+  commission: number;
+}
+
+export interface CommissionPayout {
+  id: string;
+  personId: string;
+  periodKey: string;
+  periodStart: string;
+  periodEnd: string;
+  billed: number;
+  collected: number;
+  rate: number;
+  amount: number;
+  paidOn: string;
+  note?: string;
+  recordedBy?: string;
+  createdAt: string;
+}
+
+export interface CommissionPersonRow {
+  /** The period this row belongs to — lets a row carry its own period in a table. */
+  periodKey: string;
+  /** `null` groups every clinic with no partner: it can be billed, but never paid. */
+  personId: string | null;
+  personName: string;
+  /** "5%" for a person-wide rate, or "per clinic" when each clinic differs. */
+  rateLabel: string;
+  clinics: CommissionClinicRow[];
+  cases: number;
+  billed: number;
+  collected: number;
+  commission: number;
+  payout: CommissionPayout | null;
+  /** Commission earned but not yet handed over (can be negative after a refund). */
+  outstanding: number;
+}
+
+export interface CommissionPeriodBlock {
+  period: CommissionPeriod;
+  rows: CommissionPersonRow[];
+  totals: {
+    cases: number;
+    billed: number;
+    collected: number;
+    commission: number;
+    paid: number;
+    outstanding: number;
+  };
+}
+
+export interface CommissionInput {
+  invoices: Invoice[];
+  payments: PaymentRecord[];
+  refunds: AccountAdjustment[];
+  labs: DentalLab[];
+  persons: Person[];
+  assignments: Record<string, ClinicAssignment>;
+  payouts: CommissionPayout[];
+  periods: CommissionPeriod[];
+  /** `'all'` or a person id. */
+  personFilter?: string;
+}
+
+const dayOf = (value: string | undefined | null): string => (value || '').slice(0, 10);
+const inPeriod = (day: string, period: CommissionPeriod) =>
+  !!day && day >= period.start && day <= period.end;
+
+/** Payment types that are bookkeeping, not new money arriving at the lab. */
+const NOT_NEW_MONEY = new Set(['advance_allocation', 'advance_applied', 'adjustment']);
+
+export const buildCommission = (input: CommissionInput): CommissionPeriodBlock[] => {
+  const { invoices, payments, refunds, labs, persons, assignments, payouts, periods } = input;
+  const filter = input.personFilter && input.personFilter !== 'all' ? input.personFilter : null;
+  const labById = new Map(labs.map((lab) => [lab.id, lab]));
+
+  const payoutFor = (personId: string | null, periodKey: string): CommissionPayout | null =>
+    personId
+      ? (payouts.find((p) => p.personId === personId && p.periodKey === periodKey) ?? null)
+      : null;
+
+  return periods.map((period) => {
+    // One pass over the period's invoices and receipts, keyed by clinic.
+    const clinics = new Map<string, CommissionClinicRow>();
+    const touched = (labId: string, labName?: string): CommissionClinicRow => {
+      const existing = clinics.get(labId);
+      if (existing) return existing;
+      const row: CommissionClinicRow = {
+        labId,
+        labName: labById.get(labId)?.name || labName || 'Unknown clinic',
+        cases: 0,
+        billed: 0,
+        collected: 0,
+        rate: effectiveRate(labId, persons, assignments),
+        commission: 0,
+      };
+      clinics.set(labId, row);
+      return row;
+    };
+
+    for (const invoice of invoices) {
+      const day = dayOf(invoice.issue_date || invoice.created_at);
+      if (!inPeriod(day, period)) continue;
+      const row = touched(invoice.lab_id, invoice.lab_name);
+      row.cases += 1;
+      row.billed += invoice.final_amount || 0;
+    }
+
+    for (const payment of payments) {
+      if (NOT_NEW_MONEY.has(String(payment.payment_type ?? ''))) continue;
+      const day = dayOf(payment.payment_date);
+      if (!inPeriod(day, period)) continue;
+      const labId = payment.lab_id || '';
+      if (!labId) continue;
+      touched(labId, payment.lab_name).collected += payment.amount || 0;
+    }
+
+    for (const refund of refunds) {
+      if (refund.type !== 'refund') continue;
+      const day = dayOf(refund.date || refund.created_at);
+      if (!inPeriod(day, period)) continue;
+      if (!refund.lab_id) continue;
+      touched(refund.lab_id, refund.lab_name).collected -= refund.amount || 0;
+    }
+
+    for (const row of clinics.values()) {
+      row.commission = commissionFor(row.collected, row.rate);
+    }
+
+    // Group by partner.
+    const byPerson = new Map<string, CommissionPersonRow>();
+    for (const clinicRow of clinics.values()) {
+      const assignment = assignments[clinicRow.labId];
+      const personId = assignment?.personId ?? null;
+      const person = personId ? persons.find((p) => p.id === personId) : null;
+      const key = person?.id ?? '__unassigned__';
+      let row = byPerson.get(key);
+      if (!row) {
+        row = {
+          periodKey: period.key,
+          personId: person?.id ?? null,
+          personName: person?.name ?? 'Unassigned clinics',
+          rateLabel: person
+            ? person.rateScope === 'clinic'
+              ? 'per clinic'
+              : `${person.commissionRate}%`
+            : '—',
+          clinics: [],
+          cases: 0,
+          billed: 0,
+          collected: 0,
+          commission: 0,
+          payout: null,
+          outstanding: 0,
+        };
+        byPerson.set(key, row);
+      }
+      row.clinics.push(clinicRow);
+      row.cases += clinicRow.cases;
+      row.billed += clinicRow.billed;
+      row.collected += clinicRow.collected;
+      row.commission += clinicRow.commission;
+    }
+
+    const rows = [...byPerson.values()]
+      .filter((row) => (filter ? row.personId === filter : true))
+      .map((row) => {
+        const payout = payoutFor(row.personId, period.key);
+        return {
+          ...row,
+          payout,
+          outstanding: row.personId ? row.commission - (payout?.amount ?? 0) : 0,
+        };
+      })
+      .sort((a, b) => {
+        // Partners first, unassigned last; then by name.
+        if ((a.personId === null) !== (b.personId === null)) return a.personId === null ? 1 : -1;
+        return a.personName.localeCompare(b.personName);
+      });
+
+    const sum = (pick: (row: CommissionPersonRow) => number) =>
+      rows.reduce((total, row) => total + pick(row), 0);
+
+    return {
+      period,
+      rows,
+      totals: {
+        cases: sum((r) => r.cases),
+        billed: sum((r) => r.billed),
+        collected: sum((r) => r.collected),
+        commission: sum((r) => r.commission),
+        paid: sum((r) => r.payout?.amount ?? 0),
+        outstanding: sum((r) => r.outstanding),
+      },
+    };
+  });
+};
+
+// ───────────────────────────────────────────────────────────── payouts (writes)
+
+const toPayout = (row: any): CommissionPayout => ({
+  id: row.id,
+  personId: row.personId,
+  periodKey: row.periodKey,
+  periodStart: row.periodStart,
+  periodEnd: row.periodEnd,
+  billed: Number(row.billed ?? 0),
+  collected: Number(row.collected ?? 0),
+  rate: Number(row.rate ?? 0),
+  amount: Number(row.amount ?? 0),
+  paidOn: row.paidOn,
+  note: row.note,
+  recordedBy: row.recordedBy,
+  createdAt: row.createdAt,
+});
+
+export const loadPayouts = (): CommissionPayout[] => {
+  try {
+    return commissionPayoutsRepo.all().map(toPayout);
+  } catch {
+    // Before the engine is ready there is nothing to read; an empty statement is
+    // the honest answer, and the tab renders its empty state instead of crashing.
+    return [];
+  }
+};
+
+export interface RecordPayoutInput {
+  personId: string;
+  personName: string;
+  period: CommissionPeriod;
+  rate: number;
+  billed: number;
+  collected: number;
+  /** Commission at the time of payout; the stored snapshot. */
+  commission: number;
+  /** What is actually being handed over (may differ from the computed figure). */
+  amount: number;
+  paidOn: string;
+  note?: string;
+  actor?: string;
+}
+
+export const recordPayout = (input: RecordPayoutInput): CommissionPayout => {
+  const amount = Math.round(Number(input.amount));
+  if (!Number.isFinite(amount) || amount < 0) {
+    throw new Error('Payout amount must be a positive number.');
+  }
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(input.paidOn)) {
+    throw new Error('Payout date must be a date (YYYY-MM-DD).');
+  }
+  const existing = (() => {
+    try {
+      return commissionPayoutsRepo.byPersonPeriod(input.personId, input.period.key);
+    } catch {
+      return undefined;
+    }
+  })();
+  if (existing) {
+    throw new Error(`${input.personName} is already recorded as paid for ${input.period.label}.`);
+  }
+
+  const row = commissionPayoutsRepo.insert({
+    personId: input.personId,
+    periodKey: input.period.key,
+    periodStart: input.period.start,
+    periodEnd: input.period.end,
+    billed: Math.round(input.billed),
+    collected: Math.round(input.collected),
+    rate: input.rate,
+    amount,
+    paidOn: input.paidOn,
+    note: input.note?.trim() || null,
+    recordedBy: input.actor ?? 'System',
+    createdAt: new Date().toISOString(),
+  });
+
+  try {
+    auditRepo.log({
+      actor: input.actor ?? 'System',
+      action: 'commission.payout.recorded',
+      entity_type: 'commission_payout',
+      entity_id: row.id,
+      entity_ref: `${input.personName} · ${input.period.key}`,
+      notes: input.note?.trim() || undefined,
+      new_state: {
+        person_id: input.personId,
+        period_key: input.period.key,
+        period_start: input.period.start,
+        period_end: input.period.end,
+        billed: Math.round(input.billed),
+        collected: Math.round(input.collected),
+        rate: input.rate,
+        amount,
+        paid_on: input.paidOn,
+      },
+    });
+  } catch {
+    // The audit trail must never be the reason a recorded payment disappears.
+  }
+
+  return toPayout(row);
+};
+
+export const removePayout = (input: { id: string; actor?: string; reason?: string }): void => {
+  const before = commissionPayoutsRepo.byId(input.id);
+  commissionPayoutsRepo.delete(input.id);
+  try {
+    auditRepo.log({
+      actor: input.actor ?? 'System',
+      action: 'commission.payout.removed',
+      entity_type: 'commission_payout',
+      entity_id: input.id,
+      entity_ref: before ? `${before.personId} · ${before.periodKey}` : input.id,
+      reason: input.reason || 'payout_reopened',
+      old_state: before
+        ? { amount: before.amount, paid_on: before.paidOn, period_key: before.periodKey }
+        : undefined,
+    });
+  } catch {
+    // See above: the removal already happened and must not be half-undone.
+  }
+};
+
+/** Total commission paid to a partner across the periods on screen. */
+export const paidFor = (blocks: CommissionPeriodBlock[], personId: string): number =>
+  blocks.reduce(
+    (total, block) =>
+      total + (block.rows.find((row) => row.personId === personId)?.payout?.amount ?? 0),
+    0,
+  );

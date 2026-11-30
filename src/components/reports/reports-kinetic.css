@@ -1,0 +1,45 @@
+/*
+ * reports-kinetic.css — phase 5: Analytics & Reports.
+ *
+ * Scoped to `.ds-reports` (ReportsView, the module root) plus `.rep-surface`,
+ * which is the one hook that has to survive a portal: the Daily Report's clinic
+ * drill-down is a full-page dialog rendered into <body>, so a rule that only
+ * matched inside `.ds-reports` would leave that dialog on the old slate scale.
+ *
+ * The module's five tabs do not all need this layer. Insights and Partners /
+ * Commission already wear the deck tokens (`ds-plane`, `ds-daystrip`, `ds-num`),
+ * and the ledger was migrated with Billing. What was left behind was the
+ * statement toolbar, the monthly statement cards, the voucher archive, the
+ * payments register and the daily sheet — four screens assembled from raw
+ * `slate-*` utilities, where "the surface" was three different whites and the
+ * rules around them came in four greys.
+ *
+ * The plate, the hairline ladder and the field shape are the same ones Billing
+ * uses, so they are declared once in `theme/module-surface.css` rather than
+ * copied again here. Two things are genuinely this module's: the well a
+ * segmented control sits in, and the print pin below.
+ *
+ * Nothing here touches behaviour. Role gates, the month-end write path, the
+ * amber / rose confirmations and the `DELETE` / `PURGE` typed-token gates live in
+ * the components and are unchanged.
+ */
+
+/* The well a segmented control sits in. It is an inset, not a second card, so it
+   is scoped to the toolbar and never reaches a table. */
+.ds-reports .rep-bar .bg-slate-100 {
+  background-color: var(--ms-well);
+}
+
+/* ── Paper ──────────────────────────────────────────────────────────────────
+ * The daily sheet and the statements are printed. The `--ms-*` tokens are
+ * theme-aware, and paper is always white with a slate rule — so the print path
+ * is pinned here rather than left to whichever theme was on screen.
+ */
+@media print {
+  .rep-bar,
+  .rep-surface {
+    background: #ffffff !important;
+    border-color: #cbd5e1 !important;
+    box-shadow: none !important;
+  }
+}

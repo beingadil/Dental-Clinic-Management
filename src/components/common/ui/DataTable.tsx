@@ -320,9 +320,11 @@ function DataTableInner<T>({
                   data-index={windowed ? dataIndex : undefined}
                   aria-rowindex={windowed ? dataIndex + 2 : undefined}
                   onClick={onRowClick ? () => onRowClick(row) : undefined}
-                  className={`${onRowClick ? 'cursor-pointer' : ''} hover:bg-slate-50/80 transition-colors ${rowClassName?.(row) ?? ''} ${
-                    isSelected ? 'bg-indigo-50/40' : ''
-                  }`}
+                  /* v3: `.ds-data-row` owns the hover, the selected tint and the
+                     row height (from --ds-row-h), so a table's rhythm follows
+                     the density switch instead of a per-view py-2. */
+                  data-selected={isSelected || undefined}
+                  className={`ds-data-row ${onRowClick ? 'cursor-pointer' : ''} ${rowClassName?.(row) ?? ''}`}
                 >
                   {selection && (
                     <td className="py-2 px-3">

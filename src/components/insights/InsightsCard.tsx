@@ -14,21 +14,27 @@ interface Props {
   drillLabel?: string;
   /** Stagger index for the entrance choreography. */
   index?: number;
-  /** Paint the coloured bloom behind this card's content. */
+  /** Kept in the API so callers do not change; the glow itself is gone. */
   glow?: boolean;
 }
 
 /**
- * The Insight card.
+ * The Insight card, on the flat language.
  *
- * A machined outer tray, a single pane of glass inside it, and an editorial
- * header. The tray owns the rim and the lift; the pane owns the one blur. No
- * child may add a second backdrop-filter — that is the nested-blur rule this
- * app learned the expensive way.
+ * WHAT CHANGED AND WHY
+ * This used to be a machined tray with a glass pane inside it, a backdrop blur
+ * per card and a coloured bloom behind the content. On a board with ten cards
+ * that was ten blur layers re-rasterizing under a scroll, ten blooms competing
+ * with the accent colour, and a "spotlight" card that was a different material
+ * from its neighbours — three ways of saying "this one matters" before the
+ * reader had read a single number.
  *
- * The spotlight tone is theme-adaptive: tinted periwinkle glass in light (the
- * operator rejected a black card sitting in a white room), deep navy in dark.
- * Both readings use token ink, so the contrast gates grade the real pairing.
+ * Now every card is the same plane, and the only emphasis is a 2px accent rule
+ * under the title, in the card's own series colour. The colour identifies the
+ * series on the chart; it is not decoration and not elevation.
+ *
+ * The drill arrow stays exactly where it was, with the same accessible name, so
+ * "view the records behind this number" is still one predictable control.
  */
 export const InsightsCard: React.FC<Props> = ({
   title,
@@ -42,54 +48,50 @@ export const InsightsCard: React.FC<Props> = ({
   onDrill,
   drillLabel = 'records',
   index = 0,
-  glow = false,
 }) => {
-  const spotlight = tone === 'spotlight';
-
   const style = {
     '--insight-accent': accent,
     '--insight-i': index,
   } as React.CSSProperties;
 
   return (
-    <div className={`insight-rise group relative h-full ${className}`} style={style} data-tone={tone}>
-      <div className="insight-tray">
-        <section
-          className={`insight-core relative flex h-full flex-col overflow-hidden rounded-[25px] bg-ds-surface/80 ${
-            spotlight ? 'insight-core--spotlight' : ''
-          }`}
-        >
-          {glow && <div aria-hidden className="insight-card-glow" />}
+    <section
+      className={`ds-plane insight-rise flex h-full flex-col overflow-hidden ${className}`}
+      style={style}
+      data-tone={tone}
+    >
+      <header className="flex items-start justify-between gap-3 px-5 pb-2 pt-4">
+        <div className="min-w-0">
+          <span
+            aria-hidden
+            className="insight-accent-bar"
+            style={{ backgroundColor: 'var(--insight-accent)' }}
+          />
+          <h3 className="text-[13px] font-bold leading-tight tracking-[-0.01em] text-ds-ink">
+            {title}
+          </h3>
+          {subtitle && (
+            <p className="mt-0.5 text-[10.5px] font-semibold text-ink-muted">{subtitle}</p>
+          )}
+        </div>
 
-          <header className="relative z-[1] flex items-start justify-between gap-3 px-5 pb-2 pt-4">
-            <div className="min-w-0">
-              <h3 className="text-[13px] font-bold leading-tight tracking-[-0.01em] text-ds-ink">
-                {title}
-              </h3>
-              {subtitle && (
-                <p className="mt-0.5 text-[10.5px] font-semibold text-ink-muted">{subtitle}</p>
-              )}
-            </div>
+        {action ??
+          (onDrill ? (
+            <button
+              type="button"
+              onClick={onDrill}
+              aria-label={`View ${drillLabel} behind ${title}`}
+              title={`View ${drillLabel}`}
+              className="insight-drill text-ds-accent"
+            >
+              <ArrowUpRight className="h-[15px] w-[15px]" strokeWidth={1.7} aria-hidden />
+            </button>
+          ) : null)}
+      </header>
 
-            {action ??
-              (onDrill ? (
-                <button
-                  type="button"
-                  onClick={onDrill}
-                  aria-label={`View ${drillLabel} behind ${title}`}
-                  title={`View ${drillLabel}`}
-                  className="insight-drill text-ds-accent"
-                >
-                  <ArrowUpRight className="h-[15px] w-[15px]" strokeWidth={1.7} aria-hidden />
-                </button>
-              ) : null)}
-          </header>
-
-          <div className={`relative z-[1] flex min-h-0 flex-1 flex-col px-5 pb-5 pt-1 ${contentClassName}`}>
-            {children}
-          </div>
-        </section>
+      <div className={`flex min-h-0 flex-1 flex-col px-5 pb-5 pt-1 ${contentClassName}`}>
+        {children}
       </div>
-    </div>
+    </section>
   );
 };

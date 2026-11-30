@@ -40,11 +40,15 @@ export const ReportsView: React.FC<ReportsViewProps> = ({ activeTab }) => {
   const [viewSlipCase, setViewSlipCase] = useState<any>(null);
 
   return (
-    <div className="space-y-6 billing-module no-scrollbar">
+    <div className="ds-reports space-y-6 billing-module no-scrollbar">
       {/* Insight carries its own header band — period, controls and board — so
           the module title above it would print a second page title and strand
           the board under two competing headings. The other tabs keep it. */}
-      {activeTab !== 'insights' && (
+      {/* The two migrated registers and the Insight board now carry their own
+          titles (the shared ReportShell), so the module header above them was a
+          second heading saying a shorter version of the same thing. The ledger
+          keeps it: it has no shell title of its own. */}
+      {!['insights', 'payments', 'statements'].includes(activeTab) && (
         <PageHeader
           title="Analytics & Reports"
           subtitle="Business intelligence, clinic balances, payments register, audit trail & monthly statement archives"

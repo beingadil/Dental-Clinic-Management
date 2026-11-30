@@ -320,7 +320,7 @@ export const DailyReportView: React.FC = () => {
     <div className="space-y-4 print-page">
       {/* Controls — screen only. The printed sheet carries the window in its
           own header instead. */}
-      <div className="bg-white p-3 rounded-xl border border-slate-200 shadow-2xs flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+      <div className="rep-bar bg-white p-3 rounded-xl border border-slate-200 shadow-2xs flex flex-col sm:flex-row sm:items-center justify-between gap-3">
         <div className="flex flex-wrap items-center gap-2">
           {/* ---- What's included — the operator's on/off list, FIRST in the
               list: decide here what the sheet and the PDF carry. `units`
@@ -420,7 +420,7 @@ export const DailyReportView: React.FC = () => {
       {/* ============ PRINTED SHEET ============ */}
       <div className="space-y-4 print-flow">
         {/* Sheet header — the printed document's own title block. */}
-        <div className="bg-white rounded-2xl border border-slate-200 shadow-2xs p-5">
+        <div className="rep-surface bg-white rounded-2xl border border-slate-200 shadow-2xs p-5">
           <div className="flex items-start justify-between gap-4 flex-wrap">
             <div>
               <h2 className="text-base font-bold text-slate-900">Daily Lab Report</h2>
@@ -437,7 +437,7 @@ export const DailyReportView: React.FC = () => {
 
         {/* Production sheet — the "Cases" reading of the window. */}
         {pane === 'sheet' && (
-        <div className="bg-white rounded-2xl border border-slate-200 shadow-2xs overflow-hidden">
+        <div className="rep-surface bg-white rounded-2xl border border-slate-200 shadow-2xs overflow-hidden">
           <div className="p-4 border-b border-slate-200 flex items-center justify-between bg-slate-50/50 gap-3 flex-wrap">
             <div className="flex items-center gap-2">
               <h3 className="text-xs font-bold uppercase tracking-wider text-slate-700">
@@ -479,7 +479,7 @@ export const DailyReportView: React.FC = () => {
             every figure to that treatment, which is the question this reading
             exists to answer. */}
         {pane === 'clinic' && (
-        <div className="bg-white rounded-2xl border border-slate-200 shadow-2xs overflow-hidden">
+        <div className="rep-surface bg-white rounded-2xl border border-slate-200 shadow-2xs overflow-hidden">
           <div className="p-4 border-b border-slate-200 flex items-center justify-between bg-slate-50/50 gap-3 flex-wrap">
             <div className="flex items-center gap-2 flex-wrap">
               <h3 className="text-xs font-bold uppercase tracking-wider text-slate-700">
@@ -570,7 +570,7 @@ export const DailyReportView: React.FC = () => {
         maxWidth="max-w-full"
         /* The drill-down is a page, not a peek. Filling the viewport keeps the
            stats, the case table and its pager together; only the rows scroll. */
-        cardClassName="h-[calc(100dvh-1.5rem)] md:h-[calc(100dvh-3rem)] flex flex-col"
+        cardClassName="rep-surface ms-sheet h-[calc(100dvh-1.5rem)] md:h-[calc(100dvh-3rem)] flex flex-col"
         bodyClassName="flex-1 min-h-0 flex flex-col"
         header={
           <div className="min-w-0">

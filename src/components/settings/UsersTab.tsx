@@ -55,15 +55,15 @@ export const UsersTab: React.FC = () => {
 
   return (
     <>
-      <div className="bg-white rounded-3xl border border-slate-200 shadow-xs p-6 space-y-6">
-        <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4 pb-4 border-b border-slate-100">
-          <div className="flex items-center gap-2.5">
-            <div className="p-2.5 bg-indigo-50 text-indigo-600 rounded-2xl">
+      <div className="ms-panel p-6 space-y-6">
+        <header className="set-tab-head flex-col sm:flex-row sm:items-start justify-between">
+          <div className="flex items-start gap-3 min-w-0">
+            <span className="set-tab-icon">
               <Users className="w-5 h-5" />
-            </div>
-            <div>
-              <h2 className="text-base font-bold text-slate-900">System User Accounts</h2>
-              <p className="text-xs text-slate-500">Only Admins can register new laboratory personnel or manage credentials</p>
+            </span>
+            <div className="min-w-0">
+              <h2 className="set-tab-title">System User Accounts</h2>
+              <p className="set-tab-sub">Register laboratory personnel, assign roles and scope what each account can open.</p>
             </div>
           </div>
 
@@ -78,16 +78,18 @@ export const UsersTab: React.FC = () => {
             <UserPlus className="w-4 h-4" />
             <span>Add New User</span>
           </button>
-        </div>
+        </header>
 
         <TransientBanner message={userMsg} />
 
         {/* RBAC v4: roles — built-ins locked, custom roles editable. */}
-        <div className="rounded-2xl border border-slate-200 bg-slate-50/60 p-4">
-          <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 mb-3">
-            <div>
-              <p className="font-bold text-slate-800 text-xs">Roles</p>
-              <p className="text-[10px] text-slate-500">Built-in roles are fixed. Create custom roles with their own default ticks, then assign them to users.</p>
+        <section className="set-section">
+          <h3 className="set-section-title">Roles</h3>
+          <p className="set-section-hint">Built-in roles are fixed. Create custom roles with their own default ticks, then assign them to users.</p>
+          <div className="set-inset space-y-3">
+          <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+            <div className="text-[11px] font-semibold text-ds-muted">
+              Roles in use on this workstation
             </div>
             <button
               onClick={() => setRoleModal({ mode: 'add', name: '', description: '', perms: [] })}
@@ -135,7 +137,8 @@ export const UsersTab: React.FC = () => {
               );
             })}
           </div>
-        </div>
+          </div>
+        </section>
 
         {/* DataTable owns the header row, the row hover, the divide and the
             horizontal-scroll wrapper. It renders a BARE table on purpose — the card

@@ -378,12 +378,26 @@ export const BackupTab: React.FC<{
         .join(' \u00b7 ')
     : '';
 
-  return (      <div className="bg-white rounded-3xl border border-slate-200 shadow-xs p-6 space-y-5">
+  return (      <div className="ms-panel p-6">
+      {/* Same header + section rhythm as Application Defaults. */}
+      <header className="set-tab-head">
+        <span className="set-tab-icon">
+          <Database className="w-5 h-5" />
+        </span>
+        <div className="min-w-0">
+          <h2 className="set-tab-title">Database &amp; Backup</h2>
+          <p className="set-tab-sub">
+            Export a portable copy of the local database, restore one, and check that saves are landing.
+          </p>
+        </div>
+      </header>
+
+      <div className="set-stack space-y-4">
       {/* DIAGNOSTICS — collapsed by default so the primary actions (export,
           import, restore) stay in view. Three separate cards stacked here made
           the page look like a dashboard of warnings; a single toggle keeps the
           diagnostics one click away without crowding the actions. */}
-      <details className="group rounded-2xl border border-slate-200 bg-slate-50/60">
+      <details className="group set-inset-flush">
         <summary className="flex items-center justify-between gap-3 px-4 py-3 cursor-pointer select-none list-none [&::-webkit-details-marker]:hidden">
           <div className="flex items-center gap-2.5">
             <Database className="w-4 h-4 text-indigo-600 shrink-0" />
@@ -433,7 +447,7 @@ export const BackupTab: React.FC<{
 
       <div className="grid grid-cols-1 md:grid-cols-2 gap-6">
         {/* Export */}
-        <div className="p-6 bg-slate-50 border border-slate-200 rounded-2xl space-y-4 flex flex-col justify-between">
+        <div className="set-inset space-y-4 flex flex-col justify-between">
           <div className="space-y-3">
             <div className="flex items-center justify-between">
               <div className="flex items-center gap-2 text-indigo-600 font-bold text-xs uppercase tracking-wider">
@@ -495,7 +509,7 @@ export const BackupTab: React.FC<{
         </div>
 
         {/* Import / Restore */}
-        <div className="p-6 bg-slate-50 border border-slate-200 rounded-2xl space-y-4 flex flex-col justify-between">
+        <div className="set-inset space-y-4 flex flex-col justify-between">
           <div className="space-y-3">
             <div className="flex items-center justify-between">
               <div className="flex items-center gap-2 text-ink-success font-bold text-xs uppercase tracking-wider">
@@ -735,6 +749,7 @@ export const BackupTab: React.FC<{
             </table>
           </div>
         )}
+      </div>
       </div>
   );
 };

@@ -296,7 +296,7 @@ export const BillingView: React.FC = () => {
   };
 
   return (
-    <div className="space-y-6 billing-module no-scrollbar">
+    <div className="ds-billing space-y-6 billing-module no-scrollbar">
       
       {/* Module Title and Unified Action Buttons Header */}
       <PageHeader
@@ -402,7 +402,7 @@ export const BillingView: React.FC = () => {
               because every other table in the app already sits inside a card its
               view owns and adopting it card-in-card doubled the hairline, the shadow
               and fought the radius. The card stays here, where it always was. */}
-          <div className="ds-glass-card rounded-2xl overflow-hidden">
+          <div className="bill-plate ds-glass-card overflow-hidden">
           <DataTable<BillingVoucher>
             data={visibleVouchers}
             rowKey={(v) => v.id}

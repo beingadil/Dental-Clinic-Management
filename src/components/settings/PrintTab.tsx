@@ -61,18 +61,20 @@ export const PrintTab: React.FC = () => {
   };
 
   return (
-    <div className="bg-white rounded-3xl border border-slate-200 shadow-xs p-6 space-y-5">
-      <div className="flex items-center gap-2.5 pb-3 border-b border-slate-100">
-        <div className="p-2.5 bg-slate-100 text-slate-600 rounded-2xl">
+    <div className="ms-panel p-6">
+      <header className="set-tab-head">
+        <span className="set-tab-icon">
           <Printer className="w-5 h-5" />
+        </span>
+        <div className="min-w-0">
+          <h2 className="set-tab-title">Print &amp; Documents</h2>
+          <p className="set-tab-sub">
+            Page layout and the section list for every printed invoice, job slip, receipt and statement. The invoice print dialog edits the same stored list.
+          </p>
         </div>
-        <div>
-          <h2 className="text-base font-bold text-slate-900">Print &amp; Documents</h2>
-          <p className="text-xs text-slate-500">Global page layout plus the section list for every printed invoice, job slip, receipt and statement. The invoice print dialog edits the same stored list.</p>
-        </div>
-      </div>
+      </header>
 
-      <form onSubmit={handleSavePrintSettings} className="space-y-5">
+      <form onSubmit={handleSavePrintSettings} className="set-stack space-y-5">
         <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
           <div>
             <label className="block text-xs font-bold text-slate-700 mb-1">Paper Size</label>
@@ -221,7 +223,7 @@ export const PrintTab: React.FC = () => {
         </PreviewFrame>
 
         <div className="pt-4 border-t border-slate-100 space-y-4">
-          <h3 className="text-xs font-bold text-slate-800 uppercase tracking-wider">Logo on Printed Documents</h3>
+          <h3 className="set-section-title">Logo on Printed Documents</h3>
           <label className="flex items-center gap-2 cursor-pointer select-none">
             <input
               type="checkbox"
@@ -260,7 +262,7 @@ export const PrintTab: React.FC = () => {
 
         <div className="pt-4 border-t border-slate-100 space-y-3">
           <div className="flex flex-wrap items-center justify-between gap-2">
-            <h3 className="text-xs font-bold text-slate-800 uppercase tracking-wider">
+            <h3 className="set-section-title">
               Document Content — What Prints
             </h3>
             <span className="text-[10px] font-semibold text-slate-500">Saved automatically</span>

@@ -88,7 +88,20 @@ export const UpdatesTab: React.FC = () => {
         : 'bg-emerald-100 text-emerald-700';
 
   return (
-    <div className="space-y-6">
+    <div className="ms-panel p-6">
+      <header className="set-tab-head">
+        <span className="set-tab-icon">
+          <ArrowUpCircle className="w-5 h-5" />
+        </span>
+        <div className="min-w-0">
+          <h2 className="set-tab-title">Software Updates</h2>
+          <p className="set-tab-sub">
+            Version status, the installer, and the record of what each update actually did.
+          </p>
+        </div>
+      </header>
+
+      <div className="set-stack space-y-4">
       {/* Status card */}
       <div className={`rounded-2xl border p-6 ${statusTone}`}>
         <div className="flex items-start justify-between gap-4">
@@ -187,8 +200,8 @@ export const UpdatesTab: React.FC = () => {
       {updateHistory.length > 0 ? (
         <div className="pt-2">
           <div className="flex items-center gap-2 mb-3">
-            <History className="w-4 h-4 text-slate-500" />
-            <h3 className="text-xs font-bold text-slate-800 uppercase tracking-wider">Update history</h3>
+            <History className="w-4 h-4 text-ink-muted" />
+            <h3 className="set-section-title">Update history</h3>
           </div>
           <ol className="relative border-l border-slate-200 ml-2 space-y-3">
             {updateHistory.slice(0, 8).map((h, i) => (
@@ -227,8 +240,9 @@ export const UpdatesTab: React.FC = () => {
           </ol>
         </div>
       ) : (
-        <p className="text-[11px] text-slate-500 border-t border-slate-100 pt-3">No update activity recorded yet.</p>
+        <p className="text-[11px] text-ds-muted border-t border-ds-line pt-3">No update activity recorded yet.</p>
       )}
+      </div>
     </div>
   );
 };

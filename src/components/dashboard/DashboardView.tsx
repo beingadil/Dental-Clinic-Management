@@ -318,14 +318,28 @@ const [pendingShade, setPendingShade] = React.useState<string | null>(null);
   }));
 
   return (
-    <div className={`ds-ambient space-y-4 pb-10 ds-density-${density}`} data-purpose="dashboard">
-      <GreetingHeader userName={user?.name || 'there'} onNewCase={onOpenNewCaseModal} />
+    <div className={`ds-ambient ds-deck space-y-4 pb-10 ds-density-${density}`} data-purpose="dashboard">
+      <GreetingHeader
+        userName={user?.name || 'there'}
+        onNewCase={onOpenNewCaseModal}
+        activeCases={metrics.kpis.activeCases}
+        inProduction={metrics.kpis.inProduction}
+        clinicCount={metrics.clinicCount}
+        totalCases={cases.length}
+      />
 
       {/* Update notice: install a new version and restart from here without
           leaving the dashboard. Silent until there is something to do. */}
       <UpdatePill />
 
-      <KpiCards kpis={metrics.kpis} onGo={setCurrentView} />
+      <KpiCards
+        kpis={metrics.kpis}
+        onGo={setCurrentView}
+        totalCases={cases.length}
+        upcomingCount={metrics.upcoming.length}
+        billed={metrics.kpis.totalBilled}
+        collected={metrics.kpis.totalCollected}
+      />
 
       {/* Panels are measured and packed into equal-height columns (see
           useMasonry.ts) rather than left to CSS columns, which only

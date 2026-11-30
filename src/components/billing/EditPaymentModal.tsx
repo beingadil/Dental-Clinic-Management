@@ -117,6 +117,7 @@ export const EditPaymentModal: React.FC<EditPaymentModalProps> = ({
       open={isOpen}
       onClose={onClose}
       label="Edit Payment Voucher"
+      cardClassName="bill-surface"
       header={<span className="font-bold text-base">Edit Payment Voucher</span>}
       footer={
         <div className="flex items-center justify-between gap-2">

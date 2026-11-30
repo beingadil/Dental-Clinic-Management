@@ -6,6 +6,7 @@ import { DatePickerRange, todayISO } from '../common/DatePickerRange';
 import { getTodayStr } from '../../utils/dateUtils';
 import { formatDoctorName } from '../../utils/doctorName';
 import { EmptyState, DataTable } from '../common/ui';
+import { ReportShell } from '../reports/ReportShell';
 import { ClinicFilter } from '../common/ui/ClinicFilter';
 import { formatPKR } from '../../services/financeDomain';
 import { saveFile } from '../../lib/saveFile';
@@ -519,7 +520,7 @@ const [assignments] = useState(() => loadAssignments());
           is room and the controls drop to their own line when there is not —
           which is what happens the moment a clinic filter and two export
           buttons are added to it. */}
-      <div className="flex flex-col sm:flex-row sm:items-center sm:flex-wrap justify-between gap-3 bg-white p-3 rounded-xl border border-slate-200 shadow-2xs">
+      <div className="rep-bar flex flex-col sm:flex-row sm:items-center sm:flex-wrap justify-between gap-3 bg-white p-3 rounded-xl border border-slate-200 shadow-2xs">
         <div className="flex shrink-0 items-center gap-1.5 bg-slate-100 p-1 rounded-xl">
           <button
             onClick={() => setActiveSubTab('monthly')}
@@ -686,15 +687,39 @@ const [assignments] = useState(() => loadAssignments());
       {/* Sub-Tab 3: Daily Lab Report — the end-of-day production sheet. */}
       {activeSubTab === 'daily' && <DailyReportView />}
       {activeSubTab === 'partners' && <PartnersTab />}
-      {activeSubTab === 'commission' && <CommissionTab />}
+      {activeSubTab === 'commission' && (
+        <CommissionTab onOpenPartners={() => setActiveSubTab('partners')} />
+      )}
 
       {/* Sub-Tab 1: Monthly Breakdown */}
       {activeSubTab === 'monthly' && (
+        <ReportShell
+          title="Monthly statement of account"
+          description="Every figure dated to the month the money moved. Each month's closing balance carries into the next month's opening balance."
+          scope={[
+            { label: 'Period', value: statementPeriodLabel(displayedBlocks) },
+            {
+              label: 'Clinics',
+              value: excludedLabIds.length
+                ? `${selectedLabIds.length} of ${statementClinics.length}`
+                : `All ${statementClinics.length}`,
+            },
+            { label: 'Months covered', value: String(statementTotals.months) },
+            {
+              label: 'Person',
+              value:
+                personFilter === 'all'
+                  ? 'All persons'
+                  : persons.find((p) => p.id === personFilter)?.name ?? 'Selected person',
+            },
+            { label: 'Billed', value: formatPKR(statementTotals.billed) },
+          ]}
+        >
         <div className="space-y-4">
           {/* The whole statement in one line, so the scope is visible before
               any month is read. */}
           {displayedBlocks.length > 0 && (
-            <div className="grid grid-cols-2 md:grid-cols-5 overflow-hidden rounded-xl border border-slate-200 bg-white shadow-2xs divide-x divide-y md:divide-y-0 divide-slate-200">
+            <div className="rep-surface grid grid-cols-2 md:grid-cols-5 overflow-hidden rounded-xl border border-slate-200 bg-white shadow-2xs divide-x divide-y md:divide-y-0 divide-slate-200">
               <Stat label="Months" value={String(statementTotals.months)} />
               <Stat label="Clinics" value={String(statementTotals.clinics)} />
               <Stat label="Billed" value={formatPKR(statementTotals.billed)} />
@@ -763,7 +788,7 @@ const [assignments] = useState(() => loadAssignments());
             displayedBlocks.map((block) => {
               const t = block.totals;
               return (
-                <div key={block.month} className="bg-white rounded-xl border border-slate-200 overflow-hidden shadow-2xs">
+                <div key={block.month} className="rep-surface bg-white rounded-xl border border-slate-200 overflow-hidden shadow-2xs">
                 <div className="flex items-baseline gap-2 px-5 pt-4 pb-1">
                   <h3 className="text-sm font-bold text-slate-900">
                     {formatMonthLabel(block.month)}
@@ -826,11 +851,12 @@ const [assignments] = useState(() => loadAssignments());
             })
           )}
         </div>
+        </ReportShell>
       )}
 
       {/* Sub-Tab 2: Saved Vouchers */}
       {activeSubTab === 'vouchers' && (
-        <div className="bg-white rounded-xl border border-slate-200 overflow-hidden shadow-2xs">
+        <div className="rep-surface bg-white rounded-xl border border-slate-200 overflow-hidden shadow-2xs">
           {/* Shared primitive owns the header row, the row hover, the divide and
               the scroll wrapper; the card above stays here. Its cells already
               used the default padding, so no column carries any. */}

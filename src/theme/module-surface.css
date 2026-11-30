@@ -1,0 +1,255 @@
+/*
+ * module-surface.css — the material Billing, the General Ledger, Analytics &
+ * Reports and the Catalog share: one plate per table, three neutral hairline
+ * levels, one field shape.
+ *
+ * Three hooks are the generic way in, for a module that does not want a hook of
+ * its own: `.ms-panel` is the plate (border, two-stop gradient, rim + drop
+ * shadow, 16px radius), `.ms-surface` is the contract for the controls inside a
+ * plate (fills, borders, row dividers, 2px emphasis rules, field shape and focus
+ * ring), and `.ms-sheet` is the material for a surface that COVERS something —
+ * opaque by definition, so it cannot be assembled out of the translucent plate
+ * tokens by accident. The Catalog is built entirely on those hooks; Billing and
+ * Reports predate them and are listed by their own hook names, unchanged.
+ *
+ * Those rules were written twice — in billing-kinetic.css (phase 4) and again,
+ * nearly line for line, in reports-kinetic.css (phase 5) — because the two
+ * modules shipped a week apart, and the copies had already started to drift: the
+ * reports copy grew a slate-900 emphasis rule the billing copy never learned.
+ * Two definitions of "what a table is" is one too many, so the shared half lives
+ * here, once. Each module layer keeps only what is its own: the ledger's insets
+ * and strip, the accent tint on billing's indigo chips, the print pin in Reports.
+ *
+ * The selector lists name the module hooks instead of inventing one shared class
+ * and rewriting markup. That makes this a pure move: every rule still matches the
+ * element it matched before, at the specificity it had before — so a
+ * module-scoped hook still outranks `.dark .ds-glass-card`, and the portal-only
+ * hooks stay single-class. Nothing renders differently.
+ *
+ * Tokens are global rather than scoped for the same reason both originals were:
+ * the billing dialogs and the reports drill-down portal to <body>, where a scoped
+ * custom property would resolve to nothing exactly where it is needed most.
+ */
+
+:root {
+  --ms-plate: color-mix(in srgb, var(--ds-surface) 92%, transparent);
+  --ms-plate-soft: color-mix(in srgb, var(--ds-surface) 78%, transparent);
+  --ms-well: color-mix(in srgb, var(--ds-surface-sunken) 66%, transparent);
+  --ms-hair: var(--ds-line);
+  /* Three levels, all neutral: the plate's own border, the divider between rows
+     (a step fainter), and the two-pixel rule that carries a totals row (a step
+     stronger). A tinted "strong" reads as an accent stroke, which is exactly what
+     the command-deck pass removes. */
+  --ms-hair-faint: color-mix(in srgb, var(--ds-line) 58%, transparent);
+  --ms-hair-strong: color-mix(in srgb, var(--ds-ink) 26%, var(--ds-line));
+  --ms-rim: color-mix(in srgb, #ffffff 55%, transparent);
+  --ms-shadow: 0 1px 0 0 var(--ms-rim) inset,
+               0 18px 40px -34px color-mix(in srgb, var(--ds-ink) 32%, transparent);
+  /* Sheet: the covering material. Both stops are opaque — that is the whole
+     contract, so a sheet can never be built out of `--ms-plate-soft` again. The
+     optional wash is the only per-surface knob; it is an image layer, never the
+     fill. */
+  --ms-sheet: var(--ds-surface);
+  --ms-sheet-foot: color-mix(in srgb, var(--ds-surface) 92%, var(--ds-surface-sunken));
+  --ms-sheet-wash: none;
+}
+
+.dark {
+  --ms-plate: color-mix(in srgb, var(--ds-surface) 94%, transparent);
+  --ms-plate-soft: color-mix(in srgb, var(--ds-surface) 76%, transparent);
+  --ms-well: color-mix(in srgb, var(--ds-surface-sunken) 72%, transparent);
+  --ms-hair-faint: color-mix(in srgb, var(--ds-line) 72%, transparent);
+  --ms-hair-strong: color-mix(in srgb, var(--ds-ink) 34%, var(--ds-line));
+  --ms-rim: color-mix(in srgb, #ffffff 8%, transparent);
+  --ms-shadow: 0 1px 0 0 var(--ms-rim) inset,
+               0 22px 46px -36px rgba(0, 0, 0, 0.9);
+}
+
+/* ── Plates ─────────────────────────────────────────────────────────────────
+ * One plate per table: the invoices register, the ledger's filter console, a
+ * report's toolbar and every month block, voucher archive and summary strip.
+ * `.blm-pane` is the two adjustment dialogs' self-built card — it brings its own
+ * radius, so it takes the plate's border and shadow without the module radius
+ * below. It is NOT in the plate fill list: it is a dialog, so its background
+ * comes from the sheet hook, exactly like every other covering surface.
+ *
+ * `.rep-surface.ds-glass-pane` is the Daily Report drill-down, and it is the one
+ * plate that has to be *qualified*: the drill-down is a full-page dialog, so it
+ * arrives through the shared `Modal` wearing `.ds-glass-pane` as well as
+ * `.rep-surface`. In light mode the pane material is single-class and the plate
+ * already wins; in dark mode `.dark .ds-glass-pane` is two classes and repainted
+ * the drill-down's border, fill and shadow back to the glass pane — a dialog
+ * that was a report card on one theme and a porthole on the other. Naming both
+ * classes ties with that override (0,2,0) and wins on load order, so the plate
+ * wins in both themes and nothing else changes: a `.ds-glass-pane` without a
+ * report card on it still renders as glass. */
+:is(.rep-surface, .ms-panel),
+.rep-surface.ds-glass-pane,
+.ds-billing .bill-plate,
+.ds-ledger .ledger-card,
+.ds-reports .rep-bar {
+  border: 1px solid var(--ms-hair);
+  background: linear-gradient(180deg, var(--ms-plate), var(--ms-plate-soft));
+  box-shadow: var(--ms-shadow);
+}
+
+/* The adjustment dialogs' card takes the plate's chrome but never its fill: the
+   plate material is translucent, and these two open on a scrim over the invoice
+   list. Only the border and shadow are borrowed; `.ms-sheet` supplies the paint. */
+.blm-pane {
+  border: 1px solid var(--ms-hair);
+  box-shadow: var(--ms-shadow);
+}
+
+.ds-billing .bill-plate,
+.ds-ledger .ledger-card,
+.ds-reports .rep-bar,
+.rep-surface,
+.ms-panel {
+  border-radius: 16px;
+}
+
+/* Plate geometry, not material: the register crops its own header band. */
+.ds-billing .bill-plate {
+  overflow: hidden;
+}
+
+/* ── Sheets ─────────────────────────────────────────────────────────────────
+ * A covering surface — a dialog on a scrim, the case reader that replaces the
+ * board, the Daily Report drill-down — is PAINT, not console material.
+ *
+ * Every one of them regressed the same way, because `--ms-plate` and
+ * `--dkc-plate` are translucent by design (a toolbar should let the page through)
+ * and a covering layer copied from them leaks whatever it covers: the kanban read
+ * through the case file, the price list through the catalog dialog. The fix was
+ * re-derived four times in four module layers until the fill moved here.
+ *
+ * `.ms-sheet` is the only way to build one. The fill is opaque at both stops and
+ * there is no backdrop filter left to smear what is behind it; a surface may
+ * still tint its own corner through `--ms-sheet-wash` without touching the fill.
+ * Nothing else about the surface is decided here — border, radius and shadow stay
+ * with the module, which is how the drawer keeps its 2rem shell and the catalog
+ * dialog its 16px one.
+ *
+ * Selector shape: `:is()` takes the specificity of its heaviest argument, so this
+ * is one 0,2,0 rule that still matches a bare `.ms-sheet`. That is what beats
+ * `.dark .ds-glass-pane` (also 0,2,0, earlier in the sheet) on a portaled dialog
+ * — without requiring the sheet to also be a glass pane, and without `!important`
+ * or a per-module copy of the fill. It must stay after the plate group above: on
+ * the drill-down, `.rep-surface.ds-glass-pane` is the same specificity. */
+:is(.ms-sheet, .ds-glass-pane.ms-sheet) {
+  background:
+    var(--ms-sheet-wash),
+    linear-gradient(180deg, var(--ms-sheet), var(--ms-sheet-foot));
+  -webkit-backdrop-filter: none;
+  backdrop-filter: none;
+}
+
+/* ── Surface contract ───────────────────────────────────────────────────────
+ * `.bill-surface` (the billing write dialogs and the invoice drawer) and
+ * `.rep-surface` (the report cards) both sit on markup assembled from Tailwind's
+ * raw slate scale, where within one card "the surface" was three different
+ * whites and the rules around them came in four greys. These rules re-point
+ * *surfaces and rules only*: one plate, one well, one hairline, one field shape,
+ * and the indigo focus ring becomes the brand accent. Text colours already come
+ * from role classes, and the amber / rose confirmation gates are deliberately not
+ * listed, so the money-out warnings keep their own voice.
+ */
+
+/* Every white shade, not only the solid one. The `/70` and `/60` variants are
+   how the settings tabs build their read-only rows (backup checks, persistence
+   rows, key badges); leaving them out was the last place in Settings where a
+   raw slate-white survived beside a themed plate. */
+:is(.bill-surface, .rep-surface, .ms-surface) .bg-white,
+:is(.bill-surface, .rep-surface, .ms-surface) .bg-white\/90,
+:is(.bill-surface, .rep-surface, .ms-surface) .bg-white\/80,
+:is(.bill-surface, .rep-surface, .ms-surface) .bg-white\/70,
+:is(.bill-surface, .rep-surface, .ms-surface) .bg-white\/60 {
+  background-color: var(--ms-plate);
+}
+
+:is(.bill-surface, .rep-surface, .ms-surface) .bg-slate-50,
+:is(.bill-surface, .rep-surface, .ms-surface) .bg-slate-50\/50,
+:is(.bill-surface, .rep-surface, .ms-surface) .bg-slate-50\/60,
+:is(.bill-surface, .rep-surface, .ms-surface) .bg-slate-50\/70,
+:is(.bill-surface, .rep-surface, .ms-surface) .bg-slate-100 {
+  background-color: var(--ms-well);
+}
+
+/* Interaction states are part of the same contract. Tailwind generates hover and
+   focus variants as SEPARATE classes (`hover:bg-slate-50` is `.hover\:bg-slate-50`
+   with a `:hover` suffix), so the resting remaps above never reached them — and
+   dark.css does not remap them either. The result was a dark settings screen
+   whose buttons and rows flashed raw slate-50 under remapped ink on hover, and a
+   field that went white on focus inside a dark card. These are the variants the
+   module tabs actually use; anything else should be written as a token. */
+:is(.bill-surface, .rep-surface, .ms-surface) .hover\:bg-slate-50:hover,
+:is(.bill-surface, .rep-surface, .ms-surface) .hover\:bg-slate-100:hover {
+  background-color: var(--ms-well);
+}
+
+:is(.bill-surface, .rep-surface, .ms-surface) .hover\:bg-slate-200:hover {
+  background-color: var(--ds-surface-sunken);
+}
+
+:is(.bill-surface, .rep-surface, .ms-surface) .hover\:bg-white:hover,
+:is(.bill-surface, .rep-surface, .ms-surface) .focus\:bg-white:focus {
+  background-color: var(--ds-surface);
+}
+
+:is(.bill-surface, .rep-surface, .ms-surface) .border-slate-100,
+:is(.bill-surface, .rep-surface, .ms-surface) .border-slate-200,
+:is(.bill-surface, .rep-surface, .ms-surface) .border-slate-200\/80,
+:is(.bill-surface, .rep-surface, .ms-surface) .border-slate-300 {
+  border-color: var(--ms-hair);
+}
+
+/* Tailwind's `divide-y divide-slate-100` paints the *children* of a table body,
+   and nothing in dark.css remaps it — so without this, dark mode kept near-white
+   row dividers on a dark plate while the card around them used the token. It
+   resolves to the faint step, below the plate border. */
+:is(.bill-surface, .rep-surface, .ms-surface) .divide-slate-100 > * + *,
+:is(.bill-surface, .rep-surface, .ms-surface) .divide-slate-200 > * + * {
+  border-color: var(--ms-hair-faint);
+}
+
+/* A 2px rule is emphasis, not decoration — the journal's totals row, the daily
+   sheet's total, the statement's closing line. Colour alone would have flattened
+   it into the same grey as every divider, so those rules keep the stronger tone
+   (and their 2px weight). slate-900 is the reports copy's paper-business header
+   rule; it resolves here so both modules read one set of rules. */
+:is(.bill-surface, .rep-surface, .ms-surface) .border-t-2.border-slate-200,
+:is(.bill-surface, .rep-surface, .ms-surface) .border-t-2.border-slate-300,
+:is(.bill-surface, .rep-surface, .ms-surface) .border-t-2.border-slate-900,
+:is(.bill-surface, .rep-surface, .ms-surface) .border-b-2.border-slate-200,
+:is(.bill-surface, .rep-surface, .ms-surface) .border-b-2.border-slate-300 {
+  border-color: var(--ms-hair-strong);
+}
+
+/* Every control in a money or production surface is the same control: same
+   radius, same fill, same rule. The tabular figures stay, because amounts must
+   align. */
+:is(.bill-surface, .rep-surface, .ms-surface) input:not([type="checkbox"]):not([type="radio"]):not([type="file"]),
+:is(.bill-surface, .rep-surface, .ms-surface) textarea,
+:is(.bill-surface, .rep-surface, .ms-surface) select {
+  border-radius: 10px;
+  border-color: var(--ms-hair);
+  background-color: color-mix(in srgb, var(--ds-surface) 88%, transparent);
+  color: var(--ds-ink);
+}
+
+:is(.bill-surface, .rep-surface, .ms-surface) input:focus,
+:is(.bill-surface, .rep-surface, .ms-surface) textarea:focus,
+:is(.bill-surface, .rep-surface, .ms-surface) select:focus {
+  --tw-ring-color: color-mix(in srgb, var(--ds-accent) 42%, transparent);
+  border-color: color-mix(in srgb, var(--ds-accent) 55%, var(--ms-hair));
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .bill-plate,
+  .ledger-card,
+  .rep-bar,
+  .rep-surface {
+    transition: none !important;
+  }
+}

@@ -1,0 +1,327 @@
+// @vitest-environment jsdom
+import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
+import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
+
+/**
+ * The two tabs decide who gets paid and record that they were. The maths has its
+ * own suite (`tests/services/commission.test.ts`); this file drives the surfaces:
+ * a partner can be created, a clinic assigned to exactly one owner, a payout
+ * recorded and then reopened only through the typed gate.
+ */
+
+const store = vi.hoisted(() => ({
+  persons: [] as any[],
+  assignments: {} as Record<string, { personId: string | null; rateOverride?: number | null }>,
+  payouts: [] as any[],
+  logs: [] as any[],
+}));
+
+const today = (() => {
+  const now = new Date();
+  return `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}-${String(now.getDate()).padStart(2, '0')}`;
+})();
+
+vi.mock('../../src/services/persons', () => {
+  const loadPersons = () => store.persons;
+  const loadAssignments = () => store.assignments;
+  return {
+    loadPersons,
+    loadAssignments,
+    newPersonId: () => 'per_test_1',
+    savePersons: (next: any[]) => {
+      store.persons = next;
+    },
+    saveAssignments: (next: Record<string, any>) => {
+      store.assignments = next;
+    },
+    personForLab: (labId: string) => {
+      const id = store.assignments[labId]?.personId;
+      return id ? store.persons.find((person) => person.id === id) ?? null : null;
+    },
+    effectiveRate: (labId: string) => {
+      const assignment = store.assignments[labId];
+      const person = assignment?.personId
+        ? store.persons.find((candidate) => candidate.id === assignment.personId)
+        : null;
+      if (!person) return 0;
+      if (person.rateScope === 'clinic' && assignment?.rateOverride != null) return assignment.rateOverride;
+      return person.commissionRate;
+    },
+    commissionFor: (billed: number, rate: number) => Math.round((billed * rate) / 100),
+  };
+});
+
+vi.mock('../../src/db/repos', () => {
+  const commissionPayoutsRepo = {
+    all: () => store.payouts,
+    byId: (id: string) => store.payouts.find((row) => row.id === id),
+    byPersonPeriod: (personId: string, periodKey: string) =>
+      store.payouts.find((row) => row.personId === personId && row.periodKey === periodKey),
+    insert: (row: any) => {
+      const stored = { ...row, id: `cp_${store.payouts.length + 1}` };
+      store.payouts = [...store.payouts, stored];
+      return stored;
+    },
+    update: () => undefined,
+    delete: (id: string) => {
+      store.payouts = store.payouts.filter((row) => row.id !== id);
+    },
+  };
+  return {
+    commissionPayoutsRepo,
+    auditRepo: {
+      log: (event: any) => {
+        store.logs.push(event);
+        return event;
+      },
+    },
+  };
+});
+
+const app = vi.hoisted(() => ({
+  labs: [
+    { id: 'lab-1', name: 'Alpha Clinic' },
+    { id: 'lab-2', name: 'Beta Dental' },
+  ],
+  invoices: [] as any[],
+  accountAdjustments: [] as any[],
+}));
+
+vi.mock('../../src/context/AppContext', () => ({
+  useApp: () => ({
+    labs: app.labs,
+    invoices: app.invoices,
+    accountAdjustments: app.accountAdjustments,
+    user: { id: 'u1', name: 'Mateen', role: 'Super Admin' },
+  }),
+}));
+
+import { buildPeriods } from '../../src/services/commission';
+import { PartnersTab } from '../../src/components/billing/PartnersTab';
+import { CommissionTab } from '../../src/components/billing/CommissionTab';
+
+const partner = (over: Record<string, unknown> = {}) => ({
+  id: 'per-1',
+  name: 'Imran',
+  contact: '0300 1234567',
+  commissionRate: 5,
+  rateScope: 'person',
+  createdAt: '2026-01-01',
+  updatedAt: '2026-01-01',
+  ...over,
+});
+
+beforeEach(() => {
+  store.persons = [];
+  store.assignments = {};
+  store.payouts = [];
+  store.logs = [];
+  app.invoices = [];
+  app.accountAdjustments = [];
+});
+
+afterEach(cleanup);
+
+describe('Partners tab', () => {
+  it('explains the register when nothing is set up yet', () => {
+    render(<PartnersTab />);
+    expect(screen.getByText('No partners yet')).toBeTruthy();
+    expect(screen.getAllByText(/earns no commission/i).length).toBeGreaterThan(0);
+  });
+
+  it('creates a partner with a name, contact and rate', async () => {
+    render(<PartnersTab />);
+    fireEvent.click(screen.getByRole('button', { name: /add the first partner/i }));
+
+    fireEvent.change(screen.getByLabelText(/^name/i), { target: { value: 'Imran' } });
+    fireEvent.change(screen.getByLabelText(/^contact/i), { target: { value: '0300 1234567' } });
+    fireEvent.change(screen.getByLabelText(/default commission rate/i), { target: { value: '7.5' } });
+    fireEvent.click(screen.getByRole('button', { name: /^add partner$/i }));
+
+    await waitFor(() => expect(screen.getAllByText('Imran').length).toBeGreaterThan(0));
+    expect(store.persons).toHaveLength(1);
+    expect(store.persons[0]).toMatchObject({ name: 'Imran', commissionRate: 7.5, contact: '0300 1234567' });
+    expect(screen.getByText('7.5%')).toBeTruthy();
+  });
+
+  it('refuses a partner with no name instead of saving a blank row', async () => {
+    render(<PartnersTab />);
+    fireEvent.click(screen.getByRole('button', { name: /add the first partner/i }));
+    fireEvent.click(screen.getByRole('button', { name: /^add partner$/i }));
+    await waitFor(() => expect(screen.getByText(/needs a name/i)).toBeTruthy());
+    expect(store.persons).toHaveLength(0);
+  });
+
+  it('assigns a clinic through the draft, only writing on save', async () => {
+    store.persons = [partner()];
+    render(<PartnersTab />);
+
+    fireEvent.click(screen.getByRole('button', { name: /^clinics$/i }));
+    fireEvent.click(screen.getByRole('checkbox', { name: /assign alpha clinic/i }));
+
+    // Draft only: nothing written until the save.
+    expect(store.assignments['lab-1']?.personId).toBeUndefined();
+
+    fireEvent.click(screen.getAllByRole('button', { name: /save assignments/i })[0]);
+    await waitFor(() => expect(store.assignments['lab-1']?.personId).toBe('per-1'));
+  });
+
+  it('gates deleting a partner behind the typed word', async () => {
+    store.persons = [partner()];
+    render(<PartnersTab />);
+
+    fireEvent.click(screen.getByRole('button', { name: /delete imran/i }));
+    const dialog = await screen.findByRole('dialog');
+    expect(within(dialog).getByText(/become unassigned/i)).toBeTruthy();
+
+    const confirm = within(dialog).getByRole('button', { name: /delete partner/i }) as HTMLButtonElement;
+    expect(confirm.disabled).toBe(true);
+
+    fireEvent.change(within(dialog).getByRole('textbox'), { target: { value: 'DELETE' } });
+    await waitFor(() => expect((within(dialog).getByRole('button', { name: /delete partner/i }) as HTMLButtonElement).disabled).toBe(false));
+  });
+});
+
+describe('Commission tab', () => {
+  it('pays on collected money and shows billed beside it', () => {
+    store.persons = [partner()];
+    store.assignments = { 'lab-1': { personId: 'per-1' } };
+    app.invoices = [
+      {
+        id: 'inv-1',
+        lab_id: 'lab-1',
+        lab_name: 'Alpha Clinic',
+        final_amount: 100000,
+        issue_date: today,
+        created_at: today,
+        payments: [
+          { id: 'p1', invoice_id: 'inv-1', amount: 40000, payment_date: today, payment_type: 'payment', recorded_by: 'T' },
+        ],
+      },
+    ];
+
+    render(<CommissionTab />);
+
+    const table = screen.getByRole('table');
+    const row = within(table).getAllByText('Imran')[0].closest('tr')!;
+    expect(within(row).getByText(/PKR\s*100,000/)).toBeTruthy();
+    expect(within(row).getByText(/PKR\s*40,000/)).toBeTruthy();
+    expect(within(row).getByText(/PKR\s*2,000/)).toBeTruthy(); // 5% of collected, never of billed
+    expect(within(row).getByRole('button', { name: /mark paid/i })).toBeTruthy();
+  });
+
+  it('records a payout, then settles the row and writes an audit entry', async () => {
+    store.persons = [partner()];
+    store.assignments = { 'lab-1': { personId: 'per-1' } };
+    app.invoices = [
+      {
+        id: 'inv-1',
+        lab_id: 'lab-1',
+        lab_name: 'Alpha Clinic',
+        final_amount: 100000,
+        issue_date: today,
+        created_at: today,
+        payments: [
+          { id: 'p1', invoice_id: 'inv-1', amount: 40000, payment_date: today, payment_type: 'payment', recorded_by: 'T' },
+        ],
+      },
+    ];
+
+    render(<CommissionTab />);
+    fireEvent.click(screen.getAllByRole('button', { name: /mark paid/i })[0]);
+
+    const dialog = await screen.findByRole('dialog');
+    fireEvent.click(within(dialog).getByRole('button', { name: /record payout/i }));
+
+    await waitFor(() => expect(screen.getAllByText(/^Paid /).length).toBeGreaterThan(0));
+    expect(store.payouts).toHaveLength(1);
+    expect(store.payouts[0]).toMatchObject({ personId: 'per-1', amount: 2000, collected: 40000, rate: 5 });
+    expect(store.logs.some((entry) => entry.action === 'commission.payout.recorded')).toBe(true);
+    expect(screen.queryByRole('button', { name: /mark paid/i })).toBeNull();
+  });
+
+  it('reopens a payout only through the typed gate, with an audit entry', async () => {
+    store.persons = [partner()];
+    store.assignments = { 'lab-1': { personId: 'per-1' } };
+    app.invoices = [
+      {
+        id: 'inv-1',
+        lab_id: 'lab-1',
+        lab_name: 'Alpha Clinic',
+        final_amount: 40000,
+        issue_date: today,
+        created_at: today,
+        payments: [
+          { id: 'p1', invoice_id: 'inv-1', amount: 40000, payment_date: today, payment_type: 'payment', recorded_by: 'T' },
+        ],
+      },
+    ];
+    /* The seeded payout has to sit in a period the statement actually shows,
+       which with a cutoff of 5 and six periods ends at the NEXT 5th. */
+    const currentKey = buildPeriods(5, 1)[0].key;
+    const currentPeriod = buildPeriods(5, 1)[0];
+    store.payouts = [
+      {
+        id: 'cp-1',
+        personId: 'per-1',
+        periodKey: currentKey,
+        periodStart: currentPeriod.start,
+        periodEnd: currentPeriod.end,
+        billed: 0,
+        collected: 40000,
+        rate: 5,
+        amount: 2000,
+        paidOn: '2026-10-10',
+        createdAt: '2026-10-10',
+      },
+    ];
+
+    render(<CommissionTab />);
+    const reopen = await screen.findByRole('button', { name: /reopen/i });
+    fireEvent.click(reopen);
+
+    const dialog = await screen.findByRole('dialog');
+    const confirm = within(dialog).getByRole('button', { name: /reopen payout/i }) as HTMLButtonElement;
+    expect(confirm.disabled).toBe(true);
+
+    fireEvent.change(within(dialog).getByRole('textbox'), { target: { value: 'UNDO' } });
+    await waitFor(() =>
+      expect((within(dialog).getByRole('button', { name: /reopen payout/i }) as HTMLButtonElement).disabled).toBe(false),
+    );
+    fireEvent.click(within(dialog).getByRole('button', { name: /reopen payout/i }));
+
+    await waitFor(() => expect(store.payouts).toHaveLength(0));
+    expect(store.logs.some((entry) => entry.action === 'commission.payout.removed')).toBe(true);
+  });
+
+  it('points at Partners when there is nobody to pay, instead of showing an empty table', () => {
+    const onOpenPartners = vi.fn();
+    render(<CommissionTab onOpenPartners={onOpenPartners} />);
+
+    expect(screen.getByText('Nobody owns a clinic yet')).toBeTruthy();
+    fireEvent.click(screen.getByRole('button', { name: /open partners/i }));
+    expect(onOpenPartners).toHaveBeenCalledTimes(1);
+  });
+
+  it('never offers to pay a clinic that has no partner', () => {
+    store.persons = [partner()];
+    store.assignments = {};
+    app.invoices = [
+      {
+        id: 'inv-2',
+        lab_id: 'lab-2',
+        lab_name: 'Beta Dental',
+        final_amount: 50000,
+        issue_date: today,
+        created_at: today,
+        payments: [
+          { id: 'p2', invoice_id: 'inv-2', amount: 50000, payment_date: today, payment_type: 'payment', recorded_by: 'T' },
+        ],
+      },
+    ];
+
+    render(<CommissionTab />);
+    expect(screen.getAllByText(/not payable/i).length).toBeGreaterThan(0);
+    expect(screen.queryByRole('button', { name: /mark paid/i })).toBeNull();
+  });
+});

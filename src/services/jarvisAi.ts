@@ -1,0 +1,153 @@
+/**
+ * Jarvis AI IPC client.
+ *
+ * The LLM calls and the API keys live in Rust (`src-tauri/src/jarvis_ai.rs`),
+ * per the project's architecture rule. This module is the only place the
+ * webview talks to them:
+ *
+ *   · `jarvis_ai_keys_present` reports *which* providers have a key — presence
+ *     only, a key value never crosses IPC in either direction;
+ *   · `jarvis_chat` performs the model request (with provider failover) and
+ *     emits `jarvis-ui-action` for `navigate` / `fillForm` tool calls;
+ *   · `jarvis_transcribe` uploads a recorded clip.
+ *
+ * Outside the desktop shell (browser dev build, jsdom tests) every call is
+ * unavailable, and the assistant falls back to its offline answers — no key is
+ * ever kept in localStorage or shipped in the bundle.
+ */
+import { invoke } from '@tauri-apps/api/core';
+
+export type JarvisChatError =
+  | 'rate_limited'
+  | 'invalid_key'
+  | 'network_error'
+  | 'insufficient_credit'
+  | 'invalid_model'
+  | 'server_error';
+
+export interface JarvisChatMessage {
+  role: 'system' | 'user' | 'assistant' | 'tool';
+  content: string;
+  tool_call_id?: string;
+  name?: string;
+}
+
+export interface JarvisToolCall {
+  id: string;
+  type?: string;
+  function: { name: string; arguments: string };
+}
+
+export interface JarvisProviderRef {
+  id: string;
+  name: string;
+  baseUrl: string;
+  model: string;
+  priority: number;
+  extraHeaders: Record<string, string>;
+}
+
+export interface JarvisChatReply {
+  content: string | null;
+  tool_calls: JarvisToolCall[] | null;
+  provider: string;
+  provider_name: string;
+  error: JarvisChatError | null;
+}
+
+/** True only inside the Tauri shell — the webview has no IPC elsewhere. */
+export const isDesktop = (): boolean =>
+  typeof window !== 'undefined' && '__TAURI_INTERNALS__' in (window as unknown as Record<string, unknown>);
+
+/* ── key presence (never values) ─────────────────────────────────────────── */
+
+let presentKeys: string[] = [];
+let listeners: Array<() => void> = [];
+
+const emit = (): void => {
+  for (const listener of listeners) listener();
+};
+
+export const subscribeJarvisAi = (listener: () => void): (() => void) => {
+  listeners = [...listeners, listener];
+  return () => {
+    listeners = listeners.filter((l) => l !== listener);
+  };
+};
+
+/** Provider ids that currently hold a key in the desktop backend. */
+export const getJarvisKeyPresence = (): string[] => presentKeys;
+
+export const hasJarvisKey = (providerId: string): boolean =>
+  presentKeys.includes(providerId.trim().toLowerCase());
+
+export const loadJarvisKeyPresence = async (): Promise<string[]> => {
+  let next: string[] = [];
+  if (isDesktop()) {
+    try {
+      const ids = await invoke<string[]>('jarvis_ai_keys_present');
+      next = Array.isArray(ids) ? ids : [];
+    } catch {
+      next = [];
+    }
+  }
+  presentKeys = next;
+  emit();
+  return presentKeys;
+};
+
+/** Stores a key in the desktop backend. An empty string clears it. */
+export const setJarvisApiKey = async (providerId: string, key: string): Promise<void> => {
+  if (!isDesktop()) return;
+  await invoke('jarvis_ai_set_key', { providerId, key });
+  await loadJarvisKeyPresence();
+};
+
+export const clearJarvisApiKey = async (providerId: string): Promise<void> => {
+  if (!isDesktop()) return;
+  await invoke('jarvis_ai_clear_key', { providerId });
+  await loadJarvisKeyPresence();
+};
+
+/** Fire-and-forget boot load so `groqEnabled()` is truthful on first paint. */
+void loadJarvisKeyPresence();
+
+/* ── requests ────────────────────────────────────────────────────────────── */
+
+export interface JarvisChatRequest {
+  providers: JarvisProviderRef[];
+  messages: JarvisChatMessage[];
+  tools: unknown[];
+  maxTokens?: number;
+  temperature?: number;
+  timeoutMs?: number;
+  toolChoice?: 'auto' | 'none' | 'any' | 'required';
+}
+
+/** One chat-completions request, executed by Rust. Null when unavailable. */
+export const jarvisChat = async (request: JarvisChatRequest): Promise<JarvisChatReply | null> => {
+  if (!isDesktop()) return null;
+  try {
+    return await invoke<JarvisChatReply>('jarvis_chat', {
+      providers: request.providers,
+      messages: request.messages,
+      tools: request.tools,
+      maxTokens: request.maxTokens,
+      temperature: request.temperature,
+      timeoutMs: request.timeoutMs,
+      toolChoice: request.toolChoice,
+    });
+  } catch {
+    return null;
+  }
+};
+
+/** Whisper transcription of a recorded clip, uploaded by Rust. */
+export const transcribeAudio = async (audioBase64: string, mime: string): Promise<string | null> => {
+  if (!isDesktop()) return null;
+  try {
+    return await invoke<string | null>('jarvis_transcribe', { audioB64: audioBase64, mime });
+  } catch {
+    return null;
+  }
+};

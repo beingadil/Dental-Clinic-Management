@@ -1,9 +1,10 @@
 /**
  * Optional Groq Whisper transcription (opt-in, off by default).
- * Records locally with MediaRecorder, sends the clip to Groq, returns text.
+ * Records locally with MediaRecorder, sends the clip through the Rust backend
+ * (which owns the API key), returns text.
  * Requires `voice_cloud_transcription === true` and a stored Groq key.
  */
-import { getGroqKeyForAudio } from './voiceGroq';
+import { transcribeAudio } from './jarvisAi';
 
 export interface RecordingHandle { stop: () => Promise<Blob>; cancel: () => void }
 
@@ -28,35 +29,25 @@ export async function recordClip(): Promise<RecordingHandle> {
   };
 }
 
+/** FileReader → base64 (no data: prefix), for the Rust upload. */
+const toBase64 = (blob: Blob): Promise<string> =>
+  new Promise((resolve, reject) => {
+    const reader = new FileReader();
+    reader.onload = () => resolve(String(reader.result ?? '').replace(/^data:[^,]*,/, ''));
+    reader.onerror = () => reject(reader.error);
+    reader.readAsDataURL(blob);
+  });
+
 /**
  * Groq Whisper (whisper-large-v3-turbo) handles Pakistani English and other
  * South Asian English accents well — it is accent-agnostic by design.
  * language 'en' biases toward English without locking to a specific locale.
  */
-export async function transcribeWithGroq(blob: Blob): Promise<string | null> {
-  const key = getGroqKeyForAudio();
-  if (!key) return null;
-  const form = new FormData();
-  form.append('file', blob, 'voice.webm');
-  form.append('model', 'whisper-large-v3-turbo');
-  form.append('response_format', 'text');
-  form.append('temperature', '0');
-  form.append('language', 'en');
-  const controller = new AbortController();
-  const timer = setTimeout(() => controller.abort(), 20000);
-  try {
-    const res = await fetch('https://api.groq.com/openai/v1/audio/transcriptions', {
-      method: 'POST',
-      headers: { Authorization: `Bearer ${key}` },
-      body: form,
-      signal: controller.signal,
-    });
-    if (!res.ok) return null;
-    const text = await res.text();
-    return text.trim() || null;
-  } catch {
-    return null;
-  } finally {
-    clearTimeout(timer);
-  }
+export async function transcribeBlob(blob: Blob): Promise<string | null> {
+  const audio = await toBase64(blob);
+  if (!audio) return null;
+  return transcribeAudio(audio, blob.type || 'audio/webm');
 }
+
+/** The shell calls this with the recorded clip. */
+export const transcribeWithGroq = transcribeBlob;

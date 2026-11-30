@@ -1,0 +1,324 @@
+/*
+ * chrome-kinetic.css — phase 3 of the command-deck rollout: header bar + dock.
+ *
+ * Scoped to `.ds-headerbar` and `nav.ds-dock`. The rail got phase 2
+ * (shell-kinetic.css); the two remaining pieces of chrome are the pill bar
+ * across the top and the fixed tab strip along the bottom, so they ship
+ * together: one is the desk's status strip, the other its thumb-reach twin.
+ *
+ * Same contract as phases 1 and 2 — every fill, hairline and glow is mixed from
+ * an existing `--ds-*` token, so the theme switch and the operator's brand
+ * swatch both flow through untouched. Ink stays on the audited utility classes
+ * in the markup; nothing here declares a text colour except by token.
+ *
+ * Two deliberate constraints:
+ *  - The header must NOT clip. It owns the search, notification and account
+ *    popovers, so there is no `overflow: hidden` anywhere below.
+ *  - The dock is `position: fixed`. Its glass treatment lives on ::before, never
+ *    on the element's own positioning.
+ */
+
+/* ── Material tokens ──────────────────────────────────────────────────────── */
+
+.ds-headerbar {
+  --dkh-rim: color-mix(in srgb, #ffffff 62%, transparent);
+  --dkh-pane: color-mix(in srgb, var(--ds-surface) 30%, transparent);
+  --dkh-pane-soft: color-mix(in srgb, var(--ds-surface) 16%, transparent);
+  --dkh-hair: var(--ds-glass-line);
+  --dkh-hair-strong: color-mix(in srgb, var(--ds-accent) 46%, var(--ds-line));
+
+  /* Two-end aurora: accent settles in from the left where the brand sits, and
+     the QC cyan answers from the right where the account chip sits. Both fade
+     before the middle, so the search field reads on clean glass. */
+  background:
+    radial-gradient(60% 180% at 0% 50%, color-mix(in srgb, var(--ds-accent) 13%, transparent), transparent 72%),
+    radial-gradient(52% 180% at 100% 50%, color-mix(in srgb, var(--ds-qc) 10%, transparent), transparent 74%),
+    linear-gradient(180deg, var(--dkh-pane), var(--dkh-pane-soft));
+  border-color: var(--dkh-hair);
+  box-shadow:
+    inset 0 1px 0 0 var(--dkh-rim),
+    0 1px 0 0 color-mix(in srgb, #ffffff 22%, transparent),
+    0 18px 40px -26px color-mix(in srgb, var(--ds-ink) 52%, transparent);
+}
+
+.dark .ds-headerbar {
+  --dkh-rim: color-mix(in srgb, #ffffff 10%, transparent);
+  --dkh-pane: color-mix(in srgb, var(--ds-surface) 62%, transparent);
+  --dkh-pane-soft: color-mix(in srgb, var(--ds-surface) 40%, transparent);
+  --dkh-hair: var(--ds-line);
+  --dkh-hair-strong: color-mix(in srgb, var(--ds-accent) 62%, var(--ds-line));
+}
+
+/* No accent stroke along the top edge. The bar's rim, its blur and the aurora
+   inside it are enough to make it float; an added hairline on top of a rounded
+   pill never lined up with the curve and read as a stray line. */
+
+/* ── Brand lockup ─────────────────────────────────────────────────────────── */
+
+.ds-headerbar .ds-brand-mark {
+  background: linear-gradient(
+    145deg,
+    var(--ds-accent),
+    color-mix(in srgb, var(--ds-accent) 48%, var(--ds-qc))
+  );
+  box-shadow:
+    inset 0 1px 0 0 rgba(255, 255, 255, 0.4),
+    0 0 0 1px color-mix(in srgb, var(--ds-accent) 34%, transparent),
+    0 10px 22px -14px color-mix(in srgb, var(--ds-accent) 78%, transparent);
+}
+
+.ds-headerbar .ds-brand-name {
+  letter-spacing: -0.025em;
+}
+
+/* ── Command bar ──────────────────────────────────────────────────────────── */
+
+/* 40px tall on a 12px radius: the pill bar is a rounded pane, so its inner
+   controls are squircles, not capsules-in-pills. A nested 9999px chip inside a
+   9999px bar is the shape version of a pun. */
+.ds-headerbar .ds-command {
+  height: 40px;
+  border-radius: 12px;
+  background: linear-gradient(
+    180deg,
+    color-mix(in srgb, var(--ds-surface-sunken) 88%, transparent),
+    color-mix(in srgb, var(--ds-surface-sunken) 64%, transparent)
+  );
+  border: 1px solid color-mix(in srgb, var(--ds-accent) 12%, var(--ds-line));
+  box-shadow: inset 0 1px 2px 0 color-mix(in srgb, var(--ds-ink) 7%, transparent);
+  transition:
+    border-color 180ms ease,
+    background-color 180ms ease,
+    box-shadow 180ms ease;
+}
+
+.ds-headerbar .ds-command:hover {
+  border-color: var(--dkh-hair-strong);
+}
+
+.ds-headerbar .ds-command:focus-within {
+  background: color-mix(in srgb, var(--ds-surface) 92%, transparent);
+  border-color: color-mix(in srgb, var(--ds-accent) 55%, var(--ds-line));
+  box-shadow:
+    inset 0 1px 2px 0 color-mix(in srgb, var(--ds-ink) 6%, transparent),
+    0 0 0 4px color-mix(in srgb, var(--ds-accent) 12%, transparent);
+}
+
+/* Keycap reads as a physical cap: a rim above and a shadow below. */
+.ds-headerbar .ds-command kbd {
+  border-radius: 6px;
+  border-color: color-mix(in srgb, var(--ds-accent) 10%, var(--ds-line));
+  box-shadow:
+    inset 0 1px 0 0 color-mix(in srgb, #ffffff 55%, transparent),
+    0 1px 0 0 color-mix(in srgb, var(--ds-ink) 10%, transparent);
+}
+
+/* ── Icon buttons ─────────────────────────────────────────────────────────── */
+
+.ds-headerbar .ds-iconbtn {
+  width: 38px;
+  height: 38px;
+  border-radius: 12px;
+  background: linear-gradient(
+    180deg,
+    color-mix(in srgb, var(--ds-surface) 74%, transparent),
+    color-mix(in srgb, var(--ds-surface) 46%, transparent)
+  );
+  border: 1px solid color-mix(in srgb, var(--ds-accent) 10%, var(--ds-line));
+  box-shadow: inset 0 1px 0 0 color-mix(in srgb, #ffffff 50%, transparent);
+  color: var(--ds-ink-soft);
+  transition:
+    border-color 180ms ease,
+    color 180ms ease,
+    transform 200ms cubic-bezier(0.16, 1, 0.3, 1),
+    box-shadow 200ms ease;
+}
+
+.dark .ds-headerbar .ds-iconbtn {
+  background: linear-gradient(
+    180deg,
+    color-mix(in srgb, #ffffff 9%, transparent),
+    color-mix(in srgb, #ffffff 3%, transparent)
+  );
+  border-color: color-mix(in srgb, var(--ds-accent) 18%, var(--ds-line));
+  box-shadow: inset 0 1px 0 0 color-mix(in srgb, #ffffff 12%, transparent);
+}
+
+.ds-headerbar .ds-iconbtn:hover {
+  border-color: var(--dkh-hair-strong);
+  color: var(--ds-accent);
+  transform: translateY(-1px);
+  box-shadow:
+    inset 0 1px 0 0 color-mix(in srgb, #ffffff 55%, transparent),
+    0 8px 18px -14px color-mix(in srgb, var(--ds-accent) 86%, transparent);
+}
+
+.dark .ds-headerbar .ds-iconbtn:hover {
+  box-shadow:
+    inset 0 1px 0 0 color-mix(in srgb, #ffffff 14%, transparent),
+    0 8px 20px -12px color-mix(in srgb, var(--ds-accent) 66%, transparent);
+}
+
+/* The search field's own clear button rides inside the command bar: smaller,
+   flat, no rim of its own beyond the hover plate. */
+.ds-headerbar .ds-command .ds-iconbtn {
+  width: 28px;
+  height: 28px;
+  border-radius: 8px;
+  background: transparent;
+  border-color: transparent;
+  box-shadow: none;
+}
+
+.ds-headerbar .ds-command .ds-iconbtn:hover {
+  background: color-mix(in srgb, var(--ds-ink) 6%, transparent);
+  border-color: transparent;
+  transform: none;
+  box-shadow: none;
+}
+
+/* ── Unread count ─────────────────────────────────────────────────────────── */
+
+/* A count that can mean "an overdue case is sitting in the lab" earns a bloom.
+   The risk token supplies it, so the glow is the same red the badge already
+   means elsewhere and theme-swaps with it. */
+.ds-headerbar .ds-count {
+  border-radius: 7px;
+  border-color: color-mix(in srgb, var(--ds-surface) 92%, transparent);
+  box-shadow:
+    0 0 0 3px color-mix(in srgb, var(--ds-risk) 16%, transparent),
+    0 4px 12px -4px color-mix(in srgb, var(--ds-risk) 70%, transparent);
+}
+
+/* ── Account chip ─────────────────────────────────────────────────────────── */
+
+.dkh-user {
+  /* `.ds-row-target` floors a row at 44px for list rows; in the header the chip
+     has to line up with the 38px plates beside it. 38 is still far above the
+     24px WCAG 2.5.8 minimum, so the floor is doing nothing useful here. */
+  min-height: 0;
+  height: 38px;
+  gap: 10px;
+  padding: 3px 10px 3px 3px;
+  border-radius: 12px;
+  border: 1px solid transparent;
+  background: transparent;
+  transition:
+    background-color 180ms ease,
+    border-color 180ms ease,
+    transform 180ms cubic-bezier(0.16, 1, 0.3, 1);
+}
+
+.dkh-user:hover {
+  background: linear-gradient(
+    180deg,
+    color-mix(in srgb, var(--ds-surface) 70%, transparent),
+    color-mix(in srgb, var(--ds-surface) 42%, transparent)
+  );
+  border-color: color-mix(in srgb, var(--ds-accent) 10%, var(--ds-line));
+}
+
+.dkh-user[aria-expanded='true'] {
+  background: color-mix(in srgb, var(--ds-accent) 9%, var(--ds-surface));
+  border-color: var(--dkh-hair-strong);
+}
+
+.dkh-user:focus-visible {
+  outline: 2px solid var(--ds-accent);
+  outline-offset: 2px;
+}
+
+.ds-headerbar .dkh-user .ds-avatar {
+  background: linear-gradient(
+    145deg,
+    var(--ds-accent),
+    color-mix(in srgb, var(--ds-accent) 55%, var(--ds-qc))
+  );
+  color: #ffffff;
+  border-color: color-mix(in srgb, var(--ds-accent) 40%, transparent);
+  box-shadow: inset 0 1px 0 0 rgba(255, 255, 255, 0.34);
+}
+
+/* ── Mobile dock ──────────────────────────────────────────────────────────── */
+
+/* `nav.ds-dock` is the mobile dock only. The rail is an <aside>, so this can
+   never reach it even though both carry `.ds-rail`. Positioning is untouched:
+   the dock is `fixed`, and this file must not make it anything else. */
+nav.ds-dock {
+  --dkn-pane: color-mix(in srgb, var(--ds-surface) 72%, transparent);
+  --dkn-pane-soft: color-mix(in srgb, var(--ds-surface) 52%, transparent);
+  --dkn-hair: var(--ds-line);
+
+  border-radius: 20px 20px 0 0;
+  border-top-color: var(--dkn-hair);
+  background:
+    radial-gradient(120% 140% at 50% 0%, color-mix(in srgb, var(--ds-accent) 14%, transparent), transparent 68%),
+    linear-gradient(180deg, var(--dkn-pane), var(--dkn-pane-soft));
+  -webkit-backdrop-filter: blur(22px) saturate(170%);
+  backdrop-filter: blur(22px) saturate(170%);
+  box-shadow:
+    0 -1px 0 0 color-mix(in srgb, #ffffff 50%, transparent),
+    0 -18px 40px -22px color-mix(in srgb, var(--ds-ink) 46%, transparent);
+}
+
+.dark nav.ds-dock {
+  --dkn-pane: color-mix(in srgb, var(--ds-surface) 78%, transparent);
+  --dkn-pane-soft: color-mix(in srgb, var(--ds-surface) 58%, transparent);
+  --dkn-hair: var(--ds-line);
+  box-shadow:
+    0 -1px 0 0 color-mix(in srgb, #ffffff 8%, transparent),
+    0 -18px 44px -20px rgba(0, 0, 0, 0.8);
+}
+
+nav.ds-dock .ds-dock-item {
+  border-radius: 12px;
+  transition:
+    background-color 180ms ease,
+    color 180ms ease,
+    transform 160ms cubic-bezier(0.16, 1, 0.3, 1);
+}
+
+/* The active tab is a tint and a lit glyph. No indicator bar: the rail's
+   signature is its plate, and the dock is a tab strip — a bar on top of a tint
+   was a second, competing mark. */
+nav.ds-dock .ds-dock-item:hover {
+  background: color-mix(in srgb, var(--ds-accent) 7%, transparent);
+}
+
+nav.ds-dock .ds-dock-item[data-active='true'] {
+  background: linear-gradient(
+    180deg,
+    color-mix(in srgb, var(--ds-accent) 17%, transparent),
+    color-mix(in srgb, var(--ds-accent) 8%, transparent)
+  );
+  box-shadow: inset 0 1px 0 0 color-mix(in srgb, #ffffff 32%, transparent);
+}
+
+nav.ds-dock .ds-dock-item[data-active='true'] svg {
+  filter: drop-shadow(0 0 6px color-mix(in srgb, var(--ds-accent) 55%, transparent));
+}
+
+nav.ds-dock .ds-dock-item:active {
+  transform: scale(0.95);
+}
+
+/* The unread dot on the dock gets the same bloom as the header badge, one step
+   softer because a 6px dot has less edge to carry it. */
+nav.ds-dock .dkh-dock-dot {
+  box-shadow: 0 0 0 2px color-mix(in srgb, var(--ds-risk) 20%, transparent);
+}
+
+/* ── Reduced motion ───────────────────────────────────────────────────────── */
+
+@media (prefers-reduced-motion: reduce) {
+  .ds-headerbar .ds-command,
+  .ds-headerbar .ds-iconbtn,
+  .dkh-user,
+  nav.ds-dock .ds-dock-item {
+    transition: none !important;
+  }
+  .ds-headerbar .ds-iconbtn:hover,
+  nav.ds-dock .ds-dock-item:active {
+    transform: none;
+  }
+}

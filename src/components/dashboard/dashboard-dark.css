@@ -114,12 +114,15 @@
        separated only by a hairline. Elevation reads as a value step, not a
        glow — like standing inside a materials library, not a broadcast. */
     .ds-panel {
-      background: var(--ds-surface);
+      /* v3: the raised step, not the card plate. Elevation is a value step on
+         dark, so the shadow is the dark panel token (an inner rim plus depth)
+         rather than none at all. */
+      background: var(--ds-raised);
       border: 1px solid var(--ds-line);
-      box-shadow: none;
+      box-shadow: var(--ds-elev-panel);
     }
     .ds-panel:hover {
-      background: #191a21;
+      border-color: color-mix(in srgb, var(--ds-accent) 26%, var(--ds-line));
     }
   }
 }

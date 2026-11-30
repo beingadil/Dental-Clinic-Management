@@ -1,0 +1,984 @@
+/*
+ * TOKEN v3 — the foundation layer for the redesign.
+ *
+ * WHY THIS IS A SEPARATE FILE, AND WHY IT ADDS RATHER THAN REPLACES
+ * Phase 0 has to land before any module moves. That means every existing screen
+ * keeps rendering through the tokens it already reads (`--ds-surface`,
+ * `--ds-line`, …) while the new generation becomes available underneath it. So
+ * nothing here re-defines a name the app already uses: `--ds-surface` stays the
+ * card plate, `--ds-line` stays the hairline, and the v3 vocabulary arrives
+ * alongside them. A module adopts v3 by naming its surface `--ds-raised`
+ * instead of `--ds-surface`, one screen at a time, and a half-migrated app is
+ * still internally consistent instead of half-broken.
+ *
+ * THE SHAPE OF THE CHANGE (see the audit plan, "Token v3"):
+ *
+ *   Surfaces   three flat neutrals — canvas, raised, overlay — instead of a
+ *              glass fill on every card. Blur becomes a BUDGET: header,
+ *              command bar, dialogs, toasts. A panel is a plane, not a pane.
+ *   Radius     14px panels / 10px controls / 8px chips; pills stay for status
+ *              and avatars only.
+ *   Type       one five-step scale (28 / 20 / 15 / 13 / 11) with the family we
+ *              already ship. Numbers get tabular figures through `.ds-num`,
+ *              not ad-hoc `font-mono` at each call site.
+ *   Status     five tones -> four signals plus neutral: late, due, settled,
+ *              progress, neutral. QC and dispatch were a fifth and sixth hue
+ *              doing the same job as progress, so they fold into it and keep
+ *              their meaning in the WORD beside the tone.
+ *   Elevation  two shadows instead of three-plus-rim. Dark carries elevation
+ *              as a value step; the light rim is a dark-only affordance.
+ *   Density    `data-density` on <html>: compact / comfortable / roomy. Tokens,
+ *              so tables and forms read the same number.
+ *
+ * CONTRAST — measured, not assumed. The chip and field pairs below are 4.5:1+
+ * for ink and 3:1 for the control outline, both themes:
+ *
+ *   chip ink on its tint      light: late 5.91  due 4.84  settled 5.21
+ *                                    progress 6.12  neutral 10.04
+ *                              dark:  late 9.10  due 11.41 settled 10.77
+ *                                    progress 9.26  neutral 12.11
+ *   body ink on canvas         light 9.86 (#333e52 on #f4f5f7)
+ *                              dark 13.36 (#d4d5db on #0b0c0f)
+ *   control outline            light #7f8898 — 3.4:1 on raised, 3.1:1 on canvas
+ *                              dark  #556580 — 3.1:1 on raised
+ *
+ * scripts/contrast-audit.mjs cannot grade these: they are painted by the
+ * component classes below, not by a `bg-*` utility, so the auditor would grade
+ * the ink against the surface BEHIND the chip. The ratios above are the record
+ * the auditor cannot produce, the same way the frosted panes are recorded.
+ */
+
+/* ── Layer 2 · SEMANTIC — v3 generation ───────────────────────────────── */
+
+:root {
+  /* Surfaces. `canvas` is the page, `raised` is a panel or table sitting on it,
+     `overlay` is a dialog. Three flat neutrals, no fourth. */
+  --ds-canvas: #f4f5f7;
+  --ds-raised: #ffffff;
+  --ds-overlay: #ffffff;
+
+  /* Radii. Panels are containers, controls are touched, chips are labels — they
+     are three different sizes for three different jobs, not one radius reused. */
+  --ds-radius-panel: 14px;
+  --ds-radius-control: 10px;
+  --ds-radius-chip: 8px;
+
+  /* Type. Five steps, one family. The scale is in the token so a panel heading
+     and a table heading cannot drift a pixel apart over time. */
+  --ds-text-hero: 28px;
+  --ds-text-title: 20px;
+  --ds-text-lead: 15px;
+  --ds-text-body: 13px;
+  --ds-text-micro: 11px;
+  --ds-leading-hero: 1.12;
+  --ds-leading-title: 1.2;
+  --ds-leading-body: 1.5;
+
+  /* Status estate. `late` = money or work past its date, `due` = approaching,
+     `settled` = closed and correct, `progress` = moving normally (including QC
+     and dispatch), `neutral` = not a state the operator has to act on. */
+  --ds-late: #ef4444;
+  --ds-late-soft: #fef2f2;
+  --ds-late-line: #fecaca;
+  --ds-late-ink: #b91c1c;
+
+  --ds-due: #f59e0b;
+  --ds-due-soft: #fffbeb;
+  --ds-due-line: #fde68a;
+  --ds-due-ink: #b45309;
+
+  --ds-settled: #10b981;
+  --ds-settled-soft: #ecfdf5;
+  --ds-settled-line: #a7f3d0;
+  --ds-settled-ink: #047857;
+
+  --ds-progress: #2563eb;
+  --ds-progress-soft: #eff5ff;
+  --ds-progress-line: #bfd7fe;
+  --ds-progress-ink: #1d4ed8;
+
+  --ds-neutral: #9aa3b2;
+  --ds-neutral-soft: #f6f7f9;
+  --ds-neutral-line: #e4e7ec;
+  --ds-neutral-ink: #333e52;
+
+  /* Elevation. Two shadows: a panel that sits a step above the canvas, and an
+     overlay that detaches from the page. Everything else reads as a value step. */
+  --ds-elev-panel: 0 1px 2px rgba(20, 28, 43, 0.06), 0 10px 24px -18px rgba(20, 28, 43, 0.22);
+  --ds-elev-overlay: 0 28px 64px -24px rgba(20, 28, 43, 0.4), 0 4px 12px -6px rgba(20, 28, 43, 0.12);
+
+  /* Control outline. The only thing that identifies a field is its edge, so it
+     clears 3:1 against both surfaces a control is painted on. */
+  --ds-control-line: #7f8898;
+  --ds-control-line-strong: #646d7e;
+
+  /* Density. The default is comfortable; tables adopt compact, forms comfortable. */
+  --ds-row-h: 40px;
+  --ds-control-h: 36px;
+  --ds-pad-panel: 16px;
+}
+
+/* Density is an attribute on <html> so one switch reaches tables, forms and
+   settings without any of them knowing who set it. Three modes, persisted. */
+:root[data-density='compact'] {
+  --ds-row-h: 34px;
+  --ds-control-h: 32px;
+  --ds-pad-panel: 12px;
+}
+
+:root[data-density='comfortable'] {
+  --ds-row-h: 40px;
+  --ds-control-h: 36px;
+  --ds-pad-panel: 16px;
+}
+
+:root[data-density='roomy'] {
+  --ds-row-h: 48px;
+  --ds-control-h: 40px;
+  --ds-pad-panel: 24px;
+}
+
+@theme inline {
+  /* Surfaces */
+  --color-ds-canvas: var(--ds-canvas);
+  --color-ds-raised: var(--ds-raised);
+  --color-ds-overlay: var(--ds-overlay);
+
+  /* Status estate — full triple per tone, because a chip needs a fill, an edge
+     and an ink, and callers must never invent one of the three. */
+  --color-ds-late: var(--ds-late);
+  --color-ds-late-soft: var(--ds-late-soft);
+  --color-ds-late-line: var(--ds-late-line);
+  --color-ds-late-ink: var(--ds-late-ink);
+  --color-ds-due: var(--ds-due);
+  --color-ds-due-soft: var(--ds-due-soft);
+  --color-ds-due-line: var(--ds-due-line);
+  --color-ds-due-ink: var(--ds-due-ink);
+  --color-ds-settled: var(--ds-settled);
+  --color-ds-settled-soft: var(--ds-settled-soft);
+  --color-ds-settled-line: var(--ds-settled-line);
+  --color-ds-settled-ink: var(--ds-settled-ink);
+  --color-ds-progress: var(--ds-progress);
+  --color-ds-progress-soft: var(--ds-progress-soft);
+  --color-ds-progress-line: var(--ds-progress-line);
+  --color-ds-progress-ink: var(--ds-progress-ink);
+  --color-ds-neutral: var(--ds-neutral);
+  --color-ds-neutral-soft: var(--ds-neutral-soft);
+  --color-ds-neutral-line: var(--ds-neutral-line);
+  --color-ds-neutral-ink: var(--ds-neutral-ink);
+
+  /* Shape */
+  --radius-ds-panel: var(--ds-radius-panel);
+  --radius-ds-control: var(--ds-radius-control);
+  --radius-ds-chip: var(--ds-radius-chip);
+
+  /* Elevation */
+  --shadow-ds-panel: var(--ds-elev-panel);
+  --shadow-ds-overlay: var(--ds-elev-overlay);
+}
+
+/* ── Dark ────────────────────────────────────────────────────────────────
+ * A value step, not a glow. The canvas drops to near-black and every surface
+ * above it is one warm step lighter; the only rim in the system lives here,
+ * because on dark a hairline is what separates two adjacent value steps.
+ * Scoped to screen so paper never inherits it, same contract as dark.css.
+ */
+@media screen {
+  .dark {
+    --ds-canvas: #0b0c0f;
+    --ds-raised: #14161c;
+    --ds-overlay: #1a1d24;
+
+    --ds-late: #f87171;
+    --ds-late-soft: #2b1418;
+    --ds-late-line: #5f1f22;
+    --ds-late-ink: #fca5a5;
+
+    --ds-due: #fbbf24;
+    --ds-due-soft: #2a1d05;
+    --ds-due-line: #5c4210;
+    --ds-due-ink: #fcd34d;
+
+    --ds-settled: #34d399;
+    --ds-settled-soft: #0b2418;
+    --ds-settled-line: #14532d;
+    --ds-settled-ink: #6ee7b7;
+
+    --ds-progress: #929cff;
+    --ds-progress-soft: #181b30;
+    --ds-progress-line: #262b4d;
+    --ds-progress-ink: #b3bbff;
+
+    --ds-neutral: #8f929d;
+    --ds-neutral-soft: #16181f;
+    --ds-neutral-line: #25272f;
+    --ds-neutral-ink: #d4d5db;
+
+    /* On near-black a shadow is invisible, so the panel lifts on its edge and a
+       deeper spread instead of a lighter one. */
+    --ds-elev-panel: inset 0 1px 0 0 rgba(255, 255, 255, 0.06), 0 12px 28px -20px rgba(0, 0, 0, 0.8);
+    --ds-elev-overlay: inset 0 1px 0 0 rgba(255, 255, 255, 0.08), 0 28px 64px -20px rgba(0, 0, 0, 0.9);
+
+    --ds-control-line: #556580;
+    --ds-control-line-strong: #6b7c99;
+  }
+}
+
+/* ── Layer 3 · COMPONENT ──────────────────────────────────────────────── */
+
+@layer components {
+  /* ── Type roles ─────────────────────────────────────────────────────────
+   * Classes, not utilities: `text-ds-hero` would need a `--text-*` slot, and
+   * this project's token guard resolves `text-*` against colours only — so the
+   * class would look dead to the guard while being live in the browser. One
+   * `.ds-type-*` family keeps the scale honest and the guard meaningful.
+   */
+  .ds-type-hero {
+    font-family: var(--ds-font-display);
+    font-size: var(--ds-text-hero);
+    line-height: var(--ds-leading-hero);
+    font-weight: 700;
+    letter-spacing: -0.025em;
+    color: var(--ds-ink);
+  }
+
+  .ds-type-title {
+    font-family: var(--ds-font-display);
+    font-size: var(--ds-text-title);
+    line-height: var(--ds-leading-title);
+    font-weight: 700;
+    letter-spacing: -0.018em;
+    color: var(--ds-ink);
+  }
+
+  .ds-type-lead {
+    font-size: var(--ds-text-lead);
+    line-height: 1.4;
+    font-weight: 600;
+    color: var(--ds-ink);
+  }
+
+  .ds-type-body {
+    font-size: var(--ds-text-body);
+    line-height: var(--ds-leading-body);
+    color: var(--ds-body);
+  }
+
+  .ds-type-micro {
+    font-size: var(--ds-text-micro);
+    line-height: 1.3;
+    font-weight: 700;
+    letter-spacing: 0.06em;
+    text-transform: uppercase;
+    color: var(--ds-muted);
+  }
+
+  /* Every number that sits in a column or can change under the operator's eyes.
+     Tabular figures stop a total from shifting sideways as it updates; slashed
+     zero keeps 0 and O apart in a case note. */
+  .ds-num {
+    font-variant-numeric: tabular-nums slashed-zero;
+    letter-spacing: -0.01em;
+  }
+
+  /* ── StatusChip ─────────────────────────────────────────────────────────
+   * A chip, not a pill: 8px radius, 22px tall, one hairline, and the tone lives
+   * in `data-tone` so a chip cannot be hand-coloured at a call site. The dot is
+   * an independent signal — colour is never the only one, because the word is
+   * always beside it.
+   */
+  .ds-chip {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    height: 22px;
+    padding: 0 8px;
+    border-radius: var(--ds-radius-chip);
+    border: 1px solid var(--ds-neutral-line);
+    background: var(--ds-neutral-soft);
+    color: var(--ds-neutral-ink);
+    font-size: var(--ds-text-micro);
+    font-weight: 600;
+    line-height: 1;
+    letter-spacing: 0.01em;
+    white-space: nowrap;
+  }
+
+  .ds-chip-dot {
+    width: 6px;
+    height: 6px;
+    flex-shrink: 0;
+    border-radius: 9999px;
+    background: currentColor;
+  }
+
+  .ds-chip-icon {
+    width: 12px;
+    height: 12px;
+    flex-shrink: 0;
+  }
+
+  .ds-chip[data-tone='late'] {
+    background: var(--ds-late-soft);
+    border-color: var(--ds-late-line);
+    color: var(--ds-late-ink);
+  }
+  .ds-chip[data-tone='due'] {
+    background: var(--ds-due-soft);
+    border-color: var(--ds-due-line);
+    color: var(--ds-due-ink);
+  }
+  .ds-chip[data-tone='settled'] {
+    background: var(--ds-settled-soft);
+    border-color: var(--ds-settled-line);
+    color: var(--ds-settled-ink);
+  }
+  .ds-chip[data-tone='progress'] {
+    background: var(--ds-progress-soft);
+    border-color: var(--ds-progress-line);
+    color: var(--ds-progress-ink);
+  }
+
+  /* ── Field ──────────────────────────────────────────────────────────────
+   * Label, control, hint or error — one stack, one rhythm. The control is
+   * `--ds-control-h` tall in every density because a form row that changes
+   * height between modes makes the eye re-find the field.
+   */
+  .ds-field {
+    display: flex;
+    flex-direction: column;
+    gap: 6px;
+    min-width: 0;
+  }
+
+  .ds-field-label {
+    font-size: var(--ds-text-micro);
+    font-weight: 700;
+    letter-spacing: 0.04em;
+    text-transform: uppercase;
+    color: var(--ds-muted);
+  }
+
+  .ds-field-req {
+    margin-left: 4px;
+    color: var(--ds-risk-ink);
+  }
+
+  .ds-field-hint,
+  .ds-field-error {
+    font-size: var(--ds-text-micro);
+    line-height: 1.4;
+    letter-spacing: 0;
+    text-transform: none;
+  }
+
+  .ds-field-hint {
+    color: var(--ds-muted);
+  }
+
+  .ds-field-error {
+    color: var(--ds-risk-ink);
+    font-weight: 600;
+  }
+
+  /* The control surface. Applies to <input>, <select>, <textarea>, and to the
+     wrapper of a composed control such as MoneyInput — that is why it owns the
+     height and the border rather than assuming it is the element itself. */
+  .ds-input {
+    width: 100%;
+    height: var(--ds-control-h);
+    padding: 0 12px;
+    border-radius: var(--ds-radius-control);
+    border: 1px solid var(--ds-control-line);
+    background: var(--ds-raised);
+    color: var(--ds-ink);
+    font-size: var(--ds-text-body);
+    font-weight: 500;
+    line-height: 1;
+    outline: none;
+    transition:
+      border-color 140ms ease,
+      box-shadow 140ms ease,
+      background-color 140ms ease;
+  }
+
+  textarea.ds-input {
+    height: auto;
+    min-height: 80px;
+    padding: 10px 12px;
+    line-height: var(--ds-leading-body);
+    resize: vertical;
+  }
+
+  .ds-input::placeholder {
+    color: var(--ds-muted);
+  }
+
+  .ds-input:hover:not(:disabled) {
+    border-color: var(--ds-control-line-strong);
+  }
+
+  .ds-input:focus-within,
+  .ds-input:focus {
+    border-color: var(--ds-accent);
+    box-shadow: 0 0 0 3px color-mix(in srgb, var(--ds-accent) 20%, transparent);
+  }
+
+  .ds-input:disabled,
+  .ds-input[aria-disabled='true'] {
+    background: var(--ds-surface-sunken);
+    color: var(--ds-muted);
+    cursor: not-allowed;
+  }
+
+  .ds-input[aria-invalid='true'] {
+    border-color: var(--ds-risk);
+  }
+
+  .ds-input[aria-invalid='true']:focus,
+  .ds-input[aria-invalid='true']:focus-within {
+    box-shadow: 0 0 0 3px color-mix(in srgb, var(--ds-risk) 22%, transparent);
+  }
+
+  /* ── MoneyInput ─────────────────────────────────────────────────────────
+   * The currency is a unit, not a placeholder: it is printed once at the start
+   * of the field and never part of what the operator types. The value itself is
+   * right-aligned in tabular figures so a column of amounts lines up, which is
+   * why money fields look different from text fields.
+   */
+  .ds-money {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    padding-right: 4px;
+    cursor: text;
+  }
+
+  .ds-money-prefix {
+    font-family: var(--ds-numeric);
+    font-size: var(--ds-text-micro);
+    font-weight: 700;
+    letter-spacing: 0.04em;
+    color: var(--ds-muted);
+    padding-left: 12px;
+    flex-shrink: 0;
+    user-select: none;
+  }
+
+  .ds-money .ds-money-input {
+    height: 100%;
+    flex: 1;
+    min-width: 0;
+    padding: 0 8px 0 0;
+    border: 0;
+    border-radius: 0;
+    background: transparent;
+    box-shadow: none;
+    outline: none;
+    text-align: right;
+    color: var(--ds-ink);
+    font-size: var(--ds-text-body);
+    font-family: var(--ds-numeric);
+    font-variant-numeric: tabular-nums slashed-zero;
+    font-weight: 700;
+  }
+
+  .ds-money .ds-money-input:focus {
+    box-shadow: none;
+  }
+
+  .ds-money:focus-within {
+    border-color: var(--ds-accent);
+    box-shadow: 0 0 0 3px color-mix(in srgb, var(--ds-accent) 20%, transparent);
+  }
+
+  /* Invalid state reaches the wrapper: the input carries the ARIA attribute so
+     assistive tech hears it, and `:has` lets the box that draws the border see
+     the same attribute without a second prop to keep in sync. */
+  .ds-money:has(.ds-money-input[aria-invalid='true']) {
+    border-color: var(--ds-risk);
+  }
+
+  /* ── Panel ──────────────────────────────────────────────────────────────
+   * The v3 card: opaque, one hairline, one shadow. No blur, because a panel is
+   * a plane and the glass budget belongs to chrome and overlays.
+   */
+  .ds-plane {
+    background: var(--ds-raised);
+    border: 1px solid var(--ds-line);
+    border-radius: var(--ds-radius-panel);
+    box-shadow: var(--ds-elev-panel);
+  }
+
+  /* ── Data rows ──────────────────────────────────────────────────────────
+   * One row rhythm for every DataTable. The height comes from the density
+   * token, so a compact workstation and a comfortable one differ by a number
+   * rather than by a different set of `py-*` utilities at each call site.
+   * Selection is a tint of the accent, not a second accent surface.
+   */
+  .ds-data-row {
+    transition: background-color 120ms ease;
+  }
+
+  .ds-data-row > td {
+    height: var(--ds-row-h);
+  }
+
+  .ds-data-row:hover {
+    background: var(--ds-surface-sunken);
+  }
+
+  .ds-data-row[data-selected='true'] {
+    background: color-mix(in srgb, var(--ds-accent) 7%, transparent);
+  }
+
+  /* ── Day strip ──────────────────────────────────────────────────────────
+   * One plate, four cells, four questions. Each cell is a button that opens the
+   * queue behind its number; the dividers are what make it read as one readout
+   * instead of four cards. Reflows 4 → 2 → 1, with the divider following the
+   * grid so a wrapped row never shows a leading edge.
+   */
+  .ds-daystrip {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr);
+    overflow: hidden;
+    padding: 0;
+  }
+
+  .ds-daystrip-cell {
+    position: relative;
+    display: flex;
+    flex-direction: column;
+    align-items: flex-start;
+    gap: 3px;
+    min-width: 0;
+    padding: 14px 16px 30px;
+    border-top: 1px solid var(--ds-line);
+    text-align: left;
+    cursor: pointer;
+    transition: background-color 140ms ease;
+  }
+
+  .ds-daystrip-cell:first-child {
+    border-top: 0;
+  }
+
+  .ds-daystrip-cell:hover {
+    background: var(--ds-surface-sunken);
+  }
+
+  .ds-daystrip-cell:focus-visible {
+    outline: 2px solid var(--ds-accent);
+    outline-offset: -2px;
+  }
+
+  .ds-daystrip-head {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    max-width: 100%;
+    color: var(--ds-muted);
+  }
+
+  .ds-daystrip-icon {
+    width: 14px;
+    height: 14px;
+    flex-shrink: 0;
+    color: var(--ds-muted);
+  }
+
+  .ds-daystrip-figure {
+    display: flex;
+    align-items: baseline;
+    gap: 5px;
+    margin-top: 4px;
+    font-family: var(--ds-numeric);
+    font-variant-numeric: tabular-nums slashed-zero;
+    font-size: 24px;
+    line-height: 1.1;
+    font-weight: 700;
+    letter-spacing: -0.02em;
+    color: var(--ds-ink);
+  }
+
+  .ds-daystrip-currency {
+    font-size: var(--ds-text-micro);
+    font-weight: 700;
+    letter-spacing: 0.04em;
+    color: var(--ds-ink-soft);
+  }
+
+  .ds-daystrip-note {
+    font-size: var(--ds-text-micro);
+    font-weight: 600;
+    max-width: 100%;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+
+  /* The destination appears on hover or keyboard focus only. It is decorative
+     (aria-hidden), because the whole cell is the control and repeating the
+     action in the accessible name would make the button read twice. */
+  .ds-daystrip-action {
+    position: absolute;
+    right: 16px;
+    bottom: 11px;
+    font-size: var(--ds-text-micro);
+    font-weight: 700;
+    color: var(--ds-accent);
+    opacity: 0;
+    transition: opacity 140ms ease;
+  }
+
+  .ds-daystrip-cell:hover .ds-daystrip-action,
+  .ds-daystrip-cell:focus-visible .ds-daystrip-action {
+    opacity: 1;
+  }
+}
+
+@media (min-width: 720px) {
+  .ds-daystrip {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+  .ds-daystrip-cell {
+    border-top: 0;
+    border-left: 1px solid var(--ds-line);
+  }
+  .ds-daystrip-cell:nth-child(odd) {
+    border-left: 0;
+  }
+  .ds-daystrip-cell:nth-child(n + 3) {
+    border-top: 1px solid var(--ds-line);
+  }
+}
+
+@media (min-width: 1100px) {
+  .ds-daystrip {
+    grid-template-columns: repeat(4, minmax(0, 1fr));
+  }
+  .ds-daystrip-cell {
+    border-top: 0;
+    border-left: 1px solid var(--ds-line);
+  }
+  .ds-daystrip-cell:nth-child(n + 3) {
+    border-top: 0;
+  }
+  .ds-daystrip-cell:first-child {
+    border-left: 0;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .ds-input,
+  .ds-money {
+    transition: none !important;
+  }
+}
+
+/* ── The room: flat neutrals, not a photograph ──────────────────────────
+ * The shell used to paint a three-stop lavender wash, four radial blooms, a
+ * grain tile and three drifting orbs behind everything. Every glass card then
+ * sampled that wallpaper, which is why two panels side by side were never the
+ * same colour and why the app read as "soft SaaS" rather than as an
+ * instrument.
+ *
+ * v3 paints ONE colour per theme. The blooms, the orbs and the gradient stops
+ * all resolve to that colour, so nothing behind a panel can tint it, and a
+ * card's fill is the token the contrast audit grades. The grain stays at a
+ * whisper (it is a texture, not an image), and the orbs are hidden rather than
+ * recoloured: an invisible orb still costs a compositor layer.
+ *
+ * Unlayered and last, on purpose: `index.css` and `dark.css` both declare the
+ * room at a specificity this would otherwise lose to.
+ */
+/* `html` is load-bearing, not decoration. An @import is hoisted, so this file's
+   rules sit ABOVE index.css's own `.app-atmos` block in the cascade even though
+   the import is written last — equal specificity would lose. One extra element
+   selector is enough, and it beats dark.css's `.dark .app-atmos` too. */
+html .app-atmos {
+  --room-base-a: #f4f5f7;
+  --room-base-b: #f4f5f7;
+  --room-base-c: #f4f5f7;
+  --room-bloom-a: transparent;
+  --room-bloom-b: transparent;
+  --room-bloom-c: transparent;
+  --room-bloom-d: transparent;
+}
+
+/* `html.dark`, not `html .dark`: the theme class lives ON the html element, so
+   the descendant form matches nothing and the dark room silently kept its old
+   wash. The compound selector is (0,2,1) and beats dark.css's `.dark .app-atmos`. */
+html.dark .app-atmos {
+  --room-base-a: #0b0c0f;
+  --room-base-b: #0b0c0f;
+  --room-base-c: #0b0c0f;
+  --room-bloom-a: transparent;
+  --room-bloom-b: transparent;
+  --room-bloom-c: transparent;
+  --room-bloom-d: transparent;
+}
+
+.app-atmos .app-room-orb {
+  display: none;
+}
+
+html .app-atmos::after {
+  opacity: 0.014;
+}
+
+/* ── Cards: planes, not panes ───────────────────────────────────────────
+ * `.ds-glass-card` is the app's most-used card class (billing registers,
+ * catalog, settings sections, insight panels). Repointing it here converts
+ * every module to the flat surface in one place, which is exactly what the
+ * token layer is for — no module has to be rewritten to stop being frosted.
+ *
+ * Unlayered so it outranks the `@layer components` definition it replaces; the
+ * `.dark` twin outranks `dark.css`'s own override by load order.
+ *
+ * The GLASS BUDGET is now: header, command bar, dialogs, toasts. Anything that
+ * merely sits on the page is a plane.
+ */
+.ds-glass-card {
+  background: var(--ds-raised);
+  -webkit-backdrop-filter: none;
+  backdrop-filter: none;
+  border: 1px solid var(--ds-line);
+  border-radius: var(--ds-radius-panel);
+  box-shadow: var(--ds-elev-panel);
+}
+
+.dark .ds-glass-card {
+  background: var(--ds-raised);
+  border-color: var(--ds-line);
+  box-shadow: var(--ds-elev-panel);
+}
+
+/* ── Report shell ───────────────────────────────────────────────────────
+ * Title, scope strip, then the figures. Every report shares this order, so a
+ * reader who learns one report can read the next without re-finding the period
+ * and the clinic. A report is a document: plane, hairline, one shadow.
+ */
+.ds-report {
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+  background: var(--ds-raised);
+  border: 1px solid var(--ds-line);
+  border-radius: var(--ds-radius-panel);
+  box-shadow: var(--ds-elev-panel);
+}
+
+.ds-report-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 16px 18px 12px;
+}
+
+.ds-report-title {
+  font-family: var(--ds-font-display);
+  font-size: var(--ds-text-lead);
+  font-weight: 700;
+  letter-spacing: -0.015em;
+  line-height: 1.25;
+  color: var(--ds-ink);
+}
+
+.ds-report-desc {
+  margin-top: 3px;
+  max-width: 72ch;
+  font-size: var(--ds-text-micro);
+  line-height: 1.45;
+  color: var(--ds-muted);
+}
+
+.ds-report-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+}
+
+.ds-report-scope {
+  display: flex;
+  flex-wrap: wrap;
+  margin: 0;
+  border-top: 1px solid var(--ds-line);
+  border-bottom: 1px solid var(--ds-line);
+  background: var(--ds-surface-sunken);
+}
+
+.ds-report-scope-item {
+  padding: 7px 16px;
+  border-right: 1px solid var(--ds-line);
+}
+
+.ds-report-scope-item:last-child {
+  border-right: 0;
+}
+
+.ds-report-scope-item dt {
+  font-size: 10px;
+  font-weight: 700;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+  color: var(--ds-muted);
+}
+
+.ds-report-scope-item dd {
+  margin: 1px 0 0;
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--ds-ink);
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+
+.ds-report-body {
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+  padding: 14px 16px 16px;
+  min-width: 0;
+}
+
+/* ── Scope bar ──────────────────────────────────────────────────────────
+ * Pinned above a long table. The blur is allowed here for the one reason the
+ * glass budget always allows it: the element overlays moving content.
+ */
+.ds-scope-bar {
+  position: sticky;
+  top: 0;
+  z-index: 20;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  padding: 7px 9px;
+  border: 1px solid var(--ds-line);
+  border-radius: var(--ds-radius-panel);
+  background: color-mix(in srgb, var(--ds-raised) 92%, transparent);
+  -webkit-backdrop-filter: blur(10px) saturate(160%);
+  backdrop-filter: blur(10px) saturate(160%);
+  box-shadow: var(--ds-elev-panel);
+}
+
+/* A browser without color-mix gets the opaque plate: the blur is the loss. */
+@supports not (background: color-mix(in srgb, red 50%, transparent)) {
+  .ds-scope-bar {
+    background: var(--ds-raised);
+  }
+}
+
+.ds-scope-chips {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+}
+
+.ds-scope-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  height: 24px;
+  padding: 0 9px;
+  border: 1px solid var(--ds-line);
+  border-radius: var(--ds-radius-chip);
+  background: var(--ds-surface-sunken);
+  font-size: 11px;
+  font-weight: 600;
+  color: var(--ds-muted);
+  white-space: nowrap;
+}
+
+.ds-scope-chip b {
+  font-weight: 700;
+  color: var(--ds-ink);
+  font-variant-numeric: tabular-nums;
+}
+
+.ds-scope-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px;
+  margin-left: auto;
+}
+
+.ds-scope-preset {
+  height: 24px;
+  padding: 0 9px;
+  border: 1px solid transparent;
+  border-radius: var(--ds-radius-chip);
+  background: transparent;
+  font-size: 11px;
+  font-weight: 600;
+  color: var(--ds-muted);
+  cursor: pointer;
+  transition: background-color 120ms ease, color 120ms ease, border-color 120ms ease;
+}
+
+.ds-scope-preset:hover {
+  background: var(--ds-surface-sunken);
+  color: var(--ds-ink);
+}
+
+.ds-scope-preset[aria-pressed='true'] {
+  background: var(--ds-accent-soft);
+  border-color: var(--ds-accent-ring);
+  color: var(--ds-accent-strong);
+}
+
+/* ── Save bar ───────────────────────────────────────────────────────────
+ * The pending-decision affordance. It floats because it is not part of the
+ * form's reading order — it is a state, and the overlay budget covers it.
+ */
+.ds-savebar {
+  position: sticky;
+  bottom: 12px;
+  z-index: 30;
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  margin-top: 16px;
+  padding: 9px 12px;
+  border: 1px solid var(--ds-line);
+  border-radius: var(--ds-radius-panel);
+  background: var(--ds-overlay);
+  box-shadow: var(--ds-elev-overlay);
+}
+
+.ds-savebar-dot {
+  width: 8px;
+  height: 8px;
+  flex-shrink: 0;
+  border-radius: 9999px;
+  background: var(--ds-due);
+}
+
+.ds-savebar-text {
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--ds-ink);
+}
+
+.ds-savebar-actions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin-left: auto;
+}
+
+/* The accent rule on an Insight card: one 18px mark, not a glow. */
+.insight-accent-bar {
+  display: block;
+  width: 18px;
+  height: 2px;
+  margin-bottom: 6px;
+  border-radius: 2px;
+}

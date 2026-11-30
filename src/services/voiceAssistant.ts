@@ -30,6 +30,8 @@ export interface AssistantResult {
   pendingWrite?: WriteCommand;
   /** Risk of the pending action (write | destructive). */
   risk?: 'write' | 'destructive';
+  /** Registry tool id that answered, for the audit trail. */
+  toolId?: string;
 }
 
 const mkr = (text: string): AssistantResult => ({ text, spoke: false });

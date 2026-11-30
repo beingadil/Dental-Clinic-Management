@@ -8,7 +8,7 @@ import { CaseDetailView } from './CaseDetailView';
 import { CaseJobSlipModal } from './CaseJobSlipModal';
 import { BulkPrintModal } from './BulkPrintModal';
 import { CaseProgressIndicator } from './CaseProgressIndicator';
-import { PageHeader, EmptyState, CaseStatusBadge, PriorityBadge, usePagination, DataTable, GlassSelect } from '../common/ui';
+import { PageHeader, EmptyState, CaseStatusBadge, PriorityBadge, usePagination, DataTable, GlassSelect, StatusChip } from '../common/ui';
 import { 
   PlusCircle, 
   Search, 
@@ -476,27 +476,26 @@ export const CaseListView: React.FC<CaseListViewProps> = ({ onOpenNewCaseModal }
   const isBoardView = !showArchive && viewMode === 'kanban';
 
   return (
-    <div className={isBoardView ? 'flex flex-col space-y-6 h-[calc(100vh-110px)]' : 'space-y-6'}>
+    <div className={`ds-cases ${isBoardView ? 'flex flex-col space-y-6 h-[calc(100vh-110px)]' : 'space-y-6'}`}>
       {/* Modern Standardized Page Header */}
       <PageHeader
         title="Dental Cases Workstation"
         subtitle="Drag and drop cases across stages, track FDI tooth charts, and manage delivery schedules."
+        className="cas-head"
         breadcrumbs={[
           { label: 'Workstation' },
           { label: viewMode === 'table' ? 'Table View' : 'Kanban Board' }
         ]}
         actions={
           <div className="flex flex-wrap items-center gap-2.5">
-            {/* View Toggle */}
-            <div className="bg-white/25 p-1 rounded-full flex items-center gap-1 border border-white/60 shadow-[inset_0_1px_0_rgba(255,255,255,0.5)]">
+            {/* View Toggle — a segmented groove (`.cas-seg`): the raised plate
+                is the current segment, so the state is one shape that moves. */}
+            <div className="cas-seg">
               <button
                 type="button"
                 onClick={() => { setShowArchive(false); handleViewModeChange('table'); }}
-                className={`px-3 py-1.5 rounded-lg text-xs font-bold flex items-center gap-1.5 transition-all cursor-pointer ${
-                  !showArchive && viewMode === 'table'
-                    ? 'bg-white text-slate-900 shadow-xs border border-slate-200/80'
-                    : 'text-slate-600 hover:text-slate-900'
-                }`}
+                className="cas-seg-btn"
+                data-active={!showArchive && viewMode === 'table'}
               >
                 <TableIcon className="w-3.5 h-3.5" />
                 <span>Table View</span>
@@ -504,11 +503,8 @@ export const CaseListView: React.FC<CaseListViewProps> = ({ onOpenNewCaseModal }
               <button
                 type="button"
                 onClick={() => { setShowArchive(false); handleViewModeChange('kanban'); }}
-                className={`px-3 py-1.5 rounded-lg text-xs font-bold flex items-center gap-1.5 transition-all cursor-pointer ${
-                  !showArchive && viewMode === 'kanban'
-                    ? 'bg-white text-slate-900 shadow-xs border border-slate-200/80'
-                    : 'text-slate-600 hover:text-slate-900'
-                }`}
+                className="cas-seg-btn"
+                data-active={!showArchive && viewMode === 'kanban'}
               >
                 <LayoutGrid className="w-3.5 h-3.5" />
                 <span>Kanban Board</span>
@@ -516,11 +512,8 @@ export const CaseListView: React.FC<CaseListViewProps> = ({ onOpenNewCaseModal }
               <button
                 type="button"
                 onClick={() => setShowArchive(true)}
-                className={`px-3 py-1.5 rounded-lg text-xs font-bold flex items-center gap-1.5 transition-all cursor-pointer ${
-                  showArchive
-                    ? 'bg-white text-slate-900 shadow-xs border border-slate-200/80'
-                    : 'text-slate-600 hover:text-slate-900'
-                }`}
+                className="cas-seg-btn"
+                data-active={showArchive}
                 title="Completed cases moved out of the workstation — kept for records, searchable by date"
               >
                 <Archive className="w-3.5 h-3.5" />
@@ -542,40 +535,47 @@ export const CaseListView: React.FC<CaseListViewProps> = ({ onOpenNewCaseModal }
         }
       />
 
-      {/* 24-Hour Visual Warning Alert Banner */}
+      {/* Due-soon strip.
+
+          This was a rose slab with a pulsing icon and a red button, sitting
+          above a table where every row was also rose. When the whole board is
+          late, an alarm banner is not a warning — it is the background. The
+          strip now states the count once, in the same chip the rows use, and
+          offers the filter. No pulse: motion is not a message. */}
       {warningCasesCount > 0 && (
-        <div className="bg-rose-50 border-2 border-rose-300 text-rose-950 rounded-2xl p-4 shadow-xs flex flex-col md:flex-row md:items-center justify-between gap-3 animate-in fade-in">
+        <div className="cas-due ds-plane flex flex-col gap-3 p-3 md:flex-row md:items-center md:justify-between">
           <div className="flex items-center gap-3">
-            <div className="p-2.5 bg-rose-600 text-white rounded-xl shadow-xs shrink-0 animate-pulse">
-              <AlertTriangle className="w-5 h-5" />
-            </div>
+            <span className="ds-icon-tile text-ds-late-ink">
+              <AlertTriangle className="w-4 h-4" />
+            </span>
             <div>
-              <h4 className="font-extrabold text-xs text-rose-950 uppercase tracking-wider flex items-center gap-2">
-                <span>Workstation Alert: {warningCasesCount} Case{warningCasesCount > 1 ? 's' : ''} Due Within Next {brandingSettings?.warningThresholdHours || 24} Hours</span>
-              </h4>
-              <p className="text-[11px] text-rose-800 font-medium mt-0.5">
-                Highlighted in red across workstation cards. Immediate laboratory fabrication or dispatch recommended.
+              <div className="flex flex-wrap items-center gap-2">
+                <StatusChip tone="late" dot>
+                  {warningCasesCount} due
+                </StatusChip>
+                <span className="text-[12px] font-semibold text-ds-ink">
+                  Within the next {brandingSettings?.warningThresholdHours || 24} hours
+                </span>
+              </div>
+              <p className="mt-0.5 text-[11px] text-ds-body">
+                Marked by the late rule on each row. Oldest first.
               </p>
             </div>
           </div>
           <div className="flex items-center gap-2 self-start md:self-auto shrink-0">
             <button
               onClick={() => setDueSoonOnly(!dueSoonOnly)}
-              className={`px-3.5 py-1.5 rounded-xl text-xs font-bold transition-all flex items-center gap-1.5 cursor-pointer shadow-xs ${
-                dueSoonOnly 
-                  ? 'bg-rose-900 text-white hover:bg-rose-950'
-                  : 'bg-rose-600 hover:bg-rose-700 text-white'
-              }`}
+              className="ds-glass-pill text-xs"
             >
               <Clock className="w-3.5 h-3.5" />
-              <span>{dueSoonOnly ? 'Show All Workstation Cases' : `Filter ${warningCasesCount} High-Priority Cases`}</span>
+              <span>{dueSoonOnly ? 'Show all cases' : `Filter to ${warningCasesCount}`}</span>
             </button>
           </div>
         </div>
       )}
 
       {/* Filter and Control Toolbar */}
-      <div className="ds-glass-card rounded-2xl p-4 space-y-3">
+      <div className="cas-toolbar ds-glass-card rounded-2xl p-4 space-y-3">
         <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3">
           {/* Search Field — half the row: the operand the desk reaches for most, taller than the narrow selectors beside it */}
           <div className="relative lg:col-span-2">
@@ -585,7 +585,7 @@ export const CaseListView: React.FC<CaseListViewProps> = ({ onOpenNewCaseModal }
               value={searchTerm}
               onChange={(e) => setSearchTerm(e.target.value)}
               placeholder="Search Case #, Patient, Phone, Clinic, Doctor, Type..."
-              className="ds-glass-select w-full pl-9 pr-3 py-2 text-xs rounded-xl focus:outline-none focus:ring-2 focus:ring-indigo-500/20 focus:border-indigo-500"
+              className="cas-field ds-glass-select w-full pl-9 pr-3 py-2 text-xs"
             />
           </div>
 
@@ -621,7 +621,7 @@ export const CaseListView: React.FC<CaseListViewProps> = ({ onOpenNewCaseModal }
             <button
               type="button"
               onClick={() => setSortOrder(sortOrder === 'asc' ? 'desc' : 'asc')}
-              className="p-2 bg-slate-100 hover:bg-slate-200 rounded-xl text-slate-700 transition-colors cursor-pointer"
+              className="cas-sort-btn"
               aria-label={sortOrder === 'asc' ? 'Sorted ascending — switch to descending' : 'Sorted descending — switch to ascending'}
               title={sortOrder === 'asc'
                 ? 'Ascending — oldest / smallest first. Click for descending.'
@@ -700,7 +700,7 @@ export const CaseListView: React.FC<CaseListViewProps> = ({ onOpenNewCaseModal }
       {showArchive ? (
         /* ---------------- ARCHIVE TAB: completed cases, searchable ---------------- */
         <div className="space-y-4">
-          <div className="bg-white rounded-2xl p-4 border border-slate-100 shadow-sm">
+          <div className="cas-toolbar p-4">
             <div className="flex flex-col lg:flex-row lg:items-center gap-3">
               <div className="relative flex-1 min-w-[180px]">
                 <Search className="w-3.5 h-3.5 absolute left-3 top-1/2 -translate-y-1/2 text-ink-muted" />
@@ -739,7 +739,7 @@ export const CaseListView: React.FC<CaseListViewProps> = ({ onOpenNewCaseModal }
             </p>
           </div>
 
-          <div className="bg-white border border-slate-200/80 rounded-2xl shadow-2xs overflow-hidden">
+          <div className="cas-table">
             {/* The view's own card stays; `DataTable` renders a BARE table. */}
             <DataTable
               data={filteredArchivedCases}
@@ -846,14 +846,11 @@ export const CaseListView: React.FC<CaseListViewProps> = ({ onOpenNewCaseModal }
                 onDragOver={(e) => handleDragOver(e, stage.id)}
                 onDragLeave={handleDragLeave}
                 onDrop={(e) => handleDrop(e, stage.id)}
-                className={`flex flex-col rounded-3xl p-3 h-full min-h-0 transition-all border ${
-                  isDragTarget
-                    ? 'border-indigo-400 bg-indigo-50/40 ring-2 ring-indigo-400/30'
-                    : 'border-slate-200/80 bg-slate-100/60'
-                }`}
+                className="cas-col flex flex-col p-3 h-full min-h-0 transition-all border"
+                data-drop={isDragTarget || undefined}
               >
                 {/* Column Header */}
-                <div className={`p-3 rounded-2xl border ${stage.headerBg} mb-3 flex items-center justify-between shadow-xs`}>
+                <div className={`cas-col-head p-3 border ${stage.headerBg} mb-3 flex items-center justify-between`}>
                   <div className="flex items-center gap-2">
                     <span className={`w-2.5 h-2.5 rounded-full ${stage.color}`} />
                     <h3 className="font-bold text-xs text-slate-800 tracking-tight">{stage.title}</h3>
@@ -869,14 +866,14 @@ export const CaseListView: React.FC<CaseListViewProps> = ({ onOpenNewCaseModal }
                     stageTotal > 0 ? (
                       /* Not an empty column — this page simply has none of its
                          cases here. Saying "Drop cases here" would be a lie. */
-                      <div className="h-28 rounded-2xl border border-dashed border-slate-200 flex flex-col items-center justify-center p-3 text-center text-ink-muted text-xs">
+                      <div className="cas-empty h-28 flex flex-col items-center justify-center p-3 text-center text-xs">
                         <span className="text-[11px] font-medium">
                           None on this page
                         </span>
                         <span className="text-[10px]">{stageTotal} in this stage</span>
                       </div>
                     ) : (
-                      <div className="h-28 rounded-2xl border-2 border-dashed border-slate-200 flex flex-col items-center justify-center p-3 text-center text-ink-muted text-xs">
+                      <div className="cas-empty h-28 flex flex-col items-center justify-center p-3 text-center text-xs">
                         <Move className="w-4 h-4 opacity-40 mb-1" />
                         <span className="text-[11px] font-medium">Drop cases here</span>
                       </div>
@@ -986,11 +983,13 @@ export const CaseListView: React.FC<CaseListViewProps> = ({ onOpenNewCaseModal }
                               <GripVertical className="w-3.5 h-3.5 text-slate-300 group-hover:text-ink-muted" />
                               <span className="font-extrabold text-xs text-slate-900 tracking-tight">{c.case_number}</span>
                               
+                              {/* v3: a descending siren on every late card made the
+                                  whole board shout. The chip states the fact; the
+                                  word carries it, not an animation. */}
                               {isWarning && (
-                                <span className="px-1.5 py-0.5 rounded text-[9px] font-bold bg-rose-600 text-white uppercase tracking-wider animate-pulse flex items-center gap-1">
-                                  <Clock className="w-2.5 h-2.5" />
-                                  {isOverdue ? 'OVERDUE' : `<${brandingSettings?.warningThresholdHours || 24}H`}
-                                </span>
+                                <StatusChip tone={isOverdue ? 'late' : 'due'} dot>
+                                  {isOverdue ? 'Overdue' : `<${brandingSettings?.warningThresholdHours || 24}h`}
+                                </StatusChip>
                               )}
                             </div>
                             <div>
@@ -1135,16 +1134,22 @@ export const CaseListView: React.FC<CaseListViewProps> = ({ onOpenNewCaseModal }
               <DataTable
                 data={visibleFilteredCases}
                 rowKey={(c) => c.id}
-                /* The table's own hover is indigo at /40, not the primitive's
-                   slate /80. Tailwind emits the opacity variants ascending, so
-                   the important suffix is what keeps this view's hover. */
+                /* v3: a late row is marked by a 2px late rule at its leading
+                   edge, not by a rose wash across the whole row.
+
+                   The wash was the audit's loudest finding: every one of the
+                   34 open cases was past its date, so every row was pink and
+                   bold, and the table read as an error banner with rows inside
+                   it. A full-row fill plus bold weight plus a chip says the
+                   same thing three times and makes the chip unscannable.
+                   Hover is left to `.ds-data-row`, one hover for every table. */
                 rowClassName={(c) => {
                   const { isWarning } = checkCaseWarning(c);
-                  return `cursor-pointer hover:bg-indigo-50/40! ${
+                  return `cursor-pointer ${
                     selectedCaseIds.includes(c.id)
                       ? 'bg-indigo-50/60'
                       : isWarning
-                      ? 'bg-rose-50/70 border-l-4 border-l-rose-500 font-semibold'
+                      ? 'border-l-2 border-l-ds-late'
                       : ''
                   }`;
                 }}
@@ -1186,9 +1191,9 @@ export const CaseListView: React.FC<CaseListViewProps> = ({ onOpenNewCaseModal }
                         <div className="flex items-center gap-1.5">
                           <span className="tracking-tight">{c.case_number}</span>
                           {isWarning && (
-                            <span className="px-1.5 py-0.5 bg-rose-600 text-white text-[9px] font-bold rounded-full uppercase tracking-wider animate-pulse">
-                              {isOverdue ? 'OVERDUE' : `<${brandingSettings?.warningThresholdHours || 24}H`}
-                            </span>
+                            <StatusChip tone={isOverdue ? 'late' : 'due'} dot>
+                              {isOverdue ? 'Overdue' : `<${brandingSettings?.warningThresholdHours || 24}h`}
+                            </StatusChip>
                           )}
                         </div>
                       );
@@ -1223,7 +1228,17 @@ export const CaseListView: React.FC<CaseListViewProps> = ({ onOpenNewCaseModal }
                     header: 'FDI Teeth',
                     className: 'px-4 text-slate-600',
                     render: (c) => (
-                      <span className="font-mono font-bold text-slate-800">#{c.selected_teeth.join(', ')}</span>
+                      /* Three teeth then a count. A 6-unit bridge printed six
+                         numbers on three wrapped lines, and row height is set
+                         by the tallest cell — so one bridge turned the whole
+                         table into a grid of uneven rows. */
+                      <span
+                        className="font-mono font-bold text-slate-800 whitespace-nowrap"
+                        title={c.selected_teeth.join(', ')}
+                      >
+                        #{c.selected_teeth.slice(0, 3).join(', ')}
+                        {c.selected_teeth.length > 3 ? ` +${c.selected_teeth.length - 3}` : ''}
+                      </span>
                     ),
                   },
                   {
@@ -1233,8 +1248,8 @@ export const CaseListView: React.FC<CaseListViewProps> = ({ onOpenNewCaseModal }
                       const { isOverdue } = checkCaseWarning(c);
                       const days = daysToDelivery(c);
                       return (
-                        <div className="flex flex-col items-start gap-1">
-                          <div className={`font-semibold ${isOverdue ? 'text-amber-700 font-bold' : 'text-slate-700'}`}>
+                        <div className="flex flex-col items-start gap-1 whitespace-nowrap">
+                          <div className={`font-semibold tabular-nums ${isOverdue ? 'text-ds-late-ink font-bold' : 'text-slate-700'}`}>
                             {c.delivery_date}
                           </div>
                           {/* Countdown derived from that same date, so the column

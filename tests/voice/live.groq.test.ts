@@ -4,19 +4,19 @@
  * Live Groq smoke suite — runs ONLY when GROQ_API_KEY is set in the
  * environment. Otherwise every test skips and no network call is made.
  *
- * The app never reads GROQ_API_KEY directly: keys live in localStorage
- * ('ds.voice.groq.key' + 'ds.voice.groq.enabled', see src/services/voiceGroq.ts).
- * So when the env key IS present we seed localStorage from it for the duration
- * of the run and restore whatever was there afterwards. When it is absent we
- * skip everything — groqChat() would return null immediately anyway, but the
- * skip keeps this file fully offline and free of accidental API hits.
+ * The app never reads GROQ_API_KEY, and it never stores a key in the page: the
+ * key is owned by the Rust backend (`src-tauri/src/jarvis_ai.rs`) and the model
+ * request is a Tauri command. A test process cannot seed that store from an
+ * environment variable, so this suite only runs when BOTH GROQ_API_KEY and
+ * JARVIS_DESKTOP_LIVE are set, inside a desktop dev build where Settings →
+ * Jarvis AI already holds the key. Otherwise everything skips, offline.
  *
- * Run with: GROQ_API_KEY=... npx vitest run tests/voice/live.groq.test.ts
+ * Run with: JARVIS_DESKTOP_LIVE=1 GROQ_API_KEY=... npx vitest run tests/voice/live.groq.test.ts
  */
 import { describe, it, expect, beforeAll, afterAll } from 'vitest';
 import { askAssistant } from '../../src/services/voiceAssistant';
 
-const hasKey = !!process.env.GROQ_API_KEY;
+const hasKey = !!process.env.GROQ_API_KEY && !!process.env.JARVIS_DESKTOP_LIVE;
 const TIMEOUT = 15_000;
 
 /** Fake ctx, identical in shape to tests/services/voiceFallback.test.ts. */
@@ -50,25 +50,11 @@ const ctx = {
   },
 } as never;
 
-const KEY = 'ds.voice.groq.key';
-const ENABLED = 'ds.voice.groq.enabled';
-let prevKey: string | null = null;
-let prevEnabled: string | null = null;
-
 describe.skipIf(!hasKey)('live groq', () => {
-  beforeAll(() => {
-    prevKey = localStorage.getItem(KEY);
-    prevEnabled = localStorage.getItem(ENABLED);
-    localStorage.setItem(KEY, process.env.GROQ_API_KEY as string);
-    localStorage.setItem(ENABLED, 'true');
-  });
-
-  afterAll(() => {
-    if (prevKey === null) localStorage.removeItem(KEY);
-    else localStorage.setItem(KEY, prevKey);
-    if (prevEnabled === null) localStorage.removeItem(ENABLED);
-    else localStorage.setItem(ENABLED, prevEnabled);
-  });
+  // The key must already be saved in the app (Settings → Jarvis AI); nothing
+  // here writes credentials into the page.
+  beforeAll(() => { /* nothing to seed — the backend owns the key */ });
+  afterAll(() => { /* nothing to restore */ });
 
   it('answers "Mir Dental balance" with real text', async () => {
     const result = await askAssistant('Mir Dental balance', ctx);

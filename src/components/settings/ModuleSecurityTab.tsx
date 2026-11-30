@@ -147,7 +147,7 @@ export const ModuleSecurityTab: React.FC = () => {
 
   if (!mayConfigure) {
     return (
-      <div className="rounded-2xl border border-slate-200 bg-white p-6 text-center">
+      <div className="ms-panel p-6 text-center">
         <ShieldCheck className="mx-auto mb-2 h-6 w-6 text-slate-400" />
         <p className="text-sm font-bold text-slate-700">Module security is restricted</p>
         <p className="mt-1 text-xs text-slate-500">
@@ -244,15 +244,15 @@ export const ModuleSecurityTab: React.FC = () => {
   return (
     <div className="space-y-5">
       {/* Overview ------------------------------------------------------- */}
-      <div className="rounded-3xl border border-slate-200 bg-white p-6 shadow-xs">
-        <div className="flex flex-wrap items-start justify-between gap-3 border-b border-slate-100 pb-4">
-          <div className="flex items-start gap-3">
-            <div className="rounded-2xl bg-indigo-50 p-2.5 text-indigo-700">
+      <div className="ms-panel p-6">
+        <header className="set-tab-head flex-wrap justify-between">
+          <div className="flex items-start gap-3 min-w-0">
+            <span className="set-tab-icon">
               <LockKeyhole className="h-5 w-5" />
-            </div>
-            <div>
-              <h2 className="text-base font-bold text-slate-900">Module Security</h2>
-              <p className="mt-0.5 max-w-2xl text-xs leading-relaxed text-slate-500">
+            </span>
+            <div className="min-w-0">
+              <h2 className="set-tab-title">Module Security</h2>
+              <p className="set-tab-sub max-w-2xl">
                 Put a second door in front of a whole module, or only the views that need
                 it. Each module has its own password, shared by everyone who needs those
                 views, and separate from each user&apos;s sign-in password. Pick a module on
@@ -275,23 +275,23 @@ export const ModuleSecurityTab: React.FC = () => {
               </button>
             )}
           </div>
-        </div>
+        </header>
 
         <TransientBanner message={message} className="mt-4 rounded-2xl font-semibold" />
 
         <div className="mt-4 grid gap-2 text-[11px] leading-relaxed text-slate-500 sm:grid-cols-3">
-          <p className="rounded-xl border border-slate-200 bg-slate-50 px-3 py-2">
+          <p className="set-inset">
             <strong className="block text-slate-700">{protectedCount} protected</strong>
             {protectedCount === 0
               ? 'No module asks for a password yet.'
               : `${openCount === 0 ? 'Every module' : `${openCount} other ${openCount === 1 ? 'module' : 'modules'}`} still open${openCount === 1 ? 's' : ''} without one.`}
           </p>
-          <p className="rounded-xl border border-slate-200 bg-slate-50 px-3 py-2">
+          <p className="set-inset">
             <strong className="block text-slate-700">Separate from login</strong>
             A module password only opens the views it covers, and it is asked again after
             you leave the module.
           </p>
-          <p className="rounded-xl border border-slate-200 bg-slate-50 px-3 py-2">
+          <p className="set-inset">
             <strong className="block text-slate-700">Recovery stays open</strong>
             System Settings is never lockable. A Super Admin can always reach this tab to
             reset a forgotten module password — only a PBKDF2 hash is stored.
@@ -315,7 +315,7 @@ export const ModuleSecurityTab: React.FC = () => {
 
       {/* Module picker + detail ---------------------------------------- */}
       <div className="grid gap-5 lg:grid-cols-[320px_minmax(0,1fr)] lg:items-start">
-        <div className="rounded-3xl border border-slate-200 bg-white p-3 shadow-xs">
+        <div className="ms-panel p-3">
           <div className="flex items-center justify-between px-2 pb-2 pt-1">
             <h3 className="flex items-center gap-1.5 text-[11px] font-bold uppercase tracking-wider text-slate-500">
               <Layers className="h-3.5 w-3.5" /> Modules
@@ -335,11 +335,8 @@ export const ModuleSecurityTab: React.FC = () => {
                     type="button"
                     onClick={() => selectModule(module.id)}
                     aria-pressed={active}
-                    className={`flex w-full items-center gap-2.5 rounded-2xl border px-2.5 py-2.5 text-left transition-colors ${
-                      active
-                        ? 'border-indigo-200 bg-indigo-50/70'
-                        : 'border-transparent hover:bg-slate-50'
-                    }`}
+                    data-active={active ? 'true' : undefined}
+                    className="set-nav-row flex w-full items-center gap-2.5 rounded-2xl border border-transparent px-2.5 py-2.5 text-left"
                   >
                     <span
                       className={`flex h-8 w-8 shrink-0 items-center justify-center rounded-xl ${
@@ -351,11 +348,7 @@ export const ModuleSecurityTab: React.FC = () => {
                       <Icon className="h-4 w-4" aria-hidden="true" />
                     </span>
                     <span className="min-w-0 flex-1">
-                      <span
-                        className={`block truncate text-xs font-bold ${
-                          active ? 'text-indigo-900' : 'text-slate-800'
-                        }`}
-                      >
+                      <span className="block truncate text-xs font-bold text-ds-ink">
                         {module.label}
                       </span>
                       <span className="block truncate text-[10px] text-slate-400">
@@ -390,7 +383,7 @@ export const ModuleSecurityTab: React.FC = () => {
           </p>
         </div>
 
-        <div className="rounded-3xl border border-slate-200 bg-white p-6 shadow-xs">
+        <div className="ms-panel p-6">
           <div className="flex flex-wrap items-start justify-between gap-3 border-b border-slate-100 pb-4">
             <div className="flex items-start gap-3">
               <div className="rounded-2xl bg-slate-900 p-2.5 text-white">
@@ -436,7 +429,7 @@ export const ModuleSecurityTab: React.FC = () => {
             </div>
           </div>
 
-          <div className="mt-4 rounded-2xl border border-slate-200 bg-slate-50 px-4 py-3">
+          <div className="mt-4 set-inset">
             <div className="flex flex-wrap items-start justify-between gap-2">
               <div>
                 <p className="text-[10px] font-bold uppercase tracking-wider text-slate-500">
@@ -517,7 +510,7 @@ export const ModuleSecurityTab: React.FC = () => {
 
           {selectedLock.enabled && mode === 'idle' && (
             <div className="mt-4 space-y-4">
-              <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-slate-200 bg-white px-4 py-3">
+              <div className="set-inset flex flex-wrap items-center justify-between gap-3">
                 <div>
                   <p className="text-xs font-bold text-slate-800">Password is configured</p>
                   <p className="mt-0.5 text-[11px] text-slate-500">
@@ -595,10 +588,10 @@ export const ModuleSecurityTab: React.FC = () => {
           )}
 
           {showForm && (
-            <form onSubmit={handleSubmit} className="mt-5 space-y-4 rounded-2xl border border-slate-200 p-4">
+            <form onSubmit={handleSubmit} className="mt-5 set-inset space-y-4">
               <div className="flex items-center gap-2">
                 <KeyRound className="h-4 w-4 text-indigo-600" />
-                <h4 className="text-xs font-bold uppercase tracking-wider text-slate-800">
+                <h4 className="set-section-title">
                   {selectedLock.enabled
                     ? `Change the ${selected.label} password`
                     : `Set a password for ${selected.label}`}

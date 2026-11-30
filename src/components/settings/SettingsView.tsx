@@ -108,40 +108,48 @@ export const SettingsView: React.FC = () => {
   }, {});
 
   return (
-    <div className="space-y-6">
+    /* `.ms-surface` on the module root is the whole migration lever: every
+       tab is assembled from Tailwind's raw slate scale, and the shared contract
+       in module-surface.css re-points `bg-white`, `bg-slate-50`, the three
+       hairlines and every field inside this subtree to the module tokens. Each
+       tab's card root then carries `.ms-panel` for the plate. Nothing here
+       changes behaviour: role gating, the typed-PURGE wipe gate and the
+       amber/rose confirmations keep their own utilities and their own voice. */
+    <div className="ds-settings ms-surface space-y-6">
       {/* Header Title Bar */}
       <div className="flex flex-col md:flex-row md:items-center justify-between gap-4">
         <div>
-          <h1 className="text-2xl font-bold text-slate-900 tracking-tight flex items-center gap-2.5">
-            <Settings className="w-7 h-7 text-indigo-600" />
+          <h1 className="text-2xl font-bold text-ds-ink tracking-tight flex items-center gap-2.5">
+            <Settings className="w-7 h-7 text-ds-accent" />
             System Control & Settings
           </h1>
-          <p className="text-xs text-slate-500 mt-1">
+          <p className="text-xs text-ds-muted mt-1">
             Manage laboratory branding, custom bank billing, SQLite backups, software testing reset, and system wipe tools.
           </p>
         </div>
 
         {/* Quick Storage Badge */}
-        <div className="flex items-center gap-2 bg-slate-100 border border-slate-200 px-3.5 py-1.5 rounded-2xl text-xs font-semibold text-slate-700 self-start md:self-auto">
-          <HardDrive className="w-4 h-4 text-indigo-600" />
-          <span>SQLite Database: <strong className="text-slate-900 font-mono">{liveTableStats.reduce((a, t) => a + t.rows, 0).toLocaleString()} rows</strong></span>
+        <div className="flex items-center gap-2 bg-ds-sunken border border-ds-line px-3.5 py-1.5 rounded-2xl text-xs font-semibold text-ds-ink-soft self-start md:self-auto">
+          <HardDrive className="w-4 h-4 text-ds-accent" />
+          <span>SQLite Database: <strong className="text-ds-ink font-mono tabular-nums">{liveTableStats.reduce((a, t) => a + t.rows, 0).toLocaleString()} rows</strong></span>
         </div>
       </div>
 
-      {/* Identity card — one honest glassmorphic card, real role only */}
-      <div className="bg-white/70 backdrop-blur-md border border-white/60 rounded-2xl shadow-[inset_0_1px_0_rgba(255,255,255,0.6),0_8px_24px_-12px_rgba(15,23,42,0.12)] p-5 flex flex-col md:flex-row md:items-center justify-between gap-4">
+      {/* Identity card — a plane, not a pane. Who you are signed in as is a
+          setting, not an overlay; it has no reason to blur what is behind it. */}
+      <div className="ms-panel p-5 flex flex-col md:flex-row md:items-center justify-between gap-4">
         <div className="flex items-center gap-3">
           <div className="w-12 h-12 rounded-2xl bg-indigo-600 text-white font-bold text-lg flex items-center justify-center shadow-[inset_0_1px_0_rgba(255,255,255,0.25)]">
             {user?.name ? user.name.charAt(0).toUpperCase() : 'D'}
           </div>
           <div>
-            <h3 className="font-bold text-slate-900 text-sm">{user?.name || 'My Account'}</h3>
-            <p className="text-xs text-slate-500">{user?.email || 'Not set'}</p>
+            <h3 className="font-bold text-ds-ink text-sm">{user?.name || 'My Account'}</h3>
+            <p className="text-xs text-ds-muted">{user?.email || 'Not set'}</p>
           </div>
         </div>
-        <div className="flex items-center gap-1.5 bg-white/60 text-slate-700 px-3.5 py-1.5 rounded-full text-xs font-semibold border border-white/80 self-start md:self-auto">
-          <ShieldCheck className={`w-4 h-4 ${may('users:manage') ? 'text-indigo-600' : 'text-ink-muted'}`} />
-          <span>Role: <strong className="text-slate-900">{user?.role || '—'}</strong></span>
+        <div className="flex items-center gap-1.5 bg-ds-sunken text-ds-ink-soft px-3.5 py-1.5 rounded-full text-xs font-semibold border border-ds-line self-start md:self-auto">
+          <ShieldCheck className={`w-4 h-4 ${may('users:manage') ? 'text-ds-accent' : 'text-ds-muted'}`} />
+          <span>Role: <strong className="text-ds-ink">{user?.role || '—'}</strong></span>
         </div>
       </div>
 
@@ -149,11 +157,11 @@ export const SettingsView: React.FC = () => {
       <div className="xl:grid xl:grid-cols-[240px_minmax(0,1fr)] xl:gap-6 xl:items-start">
         <nav
           aria-label="Settings sections"
-          className="hidden xl:block xl:sticky xl:top-6 bg-white rounded-2xl border border-slate-200 shadow-2xs p-3"
+          className="ms-panel hidden xl:block xl:sticky xl:top-6 p-3"
         >
           {Object.entries(tabGroups).map(([group, tabs]) => (
             <div key={group} className="mb-3 last:mb-0">
-              <p className="px-2.5 pb-1.5 text-[11px] font-bold uppercase tracking-widest text-slate-500">
+              <p className="px-2.5 pb-1.5 text-[11px] font-bold uppercase tracking-widest text-ds-muted">
                 {group}
               </p>
               <ul className="space-y-0.5">
@@ -166,11 +174,8 @@ export const SettingsView: React.FC = () => {
                         type="button"
                         onClick={() => setActiveTab(tab.id as typeof activeTab)}
                         aria-current={active ? 'page' : undefined}
-                        className={`w-full flex items-center gap-2.5 rounded-xl border px-2.5 py-2 text-left text-xs font-semibold transition-colors cursor-pointer ${
-                          active
-                            ? 'bg-brand-50 text-brand-700 border-brand-200'
-                            : 'text-slate-600 border-transparent hover:bg-slate-50'
-                        }`}
+                        data-active={active ? 'true' : undefined}
+                        className="set-nav-row w-full flex items-center gap-2.5 rounded-xl border border-transparent px-2.5 py-2 text-left text-xs font-semibold text-ds-muted cursor-pointer"
                       >
                         <Icon className={`w-4 h-4 shrink-0 ${active ? 'text-brand-600' : 'text-ink-muted'}`} />
                         <span className="truncate">{tab.label}</span>

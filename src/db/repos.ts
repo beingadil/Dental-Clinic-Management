@@ -1955,6 +1955,103 @@ export interface AuditEntry extends Omit<AuditRow, 'old_state' | 'new_state' | '
   new_state?: unknown;
 }
 
+export interface CommissionPayoutRecord {
+  id: string;
+  personId: string;
+  periodKey: string;
+  periodStart: string;
+  periodEnd: string;
+  billed: number;
+  collected: number;
+  rate: number;
+  amount: number;
+  paidOn: string;
+  note?: string;
+  recordedBy?: string;
+  createdAt: string;
+}
+
+const commissionPayoutToDomain = (r: any): CommissionPayoutRecord => ({
+  id: r.id,
+  personId: r.person_id,
+  periodKey: r.period_key,
+  periodStart: r.period_start,
+  periodEnd: r.period_end,
+  billed: Number(r.billed ?? 0),
+  collected: Number(r.collected ?? 0),
+  rate: Number(r.rate ?? 0),
+  amount: Number(r.amount ?? 0),
+  paidOn: r.paid_on,
+  note: r.note ?? undefined,
+  recordedBy: r.recorded_by ?? undefined,
+  createdAt: r.created_at,
+});
+
+/**
+ * Recorded commission payouts. Append-mostly: a payout is evidence that money
+ * moved, so edits are limited to the note and the paid date (a mis-keyed note),
+ * never the amount of a settled period. Changing the amount means removing the
+ * payout and recording it again, which leaves two audit entries instead of a
+ * silently rewritten one.
+ */
+export const commissionPayoutsRepo = {
+  all(): CommissionPayoutRecord[] {
+    return requireEngine()
+      .all<any>('SELECT * FROM commission_payouts ORDER BY period_key ASC, person_id ASC')
+      .map(commissionPayoutToDomain);
+  },
+  byId(id: string): CommissionPayoutRecord | undefined {
+    const row = requireEngine().get<any>('SELECT * FROM commission_payouts WHERE id = ?', [id]);
+    return row ? commissionPayoutToDomain(row) : undefined;
+  },
+  byPersonPeriod(personId: string, periodKey: string): CommissionPayoutRecord | undefined {
+    const row = requireEngine().get<any>(
+      'SELECT * FROM commission_payouts WHERE person_id = ? AND period_key = ?',
+      [personId, periodKey],
+    );
+    return row ? commissionPayoutToDomain(row) : undefined;
+  },
+  insert(p: any): CommissionPayoutRecord {
+    const id = p.id || genId('cpayout');
+    requireEngine().run(
+      `INSERT INTO commission_payouts (id, person_id, period_key, period_start, period_end, billed, collected, rate, amount, paid_on, note, recorded_by, created_at)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+      [
+        id,
+        p.personId,
+        p.periodKey,
+        p.periodStart,
+        p.periodEnd,
+        p.billed ?? 0,
+        p.collected ?? 0,
+        p.rate ?? 0,
+        p.amount ?? 0,
+        p.paidOn,
+        p.note ?? null,
+        p.recordedBy ?? null,
+        p.createdAt ?? now(),
+      ],
+    );
+    return this.byId(id)!;
+  },
+  update(id: string, updates: any): CommissionPayoutRecord | undefined {
+    const allowed = ['paid_on', 'note'] as const;
+    const sets: string[] = [];
+    const values: any[] = [];
+    for (const key of allowed) {
+      if (updates[key] !== undefined) {
+        sets.push(`${key} = ?`);
+        values.push(updates[key]);
+      }
+    }
+    if (sets.length) requireEngine().run(`UPDATE commission_payouts SET ${sets.join(', ')} WHERE id = ?`, [...values, id]);
+    return this.byId(id);
+  },
+  delete(id: string): void {
+    requireEngine().run('DELETE FROM commission_payouts WHERE id = ?', [id]);
+  },
+};
+
 export const auditRepo = {
   all(): AuditEntry[] {
     return requireEngine().all<AuditRow>('SELECT * FROM audit_events ORDER BY timestamp DESC').map((r) => ({

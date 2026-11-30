@@ -26,11 +26,14 @@ interface CaseDetailViewProps {
   onStatusChange: (caseId: string, updates: Partial<DentalCase>, note?: string) => void;
 }
 
+/* Priority tones come from the semantic status tokens rather than raw rose /
+   amber / slate utilities, so a theme flip repaints the badge with the rest of
+   the deck and the pairings stay inside the audited set. */
 const PRIORITY_STYLES: Record<PriorityLevel, string> = {
-  urgent: 'bg-rose-100 text-rose-700 border-rose-200',
-  high: 'bg-amber-100 text-amber-700 border-amber-200',
-  normal: 'bg-slate-100 text-slate-600 border-slate-200',
-  low: 'bg-sky-100 text-sky-700 border-sky-200',
+  urgent: 'bg-ds-risk-soft text-ds-risk-ink border-ds-risk/30',
+  high: 'bg-ds-warn-soft text-ds-warn-ink border-ds-warn/30',
+  normal: 'bg-ds-sunken text-ds-body border-ds-line',
+  low: 'bg-ds-dispatch-soft text-ds-dispatch-ink border-ds-dispatch/30',
 };
 
 const formatDate = (d?: string) => {
@@ -52,31 +55,33 @@ export const CaseDetailView: React.FC<CaseDetailViewProps> = ({ caseData, onClos
        left column were unreachable. Confining it here also means the rail keeps
        working while a case is open, and it tracks the rail for free whether the
        rail is expanded (w-64) or collapsed (w-20). */
-    <div className="absolute inset-0 z-40 bg-slate-100 overflow-y-auto">
-      {/* Sticky header */}
-      <div className="sticky top-0 z-10 bg-white/90 backdrop-blur border-b border-slate-200">
+    <div className="ds-cases cdx-page ms-sheet absolute inset-0 z-40 overflow-y-auto">
+      {/* Sticky header — a lit plate, so the case number stays legible over the
+          reader's own aurora while the body scrolls under it. */}
+      <div className="cdx-page-head sticky top-0 z-10">
         <div className="max-w-6xl mx-auto px-4 py-3 flex items-center justify-between gap-3">
           <div className="flex items-center gap-3 min-w-0">
             <button
               onClick={onClose}
-              className="p-2 rounded-xl hover:bg-slate-100 text-slate-600 transition-colors"
+              className="cdx-chip cdx-chip-icon"
               title="Back to board"
+              aria-label="Back to board"
             >
-              <ArrowLeft className="w-5 h-5" />
+              <ArrowLeft className="w-4 h-4" />
             </button>
             <div className="min-w-0">
               <div className="flex items-center gap-2">
-                <h1 className="text-lg font-bold text-slate-900 tracking-tight truncate">{c.case_number}</h1>
-                <span className={`px-2 py-0.5 rounded-full text-[10px] font-bold uppercase border ${PRIORITY_STYLES[c.priority]}`}>
+                <h1 className="cdx-page-title text-lg font-bold truncate">{c.case_number}</h1>
+                <span className={`px-2 py-0.5 rounded-md text-[10px] font-bold uppercase tracking-wider border ${PRIORITY_STYLES[c.priority]}`}>
                   {c.priority}
                 </span>
                 {isOverdue && (
-                  <span className="px-2 py-0.5 rounded-full text-[10px] font-bold uppercase bg-rose-600 text-white">
+                  <span className="px-2 py-0.5 rounded-md text-[10px] font-bold uppercase tracking-wider bg-ds-risk-soft text-ds-risk-ink border border-ds-risk/30">
                     Overdue
                   </span>
                 )}
               </div>
-              <p className="text-xs text-slate-500 truncate">
+              <p className="cdx-page-sub text-xs truncate">
                 {c.patient_name ? `${c.patient_name} • ` : ''}{c.case_type_name} • {c.lab_name}
               </p>
             </div>
@@ -84,17 +89,18 @@ export const CaseDetailView: React.FC<CaseDetailViewProps> = ({ caseData, onClos
           <div className="flex items-center gap-2">
             <button
               onClick={() => onEdit(c)}
-              className="px-3.5 py-2 ds-glass-pill text-xs font-bold flex items-center gap-1.5 transition-colors"
+              className="cdx-chip"
             >
               <Pencil className="w-3.5 h-3.5" />
               Edit Case
             </button>
             <button
               onClick={onClose}
-              className="p-2 rounded-xl hover:bg-slate-100 text-slate-600 transition-colors"
+              className="cdx-chip cdx-chip-icon"
               title="Close"
+              aria-label="Close case view"
             >
-              <X className="w-5 h-5" />
+              <X className="w-4 h-4" />
             </button>
           </div>
         </div>
@@ -111,7 +117,8 @@ export const CaseDetailView: React.FC<CaseDetailViewProps> = ({ caseData, onClos
       </div>
 
       <div className="max-w-6xl mx-auto px-4 py-6 space-y-6">
-        {/* Case facts grid */}
+        {/* Case facts grid — the values are the loud objects; the captions are
+            telemetry, not labels. */}
         <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3">
           {[
             { icon: Building2, label: 'Clinic', value: c.lab_name, sub: c.lab_id },
@@ -127,46 +134,46 @@ export const CaseDetailView: React.FC<CaseDetailViewProps> = ({ caseData, onClos
             { icon: Calendar, label: 'Delivery Due', value: formatDate(c.delivery_date), sub: isOverdue ? 'Past due' : 'On schedule' },
             { icon: Hash, label: 'Registered', value: formatDate(c.created_at), sub: `Updated ${formatDate(c.updated_at)}` },
           ].map(({ icon: Icon, label, value, sub }) => (
-            <div key={label} className="bg-white rounded-2xl border border-slate-200 p-4">
-              <div className="flex items-center gap-1.5 text-[10px] font-bold uppercase tracking-wider text-slate-500 mb-1">
-                <Icon className="w-3.5 h-3.5" />
+            <div key={label} className="cdx-fact">
+              <div className="cdx-fact-label flex items-center gap-1.5 mb-1.5">
+                <Icon className="w-3 h-3" />
                 {label}
               </div>
-              <div className="text-sm font-bold text-slate-900 truncate" title={value}>{value}</div>
-              {sub && <div className="text-[11px] text-slate-500 truncate">{sub}</div>}
+              <div className="cdx-fact-value truncate" title={value}>{value}</div>
+              {sub && <div className="cdx-fact-sub truncate mt-0.5">{sub}</div>}
             </div>
           ))}
         </div>
 
         {/* Notes + Attachments side by side */}
         <div className="grid grid-cols-1 lg:grid-cols-2 gap-4 items-start">
-          <div className="bg-white rounded-2xl border border-slate-200 p-4">
-            <h3 className="text-xs font-bold uppercase tracking-wider text-slate-500 mb-3">Clinical Notes</h3>
+          <div className="cdx-sheet p-4">
+            <h3 className="cdx-sheet-title mb-3">Clinical Notes</h3>
             <CaseNotesPanel caseId={c.id} />
           </div>
-          <div className="bg-white rounded-2xl border border-slate-200 p-4">
-            <h3 className="text-xs font-bold uppercase tracking-wider text-slate-500 mb-3">Attachments</h3>
+          <div className="cdx-sheet p-4">
+            <h3 className="cdx-sheet-title mb-3">Attachments</h3>
             <CaseAttachmentsPanel caseId={c.id} />
           </div>
         </div>
 
-        {/* History timeline */}
-        <div className="bg-white rounded-2xl border border-slate-200 p-4">
-          <h3 className="text-xs font-bold uppercase tracking-wider text-slate-500 mb-3 flex items-center gap-1.5">
+        {/* History timeline — one rail, one dot per event, mono timestamps. */}
+        <div className="cdx-sheet p-4">
+          <h3 className="cdx-sheet-title mb-4">
             <History className="w-3.5 h-3.5" />
             Status History
           </h3>
-          <ol className="space-y-2">
+          <ol className="cdx-rail space-y-3">
             {(c.history || []).length === 0 && (
-              <li className="text-xs text-ink-muted">No history recorded.</li>
+              <li className="text-xs text-ds-muted">No history recorded.</li>
             )}
             {(c.history || []).slice().reverse().map((h) => (
-              <li key={h.id} className="flex items-start gap-2 text-xs">
-                <span className="mt-1 w-1.5 h-1.5 rounded-full bg-indigo-500 shrink-0" />
+              <li key={h.id} className="relative flex items-start gap-2 text-xs">
+                <span className="cdx-dot" aria-hidden="true" />
                 <div className="min-w-0">
-                  <span className="font-bold text-slate-800 capitalize">{h.status.replace('_', ' ')}</span>
-                  {h.notes && <span className="text-slate-500"> — {h.notes}</span>}
-                  <div className="text-[10px] text-ink-muted">
+                  <span className="font-bold text-ds-ink capitalize">{h.status.replace('_', ' ')}</span>
+                  {h.notes && <span className="text-ds-body"> — {h.notes}</span>}
+                  <div className="cdx-time mt-0.5">
                     {h.timestamp} {h.updated_by ? `• ${h.updated_by}` : ''}
                   </div>
                 </div>

@@ -3,7 +3,7 @@ import React, { useState, useRef } from 'react';
 import { useApp } from '../../context/AppContext';
 import { validateFile } from '../../services/fileValidation';
 import { BRAND_SWATCHES, resolveBrandSwatch, applyBrandColor } from '../../services/brandingTheme';
-import { PreviewFrame } from '../common/ui';
+import { PreviewFrame, SaveBar } from '../common/ui';
 import {
   Check,
   Palette,
@@ -23,6 +23,12 @@ export const BrandingTab: React.FC = () => {
   const handleBrandingChange = (key: keyof typeof brandingSettings, value: string) => {
     setBrandingForm((prev) => ({ ...prev, [key]: value }));
   };
+
+  /* The draft differs from what is stored. Cheap to compute and the whole point
+     of the bar: the operator sees that a decision is pending, wherever they are
+     in a form this long. The swatch is applied live for preview, so Discard also
+     has to repaint it or the preview would keep the abandoned colour. */
+  const brandingDirty = JSON.stringify(brandingForm) !== JSON.stringify(brandingSettings);
 
   const draftSwatch = resolveBrandSwatch(brandingForm.primaryColor);
   const selectBrandColor = (hex: string) => {
@@ -58,29 +64,30 @@ export const BrandingTab: React.FC = () => {
   };
 
   return (
-    <div className="bg-white rounded-2xl border border-slate-200 shadow-xs overflow-hidden">
-      {/* Header */}
-      <div className="px-6 py-4 border-b border-slate-100 flex items-center justify-between gap-3">
-        <div className="flex items-center gap-3">
-          <div className="p-2 bg-indigo-50 text-indigo-600 rounded-xl">
+    <div className="ms-panel p-6">
+      {/* Same header + section rhythm as Application Defaults: one title block,
+          then named sections separated by a hairline. */}
+      <header className="set-tab-head justify-between">
+        <div className="flex items-start gap-3 min-w-0">
+          <span className="set-tab-icon">
             <Palette className="w-5 h-5" />
-          </div>
-          <div>
-            <h2 className="text-base font-bold text-slate-900">Branding & Identity</h2>
-            <p className="text-xs text-slate-500">Header, sidebar, case slips, and invoices — applied in real time</p>
+          </span>
+          <div className="min-w-0">
+            <h2 className="set-tab-title">Branding &amp; Identity</h2>
+            <p className="set-tab-sub">Header, sidebar, case slips and invoices — applied in real time.</p>
           </div>
         </div>
         {saveSuccess && (
-          <div className="flex items-center gap-1.5 px-2.5 py-1 bg-emerald-50 text-emerald-700 rounded-lg text-xs font-semibold border border-emerald-200 animate-in fade-in">
+          <div className="flex shrink-0 items-center gap-1.5 px-2.5 py-1 bg-emerald-50 text-emerald-700 rounded-lg text-xs font-semibold border border-emerald-200 animate-in fade-in">
             <Check className="w-3.5 h-3.5 text-ink-success" /> Saved
           </div>
         )}
-      </div>
+      </header>
 
-      <form onSubmit={handleSaveBranding} className="p-6 space-y-8">
+      <form onSubmit={handleSaveBranding} className="set-stack space-y-0">
         {/* Section 1: Identity */}
-        <section className="space-y-4">
-          <h3 className="text-xs font-bold text-slate-500 uppercase tracking-wider">Identity</h3>
+        <section className="set-section">
+          <h3 className="set-section-title">Identity</h3>
           <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
             <div>
               <label className="block text-xs font-bold text-slate-700 mb-1">Lab / Practice Name *</label>
@@ -137,8 +144,8 @@ export const BrandingTab: React.FC = () => {
         </section>
 
         {/* Section 2: Logo */}
-        <section className="space-y-4 pt-4 border-t border-slate-100">
-          <h3 className="text-xs font-bold text-slate-500 uppercase tracking-wider">Logo</h3>
+        <section className="set-section">
+          <h3 className="set-section-title">Logo</h3>
           <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
             {/* Primary logo */}
             <div className="space-y-2">
@@ -254,8 +261,8 @@ export const BrandingTab: React.FC = () => {
         </section>
 
         {/* Section 3: Brand accent */}
-        <section className="space-y-4 pt-4 border-t border-slate-100">
-          <h3 className="text-xs font-bold text-slate-500 uppercase tracking-wider">Brand Accent</h3>
+        <section className="set-section">
+          <h3 className="set-section-title">Brand Accent</h3>
           <PreviewFrame
             label="Header preview"
             artefact="header"
@@ -330,8 +337,8 @@ export const BrandingTab: React.FC = () => {
         </section>
 
         {/* Section 4: Bank details */}
-        <section className="space-y-4 pt-4 border-t border-slate-100">
-          <h3 className="text-xs font-bold text-slate-500 uppercase tracking-wider">Bank Details for Billing Vouchers</h3>
+        <section className="set-section">
+          <h3 className="set-section-title">Bank Details for Billing Vouchers</h3>
           <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-4 gap-3">
             <div>
               <label className="block text-[11px] font-semibold text-slate-600 mb-1">Bank Name</label>
@@ -388,6 +395,21 @@ export const BrandingTab: React.FC = () => {
             <span>Save Branding Settings</span>
           </button>
         </div>
+        <SaveBar show={brandingDirty} message="Unsaved branding changes">
+          <button
+            type="button"
+            onClick={() => {
+              setBrandingForm(brandingSettings);
+              applyBrandColor(brandingSettings.primaryColor);
+            }}
+            className="ds-glass-pill text-xs"
+          >
+            Discard
+          </button>
+          <button type="submit" className="ds-glass-pill text-xs font-bold">
+            Save changes
+          </button>
+        </SaveBar>
       </form>
     </div>
   );

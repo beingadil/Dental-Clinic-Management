@@ -443,7 +443,7 @@ export const Sidebar: React.FC = () => {
           the only deliberate difference is the active treatment, which is a
           tint rather than the rail's filled plate (see `.ds-dock-item`). */}
       <nav
-        className="ds-rail lg:hidden fixed bottom-0 left-0 right-0 z-30 border-t border-r-0 px-2 pt-1.5 pb-[max(0.375rem,env(safe-area-inset-bottom))] flex items-center justify-around"
+        className="ds-rail ds-dock lg:hidden fixed bottom-0 left-0 right-0 z-30 border-t border-r-0 px-2 pt-1.5 pb-[max(0.375rem,env(safe-area-inset-bottom))] flex items-center justify-around"
         aria-label="Mobile navigation"
       >
         {[
@@ -467,7 +467,7 @@ export const Sidebar: React.FC = () => {
               <span>{item.label}</span>
               {item.badge && (
                 <span
-                  className="absolute top-1 right-2.5 w-1.5 h-1.5 rounded-full bg-ds-risk"
+                  className="dkh-dock-dot absolute top-1 right-2.5 w-1.5 h-1.5 rounded-full bg-ds-risk"
                   aria-hidden="true"
                 />
               )}

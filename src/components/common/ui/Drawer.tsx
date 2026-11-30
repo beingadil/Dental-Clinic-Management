@@ -65,7 +65,7 @@ export const Drawer: React.FC<DrawerProps> = ({
         aria-modal="true"
         aria-label={labelledBy ? undefined : label}
         aria-labelledby={labelledBy}
-        className={`w-full ${maxWidth} ds-glass-pane h-full flex flex-col animate-in slide-in-from-right duration-200 print:shadow-none ${cardClassName}`}
+        className={`w-full ${maxWidth} ds-glass-pane ms-sheet h-full flex flex-col animate-in slide-in-from-right duration-200 print:shadow-none ${cardClassName}`}
       >
         {(header || !hideClose) && (
           <div className="px-6 py-4 border-b border-ds-line bg-ds-surface/50 flex items-center justify-between gap-3 shrink-0">

@@ -86,7 +86,7 @@ export const RecordAdjustmentModal: React.FC<RecordAdjustmentModalProps> = ({ la
 
   return (
     <div className="fixed inset-0 z-[60] bg-slate-900/70 backdrop-blur-xs flex items-center justify-center p-4">
-      <div className="bg-white rounded-2xl max-w-md w-full p-5 border border-slate-200 shadow-2xl space-y-4">
+      <div className="bill-surface blm-pane ms-sheet rounded-2xl max-w-md w-full p-5 space-y-4">
         <div className="flex items-center justify-between">
           <div className="flex items-center gap-2">
             <PlusCircle className="w-5 h-5 text-indigo-600" />

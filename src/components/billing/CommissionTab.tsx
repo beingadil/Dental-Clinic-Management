@@ -1,359 +1,596 @@
 import React, { useMemo, useState } from 'react';
 import { useApp } from '../../context/AppContext';
-import {
-  Person,
-  loadPersons,
-  loadAssignments,
-  commissionFor,
-} from '../../services/persons';
+import { collectAllPayments } from '../../services/ledgerDomain';
 import { formatPKR } from '../../services/financeDomain';
+import { loadAssignments, loadPersons } from '../../services/persons';
+import {
+  buildCommission,
+  buildPeriods,
+  loadPayouts,
+  recordPayout,
+  removePayout,
+  type CommissionPeriodBlock,
+  type CommissionPersonRow,
+  type CommissionPayout,
+} from '../../services/commission';
 import { buildXlsx, XL, type XlsxCell, type XlsxSheet } from '../../lib/xlsx';
 import { saveFile } from '../../lib/saveFile';
-import { CalendarDays } from 'lucide-react';
+import { ConfirmDialog, DataTable, Field, Modal, StatusChip, type DataTableColumn } from '../common/ui';
+import { ReportShell } from '../reports/ReportShell';
+import { CalendarDays, Download, HandCoins, RotateCcw } from 'lucide-react';
 
 const CUTOFF_KEY = 'ds.commissionCutoffDay';
+const PERIODS_KEY = 'ds.commissionPeriodCount';
 
-const loadCutoff = (): number => {
+const readNumber = (key: string, fallback: number, min: number, max: number): number => {
   try {
-    const v = Number(localStorage.getItem(CUTOFF_KEY));
-    if (Number.isFinite(v) && v >= 1 && v <= 28) return v;
+    const raw = Number(localStorage.getItem(key));
+    if (Number.isFinite(raw) && raw >= min && raw <= max) return raw;
   } catch {
-    // ignore
+    // private mode / no storage
   }
-  return 5;
+  return fallback;
 };
 
-const saveCutoff = (v: number): void => {
+const writeNumber = (key: string, value: number): void => {
   try {
-    localStorage.setItem(CUTOFF_KEY, String(v));
+    localStorage.setItem(key, String(value));
   } catch {
-    // ignore
+    // the choice is a convenience, not state worth failing over
   }
 };
 
-interface Period {
-  key: string;
-  label: string;
-  start: string; // YYYY-MM-DD
-  end: string; // YYYY-MM-DD
+const todayISO = (): string => {
+  const now = new Date();
+  return `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}-${String(now.getDate()).padStart(2, '0')}`;
+};
+
+interface Props {
+  /** Jump to the Partners tab when there is nobody to pay yet. */
+  onOpenPartners?: () => void;
 }
 
-const pad = (n: number) => String(n).padStart(2, '0');
-
-const periodEnd = (year: number, month: number, day: number): Date => {
-  const lastDay = new Date(year, month + 1, 0).getDate();
-  return new Date(year, month, Math.min(day, lastDay));
-};
-
-const buildPeriods = (cutoff: number, count: number): Period[] => {
-  const today = new Date();
-  // Current period end: this month's cutoff if today >= cutoff, else last month's.
-  let endMonth = today.getMonth();
-  let endYear = today.getFullYear();
-  if (today.getDate() < cutoff) {
-    endMonth -= 1;
-    if (endMonth < 0) {
-      endMonth = 11;
-      endYear -= 1;
-    }
-  }
-  const out: Period[] = [];
-  for (let i = 0; i < count; i++) {
-    const m = endMonth - i;
-    const y = endYear + Math.floor(m / 12);
-    const mm = ((m % 12) + 12) % 12;
-    const e = periodEnd(y, mm, cutoff);
-    // start = previous period end + 1 day
-    const prevM = mm - 1;
-    const prevY = y + Math.floor(prevM / 12);
-    const prevMM = ((prevM % 12) + 12) % 12;
-    const prevE = periodEnd(prevY, prevMM, cutoff);
-    const s = new Date(prevE);
-    s.setDate(s.getDate() + 1);
-    const startStr = `${s.getFullYear()}-${pad(s.getMonth() + 1)}-${pad(s.getDate())}`;
-    const endStr = `${e.getFullYear()}-${pad(e.getMonth() + 1)}-${pad(e.getDate())}`;
-    out.push({
-      key: `${e.getFullYear()}-${pad(e.getMonth() + 1)}`,
-      label: `${e.toLocaleString('default', { month: 'short' })} ${e.getFullYear()} (ends ${pad(cutoff)})`,
-      start: startStr,
-      end: endStr,
-    });
-  }
-  return out.reverse(); // oldest first
-};
-
-interface ClinicPeriodStat {
-  lab_id: string;
-  lab_name: string;
-  cases: number;
-  billed: number;
-}
-
-export const CommissionTab: React.FC = () => {
-  const { invoices, labs } = useApp();
-  const [persons] = useState<Person[]>(() => loadPersons());
+/**
+ * Commission statement.
+ *
+ * Paid on COLLECTED money, in the period the clinic paid (the rules live in
+ * services/commission, where they are tested). Billed value sits beside it
+ * because the gap between "billed" and "collected" is the whole conversation
+ * with a partner — but the commission column never multiplies billed value.
+ *
+ * PAYOUTS ARE RECORDS, NOT CHECKBOXES
+ * Marking a period paid writes a row with its own snapshot (amount, rate, the
+ * billed and collected figures at the time, the date, who recorded it) plus an
+ * audit entry. It cannot be edited afterwards: a wrong payout is reopened behind
+ * a typed confirmation and recorded again, so the trail shows both movements
+ * instead of one rewritten number.
+ */
+export const CommissionTab: React.FC<Props> = ({ onOpenPartners }) => {
+  const { invoices, labs, accountAdjustments, user } = useApp();
+  const [persons] = useState(() => loadPersons());
   const [assignments] = useState(() => loadAssignments());
-  const [cutoff, setCutoff] = useState<number>(() => loadCutoff());
-  const [personFilter, setPersonFilter] = useState<string>('all');
-  const [periodCount, setPeriodCount] = useState<number>(6);
+  const [cutoff, setCutoff] = useState(() => readNumber(CUTOFF_KEY, 5, 1, 28));
+  const [periodCount, setPeriodCount] = useState(() => readNumber(PERIODS_KEY, 6, 1, 36));
+  const [personFilter, setPersonFilter] = useState('all');
+  const [payouts, setPayouts] = useState<CommissionPayout[]>(() => loadPayouts());
+  const [payTarget, setPayTarget] = useState<{ block: CommissionPeriodBlock; row: CommissionPersonRow } | null>(null);
+  const [payForm, setPayForm] = useState({ amount: '', paidOn: todayISO(), note: '' });
+  const [payError, setPayError] = useState<string | null>(null);
+  const [reopenTarget, setReopenTarget] = useState<{ row: CommissionPersonRow; payout: CommissionPayout } | null>(null);
+  const [exportError, setExportError] = useState<string | null>(null);
 
   const periods = useMemo(() => buildPeriods(cutoff, periodCount), [cutoff, periodCount]);
+  const payments = useMemo(() => collectAllPayments(invoices), [invoices]);
 
-  const handleCutoff = (v: number) => {
-    setCutoff(v);
-    saveCutoff(v);
+  const blocks = useMemo(
+    () =>
+      buildCommission({
+        invoices,
+        payments,
+        refunds: accountAdjustments,
+        labs,
+        persons,
+        assignments,
+        payouts,
+        periods,
+        personFilter,
+      }),
+    [invoices, payments, accountAdjustments, labs, persons, assignments, payouts, periods, personFilter],
+  );
+
+  const totals = blocks.reduce(
+    (acc, block) => ({
+      billed: acc.billed + block.totals.billed,
+      collected: acc.collected + block.totals.collected,
+      commission: acc.commission + block.totals.commission,
+      paid: acc.paid + block.totals.paid,
+      outstanding: acc.outstanding + block.totals.outstanding,
+    }),
+    { billed: 0, collected: 0, commission: 0, paid: 0, outstanding: 0 },
+  );
+
+  const setCutoffDay = (value: number) => {
+    setCutoff(value);
+    writeNumber(CUTOFF_KEY, value);
   };
 
-  // Billed per clinic per period.
-  const periodStats = useMemo(() => {
-    return periods.map((period) => {
-      const byLab = new Map<string, ClinicPeriodStat>();
-      for (const inv of invoices) {
-        const day = (inv.issue_date || inv.created_at || '').slice(0, 10);
-        if (!day || day < period.start || day > period.end) continue;
-        const lab = labs.find((l) => l.id === inv.lab_id);
-        const name = lab?.name || inv.lab_name || 'Unknown';
-        const cur = byLab.get(inv.lab_id) || { lab_id: inv.lab_id, lab_name: name, cases: 0, billed: 0 };
-        cur.cases += 1;
-        cur.billed += inv.final_amount || 0;
-        byLab.set(inv.lab_id, cur);
-      }
-      // attach person
-      const rows = Array.from(byLab.values()).map((r) => {
-        const person = personForLabSafe(r.lab_id, persons, assignments);
-        const rate = effectiveRateSafe(r.lab_id, persons, assignments);
-        return {
-          ...r,
-          person,
-          rate,
-          commission: commissionFor(r.billed, rate),
-        };
-      });
-      // filter by person
-      const filtered = personFilter === 'all' ? rows : rows.filter((r) => r.person?.id === personFilter);
-      // group totals
-      const personTotals = new Map<string, { name: string; billed: number; commission: number; cases: number }>();
-      for (const r of filtered) {
-        const key = r.person?.id || '__unassigned__';
-        const name = r.person?.name || 'Unassigned';
-        const cur = personTotals.get(key) || { name, billed: 0, commission: 0, cases: 0 };
-        cur.billed += r.billed;
-        cur.commission += r.commission;
-        cur.cases += r.cases;
-        personTotals.set(key, cur);
-      }
-      const grandBilled = filtered.reduce((s, r) => s + r.billed, 0);
-      const grandCommission = filtered.reduce((s, r) => s + r.commission, 0);
-      const grandCases = filtered.reduce((s, r) => s + r.cases, 0);
-      return { period, rows: filtered, personTotals: Array.from(personTotals.values()), grandBilled, grandCommission, grandCases };
+  const setPeriods = (value: number) => {
+    setPeriodCount(value);
+    writeNumber(PERIODS_KEY, value);
+  };
+
+  const openPayout = (block: CommissionPeriodBlock, row: CommissionPersonRow) => {
+    setPayTarget({ block, row });
+    setPayForm({
+      amount: String(Math.max(0, Math.round(row.outstanding || row.commission))),
+      paidOn: todayISO(),
+      note: '',
     });
-  }, [invoices, labs, periods, persons, assignments, personFilter]);
+    setPayError(null);
+  };
 
-  const grandTotalBilled = periodStats.reduce((s, p) => s + p.grandBilled, 0);
-  const grandTotalCommission = periodStats.reduce((s, p) => s + p.grandCommission, 0);
+  const submitPayout = () => {
+    const personId = payTarget?.row.personId ?? null;
+    if (!payTarget || !personId) return;
+    const { block, row } = payTarget;
+    try {
+      recordPayout({
+        personId,
+        personName: row.personName,
+        period: block.period,
+        rate: row.clinics[0]?.rate ?? persons.find((p) => p.id === row.personId)?.commissionRate ?? 0,
+        billed: row.billed,
+        collected: row.collected,
+        commission: row.commission,
+        amount: Number(payForm.amount),
+        paidOn: payForm.paidOn,
+        note: payForm.note,
+        actor: user?.name || 'System',
+      });
+      setPayouts(loadPayouts());
+      setPayTarget(null);
+    } catch (error) {
+      setPayError(error instanceof Error ? error.message : 'Could not record the payout.');
+    }
+  };
 
-  const handleExportExcel = async () => {
+  const confirmReopen = () => {
+    if (!reopenTarget) return;
+    try {
+      removePayout({
+        id: reopenTarget.payout.id,
+        actor: user?.name || 'System',
+        reason: 'payout_reopened_from_statement',
+      });
+    } catch {
+      // A failed removal leaves the row paid on screen, which is the truth.
+    }
+    setPayouts(loadPayouts());
+    setReopenTarget(null);
+  };
+
+  const exportExcel = async () => {
+    setExportError(null);
     const titleRows: XlsxCell[][] = [
-      [{ value: 'Commission Statement', style: XL.totalLabel }],
-      [{ value: `Month ends on: ${cutoff}` }],
-      [{ value: `Periods: ${periods.length}` }],
+      [{ value: 'Commission statement', style: XL.totalLabel }],
+      [{ value: `Basis: collected money · month ends on day ${cutoff}` }],
+      [
+        {
+          value: `Periods: ${periods.length}${
+            periods.length ? ` (${periods[0].start} → ${periods[periods.length - 1].end})` : ''
+          }`,
+        },
+      ],
+      [
+        {
+          value: `Partner: ${
+            personFilter === 'all'
+              ? 'All partners'
+              : persons.find((p) => p.id === personFilter)?.name ?? 'Selected'
+          }`,
+        },
+      ],
       [{ value: 'All amounts in PKR' }],
       [{ value: '' }],
     ];
-    const header = ['Period', 'Person', 'Clinic', 'Cases', 'Billed', 'Rate', 'Commission'];
+    const header = ['Period', 'Partner', 'Clinics', 'Cases', 'Billed', 'Collected', 'Rate', 'Commission', 'Status'];
     const sheets: XlsxSheet[] = [
       {
         name: 'Commission',
         rows: [
           ...titleRows,
-          header.map((h) => ({ value: h, style: XL.header })),
-          ...periodStats.flatMap((ps) =>
-            ps.rows.map((r) => [
-              { value: ps.period.label },
-              { value: r.person?.name || 'Unassigned' },
-              { value: r.lab_name },
-              { value: r.cases, style: XL.count },
-              { value: r.billed, style: XL.money },
-              { value: `${r.rate}%` },
-              { value: r.commission, style: XL.money },
-            ])
+          header.map((value) => ({ value, style: XL.header })),
+          ...blocks.flatMap((block) =>
+            block.rows.map((row) => [
+              { value: `${block.period.label} (${block.period.start} → ${block.period.end})` },
+              { value: row.personName },
+              { value: row.clinics.map((clinic) => clinic.labName).join(', ') || '—' },
+              { value: row.cases, style: XL.count },
+              { value: Math.round(row.billed), style: XL.money },
+              { value: Math.round(row.collected), style: XL.money },
+              { value: row.rateLabel },
+              { value: Math.round(row.commission), style: XL.money },
+              { value: row.payout ? `Paid ${row.payout.paidOn}` : 'Due' },
+            ]),
           ),
           [
             { value: 'TOTAL', style: XL.totalLabel },
             { value: '' },
             { value: '' },
-            { value: periodStats.reduce((s, p) => s + p.grandCases, 0), style: XL.totalCount },
-            { value: grandTotalBilled, style: XL.totalMoney },
+            { value: blocks.reduce((sum, block) => sum + block.totals.cases, 0), style: XL.totalCount },
+            { value: Math.round(totals.billed), style: XL.totalMoney },
+            { value: Math.round(totals.collected), style: XL.totalMoney },
             { value: '' },
-            { value: grandTotalCommission, style: XL.totalMoney },
+            { value: Math.round(totals.commission), style: XL.totalMoney },
+            { value: `Paid ${formatPKR(totals.paid)}` },
           ],
         ],
-        widths: [26, 18, 24, 8, 14, 8, 14],
-        freezeRows: titleRows.length + 1,
+        widths: [30, 18, 30, 8, 14, 14, 12, 14, 16],
+        freezeRows: titleRows.length + 2,
       },
     ];
-    const bytes = buildXlsx(sheets);
-    await saveFile('commission-statement.xlsx', bytes, {
-      extension: 'xlsx',
-      mimeType: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
-      dialogTitle: 'Save commission statement',
-    });
+    try {
+      const bytes = buildXlsx(sheets);
+      await saveFile('commission-statement.xlsx', bytes, {
+        extension: 'xlsx',
+        mimeType: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
+        dialogTitle: 'Save commission statement',
+      });
+    } catch (error) {
+      setExportError(error instanceof Error ? error.message : 'Could not build the workbook.');
+    }
   };
 
-  return (
-    <div className="space-y-5">
-      <div className="flex flex-col sm:flex-row sm:items-center sm:flex-wrap justify-between gap-3 bg-white p-3 rounded-xl border border-slate-200 shadow-2xs">
-        <div className="flex items-center gap-2">
-          <CalendarDays className="w-4 h-4 text-indigo-600" />
-          <span className="text-sm font-bold text-slate-900">Commission statement</span>
+  const columns: DataTableColumn<CommissionPersonRow>[] = [
+    {
+      header: 'Partner',
+      render: (row) => (
+        <div className="min-w-0">
+          <div className={`truncate text-[12px] font-semibold ${row.personId ? 'text-ds-ink' : 'text-ds-muted'}`}>
+            {row.personName}
+          </div>
+          <div className="truncate text-[10.5px] text-ds-muted">
+            {row.clinics.length} clinic{row.clinics.length === 1 ? '' : 's'} · {row.rateLabel}
+          </div>
         </div>
-        <div className="flex flex-wrap items-center gap-2">
-          <label className="text-xs font-semibold text-slate-600">
+      ),
+    },
+    {
+      header: 'Clinics this period',
+      render: (row) => (
+        <span className="text-[11px] text-ds-body" title={row.clinics.map((clinic) => clinic.labName).join(', ')}>
+          {row.clinics.slice(0, 2).map((clinic) => clinic.labName).join(', ') || '—'}
+          {row.clinics.length > 2 && <span className="text-ds-muted"> +{row.clinics.length - 2}</span>}
+        </span>
+      ),
+    },
+    { header: 'Cases', align: 'right', render: (row) => <span className="ds-num">{row.cases}</span> },
+    {
+      header: 'Billed',
+      align: 'right',
+      render: (row) => <span className="ds-num text-ds-muted">{formatPKR(row.billed)}</span>,
+    },
+    {
+      header: 'Collected',
+      align: 'right',
+      render: (row) => <span className="ds-num">{formatPKR(row.collected)}</span>,
+    },
+    {
+      header: 'Commission',
+      align: 'right',
+      render: (row) => (
+        <span className={`ds-num font-bold ${row.commission < 0 ? 'text-ds-risk' : 'text-ds-ink'}`}>
+          {formatPKR(row.commission)}
+        </span>
+      ),
+    },
+    {
+      header: 'Payout',
+      render: (row) => {
+        if (!row.personId) return <span className="text-[11px] text-ds-muted">Not payable</span>;
+        if (row.payout) {
+          return (
+            <div className="flex flex-col gap-1">
+              <StatusChip tone="settled" dot>
+                Paid {row.payout.paidOn}
+              </StatusChip>
+              <button
+                type="button"
+                onClick={() => setReopenTarget({ row, payout: row.payout! })}
+                className="inline-flex items-center gap-1 text-[10.5px] font-semibold text-ds-muted hover:text-ds-ink cursor-pointer"
+              >
+                <RotateCcw className="h-3 w-3" aria-hidden />
+                Reopen
+              </button>
+            </div>
+          );
+        }
+        return (
+          <button
+            type="button"
+            onClick={() => {
+              const block = blocks.find((candidate) => candidate.period.key === row.periodKey);
+              if (block) openPayout(block, row);
+            }}
+            disabled={row.commission <= 0}
+            className="ds-glass-pill text-[11px] disabled:opacity-50 disabled:cursor-not-allowed"
+            title={row.commission <= 0 ? 'Nothing collected, so nothing to pay' : undefined}
+          >
+            <HandCoins className="h-3.5 w-3.5" aria-hidden />
+            Mark paid
+          </button>
+        );
+      },
+    },
+  ];
+
+  const first = periods[0];
+  const last = periods[periods.length - 1];
+
+  return (
+    <div className="space-y-4">
+      <ReportShell
+        title="Commission statement"
+        description="Partners earn a share of money their clinics actually pay. Billed value is shown beside it for context — it is never the basis for commission."
+        scope={[
+          { label: 'Basis', value: 'Collected' },
+          { label: 'Period', value: first && last ? `${first.start} → ${last.end}` : '—' },
+          { label: 'Cut-off day', value: String(cutoff) },
+          {
+            label: 'Partner',
+            value:
+              personFilter === 'all'
+                ? 'All partners'
+                : persons.find((person) => person.id === personFilter)?.name ?? 'Selected',
+          },
+        ]}
+        actions={
+          <button type="button" onClick={exportExcel} className="ds-glass-pill text-xs">
+            <Download className="h-3.5 w-3.5" aria-hidden />
+            Export to Excel
+          </button>
+        }
+      >
+        <div className="flex flex-wrap items-end gap-3">
+          <label className="flex flex-col gap-1 text-[10px] font-bold uppercase tracking-wider text-ds-muted">
             Month ends on
             <select
               value={cutoff}
-              onChange={(e) => handleCutoff(Number(e.target.value))}
-              className="ml-2 rounded-lg border border-slate-200 px-2 py-1 text-xs font-semibold text-slate-700 bg-white cursor-pointer"
+              onChange={(event) => setCutoffDay(Number(event.target.value))}
+              className="ds-input h-8 text-xs"
             >
-              {[3, 4, 5, 6, 7, 8].map((d) => (
-                <option key={d} value={d}>{d}</option>
+              {Array.from({ length: 28 }, (_, index) => index + 1).map((day) => (
+                <option key={day} value={day}>
+                  {day}
+                </option>
               ))}
             </select>
           </label>
-          <label className="text-xs font-semibold text-slate-600">
+          <label className="flex flex-col gap-1 text-[10px] font-bold uppercase tracking-wider text-ds-muted">
             Periods
             <select
               value={periodCount}
-              onChange={(e) => setPeriodCount(Number(e.target.value))}
-              className="ml-2 rounded-lg border border-slate-200 px-2 py-1 text-xs font-semibold text-slate-700 bg-white cursor-pointer"
+              onChange={(event) => setPeriods(Number(event.target.value))}
+              className="ds-input h-8 text-xs"
             >
-              {[3, 6, 12].map((n) => (
-                <option key={n} value={n}>{n}</option>
+              {[3, 6, 12].map((count) => (
+                <option key={count} value={count}>
+                  {count}
+                </option>
               ))}
             </select>
           </label>
-          <select
-            value={personFilter}
-            onChange={(e) => setPersonFilter(e.target.value)}
-            className="rounded-lg border border-slate-200 px-3 py-1.5 text-xs font-semibold text-slate-700 bg-white cursor-pointer"
-            aria-label="Filter by person"
-          >
-            <option value="all">All persons</option>
-            {persons.map((p) => (
-              <option key={p.id} value={p.id}>{p.name}</option>
-            ))}
-          </select>
-          <button
-            type="button"
-            onClick={handleExportExcel}
-            className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-bold bg-indigo-600 text-white hover:bg-indigo-700 cursor-pointer"
-          >
-            Export to Excel
-          </button>
+          <label className="flex flex-col gap-1 text-[10px] font-bold uppercase tracking-wider text-ds-muted">
+            Partner
+            <select
+              value={personFilter}
+              onChange={(event) => setPersonFilter(event.target.value)}
+              className="ds-input h-8 text-xs"
+            >
+              <option value="all">All partners</option>
+              {persons.map((person) => (
+                <option key={person.id} value={person.id}>
+                  {person.name}
+                </option>
+              ))}
+            </select>
+          </label>
+          <p className="ml-auto flex items-center gap-1.5 text-[11px] text-ds-muted">
+            <CalendarDays className="h-3.5 w-3.5" aria-hidden />
+            Paid on collected money — advance credit is not counted twice
+          </p>
         </div>
-      </div>
 
-      <div className="grid grid-cols-2 md:grid-cols-3 gap-3">
-        <div className="rounded-xl border border-slate-200 bg-white px-4 py-3">
-          <div className="text-[10px] font-bold uppercase text-slate-500">Periods</div>
-          <div className="text-lg font-bold text-slate-900">{periods.length}</div>
-        </div>
-        <div className="rounded-xl border border-slate-200 bg-white px-4 py-3">
-          <div className="text-[10px] font-bold uppercase text-slate-500">Billed</div>
-          <div className="text-lg font-bold text-slate-900">{formatPKR(grandTotalBilled)}</div>
-        </div>
-        <div className="rounded-xl border border-indigo-200 bg-indigo-50/60 px-4 py-3">
-          <div className="text-[10px] font-bold uppercase text-indigo-600">Commission</div>
-          <div className="text-lg font-bold text-indigo-700">{formatPKR(grandTotalCommission)}</div>
-        </div>
-      </div>
+        {exportError && (
+          <p className="rounded-lg border border-ds-risk/40 bg-ds-risk-soft px-3 py-2 text-[11px] text-ds-risk-ink">
+            {exportError}
+          </p>
+        )}
 
-      {periodStats.map(({ period, rows, personTotals, grandBilled, grandCommission, grandCases }) => (
-        <div key={period.key} className="bg-white rounded-xl border border-slate-200 overflow-hidden shadow-2xs">
-          <div className="flex items-baseline gap-2 px-5 pt-4 pb-1">
-            <h3 className="text-sm font-bold text-slate-900">{period.label}</h3>
-            <span className="text-xs text-slate-500">
-              {period.start} → {period.end}
-            </span>
+        <dl className="ds-daystrip grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-5">
+          <div className="ds-daystrip-cell">
+            <dt>Billed</dt>
+            <dd className="ds-num">{formatPKR(totals.billed)}</dd>
           </div>
-          {rows.length === 0 ? (
-            <div className="px-5 py-6 text-sm text-slate-500">No billed work in this period.</div>
-          ) : (
-            <div className="overflow-x-auto">
-              <table className="w-full text-xs">
-                <thead>
-                  <tr className="ds-th">
-                    <th className="py-2 px-3 text-left">Person</th>
-                    <th className="py-2 px-3 text-left">Clinic</th>
-                    <th className="py-2 px-3 text-right">Cases</th>
-                    <th className="py-2 px-3 text-right">Billed</th>
-                    <th className="py-2 px-3 text-right">Rate</th>
-                    <th className="py-2 px-3 text-right">Commission</th>
-                  </tr>
-                </thead>
-                <tbody className="divide-y divide-slate-100">
-                  {rows.map((r, i) => (
-                    <tr key={i} className="hover:bg-slate-50/80">
-                      <td className="py-2 px-3 font-semibold text-slate-700">{r.person?.name || 'Unassigned'}</td>
-                      <td className="py-2 px-3 text-slate-900">{r.lab_name}</td>
-                      <td className="py-2 px-3 text-right tabular-nums">{r.cases}</td>
-                      <td className="py-2 px-3 text-right tabular-nums">{formatPKR(r.billed)}</td>
-                      <td className="py-2 px-3 text-right tabular-nums">{r.rate}%</td>
-                      <td className="py-2 px-3 text-right tabular-nums font-bold text-indigo-700">{formatPKR(r.commission)}</td>
-                    </tr>
-                  ))}
-                </tbody>
-                <tfoot>
-                  {personTotals.map((pt) => (
-                    <tr key={pt.name} className="bg-slate-50/60 font-semibold">
-                      <td className="py-2 px-3 text-slate-700" colSpan={2}>{pt.name} subtotal</td>
-                      <td className="py-2 px-3 text-right tabular-nums">{pt.cases}</td>
-                      <td className="py-2 px-3 text-right tabular-nums">{formatPKR(pt.billed)}</td>
-                      <td className="py-2 px-3 text-right tabular-nums">—</td>
-                      <td className="py-2 px-3 text-right tabular-nums text-indigo-700">{formatPKR(pt.commission)}</td>
-                    </tr>
-                  ))}
-                  <tr className="bg-indigo-50/60 font-bold">
-                    <td className="py-2 px-3 text-indigo-700" colSpan={2}>Period total</td>
-                    <td className="py-2 px-3 text-right tabular-nums text-indigo-700">{grandCases}</td>
-                    <td className="py-2 px-3 text-right tabular-nums text-indigo-700">{formatPKR(grandBilled)}</td>
-                    <td className="py-2 px-3 text-right tabular-nums text-indigo-700">—</td>
-                    <td className="py-2 px-3 text-right tabular-nums text-indigo-700">{formatPKR(grandCommission)}</td>
-                  </tr>
-                </tfoot>
-              </table>
-            </div>
-          )}
-        </div>
-      ))}
+          <div className="ds-daystrip-cell">
+            <dt>Collected</dt>
+            <dd className="ds-num">{formatPKR(totals.collected)}</dd>
+          </div>
+          <div className="ds-daystrip-cell">
+            <dt>Commission earned</dt>
+            <dd className="ds-num font-bold">{formatPKR(totals.commission)}</dd>
+          </div>
+          <div className="ds-daystrip-cell">
+            <dt>Paid out</dt>
+            <dd className="ds-num">{formatPKR(totals.paid)}</dd>
+          </div>
+          <div className="ds-daystrip-cell">
+            <dt>Outstanding</dt>
+            <dd className={`ds-num font-bold ${totals.outstanding > 0 ? 'text-ds-late' : ''}`}>
+              {formatPKR(totals.outstanding)}
+            </dd>
+          </div>
+        </dl>
 
-      {periodStats.every((p) => p.rows.length === 0) && (
-        <div className="text-sm text-slate-500 text-center py-6">No billed work in any period.</div>
-      )}
+        {persons.length === 0 ? (
+          <div className="px-2 py-8 text-center">
+            <p className="text-sm font-semibold text-ds-ink">Nobody owns a clinic yet</p>
+            <p className="mx-auto mt-1 max-w-[52ch] text-xs text-ds-muted">
+              Commission is paid to partners, so add a partner and assign them their clinics first. Until then this
+              statement can still show billing totals, but there is nobody to pay.
+            </p>
+            {onOpenPartners && (
+              <button type="button" onClick={onOpenPartners} className="ds-glass-pill mt-3 text-xs font-bold">
+                Open Partners
+              </button>
+            )}
+          </div>
+        ) : (
+          blocks.map((block) => {
+            /* Rows exist even when no clinic is owned: an unassigned clinic's
+               billing still belongs on the statement — it just has nobody to
+               pay — so the table renders whenever there is anything at all. */
+            const hasRows = block.rows.length > 0;
+            return (
+              <div key={block.period.key} className="ds-plane overflow-hidden">
+                <div className="flex flex-wrap items-baseline justify-between gap-2 px-4 pb-2 pt-3">
+                  <div className="flex flex-wrap items-baseline gap-2">
+                    <h3 className="text-[13px] font-bold text-ds-ink">{block.period.label}</h3>
+                    <span className="text-[11px] text-ds-muted">
+                      {block.period.start} → {block.period.end}
+                    </span>
+                  </div>
+                  <div className="flex items-center gap-2">
+                    {block.totals.paid > 0 && <StatusChip tone="settled">Paid {formatPKR(block.totals.paid)}</StatusChip>}
+                    {block.totals.outstanding !== 0 && (
+                      <span
+                        className={`text-[11px] font-semibold ${
+                          block.totals.outstanding > 0 ? 'text-ds-late' : 'text-ds-muted'
+                        }`}
+                      >
+                        {formatPKR(block.totals.outstanding)} outstanding
+                      </span>
+                    )}
+                  </div>
+                </div>
+
+                {!hasRows ? (
+                  <p className="px-4 pb-4 text-xs text-ds-muted">
+                    No clinic was billed or paid in this period.
+                  </p>
+                ) : (
+                  <DataTable
+                    columns={columns}
+                    data={block.rows}
+                    rowKey={(row) => `${block.period.key}:${row.personId ?? 'unassigned'}`}
+                    rowClassName={(row) => (row.personId ? '' : 'opacity-70')}
+                    tfoot={
+                      <tr className="border-t border-ds-line bg-ds-sunken font-bold">
+                        <td className="px-3 py-2 text-[11px] text-ds-ink" colSpan={2}>
+                          Period total
+                        </td>
+                        <td className="px-3 py-2 text-right ds-num text-[11px]">{block.totals.cases}</td>
+                        <td className="px-3 py-2 text-right ds-num text-[11px]">{formatPKR(block.totals.billed)}</td>
+                        <td className="px-3 py-2 text-right ds-num text-[11px]">{formatPKR(block.totals.collected)}</td>
+                        <td className="px-3 py-2 text-right ds-num text-[11px]">{formatPKR(block.totals.commission)}</td>
+                        <td className="px-3 py-2 text-[11px] text-ds-muted">
+                          {block.totals.outstanding > 0 ? `${formatPKR(block.totals.outstanding)} due` : '—'}
+                        </td>
+                      </tr>
+                    }
+                  />
+                )}
+              </div>
+            );
+          })
+        )}
+      </ReportShell>
+
+      {/* ── record a payout ───────────────────────────────────────────── */}
+      <Modal open={!!payTarget} onClose={() => setPayTarget(null)} label="Record commission payout" maxWidth="max-w-lg">
+        {payTarget && (
+          <div className="space-y-3 p-1">
+            <div className="rounded-xl border border-ds-line bg-ds-sunken px-3 py-2 text-xs">
+              <div className="font-bold text-ds-ink">
+                {payTarget.row.personName} · {payTarget.block.period.label}
+              </div>
+              <div className="mt-1 grid grid-cols-2 gap-x-4 gap-y-0.5 text-[11px] text-ds-muted">
+                <span>Collected on their clinics</span>
+                <span className="ds-num text-right text-ds-ink">{formatPKR(payTarget.row.collected)}</span>
+                <span>Commission earned</span>
+                <span className="ds-num text-right text-ds-ink">{formatPKR(payTarget.row.commission)}</span>
+                <span>Already paid</span>
+                <span className="ds-num text-right text-ds-ink">{formatPKR(payTarget.row.payout?.amount ?? 0)}</span>
+              </div>
+            </div>
+
+            <Field label="Amount paid (PKR)" required error={payError ?? undefined}>
+              {(control) => (
+                <input
+                  {...control}
+                  type="number"
+                  min={0}
+                  step={1}
+                  value={payForm.amount}
+                  onChange={(event) => setPayForm({ ...payForm, amount: event.target.value })}
+                />
+              )}
+            </Field>
+            <Field label="Paid on" required hint="The day the money left — not the period it covers.">
+              {(control) => (
+                <input
+                  {...control}
+                  type="date"
+                  value={payForm.paidOn}
+                  onChange={(event) => setPayForm({ ...payForm, paidOn: event.target.value })}
+                />
+              )}
+            </Field>
+            <Field label="Note" hint="Optional: the method, a reference, or what was agreed.">
+              {(control) => (
+                <input
+                  {...control}
+                  value={payForm.note}
+                  onChange={(event) => setPayForm({ ...payForm, note: event.target.value })}
+                  placeholder="e.g. cash, 5% on collected"
+                />
+              )}
+            </Field>
+
+            <p className="rounded-lg border border-ds-line bg-ds-warn-soft px-3 py-2 text-[11px] leading-relaxed text-ds-warn-ink">
+              This records a payout of {formatPKR(Number(payForm.amount) || 0)} for {payTarget.block.period.label},
+              marks the period settled for this partner, and is written to the audit trail. It cannot be edited
+              afterwards — only reopened.
+            </p>
+
+            <div className="flex justify-end gap-2">
+              <button type="button" onClick={() => setPayTarget(null)} className="ds-glass-pill text-xs">
+                Cancel
+              </button>
+              <button type="button" onClick={submitPayout} className="ds-glass-pill text-xs font-bold">
+                Record payout
+              </button>
+            </div>
+          </div>
+        )}
+      </Modal>
+
+      <ConfirmDialog
+        open={!!reopenTarget}
+        title="Reopen this payout?"
+        tone="rose"
+        typedPhrase="UNDO"
+        confirmLabel="Reopen payout"
+        consequences={[
+          `${reopenTarget?.row.personName ?? 'The partner'} · ${formatPKR(
+            reopenTarget?.payout.amount ?? 0,
+          )} recorded on ${reopenTarget?.payout.paidOn ?? '—'}.`,
+          'The payout record is deleted and the period shows as due again.',
+          'The removal is written to the audit trail with the original amount.',
+        ]}
+        onCancel={() => setReopenTarget(null)}
+        onConfirm={confirmReopen}
+      />
     </div>
   );
 };
-
-// ---- helpers (kept local to avoid touching persons service exports) ----
-function personForLabSafe(
-  labId: string,
-  persons: Person[],
-  assignments: Record<string, { personId: string | null; rateOverride?: number | null }>
-): Person | null {
-  const a = assignments[labId];
-  if (!a || !a.personId) return null;
-  return persons.find((p) => p.id === a.personId) ?? null;
-}
-
-function effectiveRateSafe(
-  labId: string,
-  persons: Person[],
-  assignments: Record<string, { personId: string | null; rateOverride?: number | null }>
-): number {
-  const a = assignments[labId];
-  if (!a || !a.personId) return 0;
-  const person = persons.find((p) => p.id === a.personId);
-  if (!person) return 0;
-  if (person.rateScope === 'clinic' && a.rateOverride != null) return a.rateOverride;
-  return person.commissionRate;
-}

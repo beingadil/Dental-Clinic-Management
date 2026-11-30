@@ -18,6 +18,8 @@ import {
   Clock,
   Award,
   Layers,
+  List,
+  LayoutGrid,
   Tags,
   AlertTriangle,
   Palette,
@@ -27,7 +29,7 @@ import {
   DEFAULT_SHADE_GUIDES,
   type ClinicalShadeGuide,
 } from '../../services/clinicalSpecsService';
-import { Modal } from '../common/ui';
+import { Modal, SaveBar } from '../common/ui';
 import { SHADE_COLORS } from '../cases/Odontogram';
 import { GlassSelect } from '../common/ui/GlassSelect';
 import { SavePdfButton } from '../print/SavePdfButton';
@@ -84,6 +86,10 @@ export const CatalogView: React.FC = () => {
 
   const [searchTerm, setSearchTerm] = useState('');
   const [categoryFilter, setCategoryFilter] = useState<string>('all');
+  /* The price list is a reference table: the operator is looking up "what does
+     this cost, how long does it take", not browsing. Rows win for that, so the
+     list is the default view and the card grid is opt-in. */
+  const [viewMode, setViewMode] = useState<'list' | 'grid'>('list');
   const [showAddModal, setShowAddModal] = useState(false);
   const [editingItem, setEditingItem] = useState<CaseType | null>(null);
 
@@ -224,6 +230,11 @@ export const CatalogView: React.FC = () => {
      so the form is never blank. `reloadSlaSettings()` inside `save` refreshes the
      module-level copy every other surface reads. */
   const [slaDays, setSlaDays] = useState<Record<PriorityLevel, number>>(() => loadSlaSettings());
+  /* The stored promise, kept beside the draft so "is this saved?" is a comparison
+     rather than a guess. Reset bumps the draft back to defaults, which is
+     therefore DIRTY, not saved — the old UI showed no difference between the two. */
+  const [slaBaseline, setSlaBaseline] = useState<Record<PriorityLevel, number>>(() => loadSlaSettings());
+  const slaDirty = JSON.stringify(slaDays) !== JSON.stringify(slaBaseline);
   const [slaSaved, flashSlaSaved] = useTransientFlag(3000);
 
   // Form State
@@ -447,7 +458,9 @@ export const CatalogView: React.FC = () => {
      the whole map is written, not just the edited field. */
   const handleSaveSla = () => {
     saveSlaSettings(slaDays);
-    setSlaDays(loadSlaSettings());
+    const stored = loadSlaSettings();
+    setSlaDays(stored);
+    setSlaBaseline(stored);
     flashSlaSaved();
   };
 
@@ -456,15 +469,15 @@ export const CatalogView: React.FC = () => {
   };
 
   return (
-    <div className="space-y-6 print-page">
+    <div className="ds-catalog space-y-6 print-page">
       {/* Header Banner */}
-      <div className="ds-glass-card rounded-xl p-5 flex flex-col sm:flex-row items-start sm:items-center justify-between gap-4">
+      <div className="ms-panel cat-head p-5 flex flex-col sm:flex-row items-start sm:items-center justify-between gap-4">
         <div>
           <div className="flex items-center gap-2 mb-1">
-            <span className="p-1 bg-slate-100 rounded text-slate-600">
+            <span className="cat-icon p-1 rounded">
               <BookOpen className="w-4 h-4" />
             </span>
-            <span className="text-[11px] font-bold text-slate-500 uppercase tracking-wider">
+            <span className="cat-eyebrow">
               {brandingSettings.appName || 'Dental Solutions'} • Material & Service Catalog
             </span>
           </div>
@@ -516,7 +529,7 @@ export const CatalogView: React.FC = () => {
 
       {/* Module tabs. SLA is global — it sets the turnaround promise for every
           case, so it cannot live on a per-product form. */}
-      <div className="flex items-center gap-1.5 border-b border-slate-200 no-print">
+      <div className="cat-tabs flex items-center gap-1.5 no-print">
         {([
           { id: 'catalog' as const, label: 'Materials & Pricing', icon: Layers },
           { id: 'sla' as const, label: 'SLA & Priority', icon: Clock },
@@ -531,11 +544,7 @@ export const CatalogView: React.FC = () => {
               type="button"
               onClick={() => setTab(t.id)}
               aria-current={active ? 'page' : undefined}
-              className={`flex items-center gap-1.5 px-3.5 py-2 text-xs font-semibold border-b-2 -mb-px transition-colors cursor-pointer ${
-                active
-                  ? 'border-brand-600 text-slate-900'
-                  : 'border-transparent text-slate-500 hover:text-slate-800 hover:border-slate-300'
-              }`}
+              className="cat-tab"
             >
               <Icon className="w-3.5 h-3.5" />
               {t.label}
@@ -547,7 +556,7 @@ export const CatalogView: React.FC = () => {
       {tab === 'categories' ? (
         /* ── Categories ────────────────────────────────────────────────────── */
         <div className="space-y-4">
-          <div className="ds-glass-card rounded-xl p-5">
+          <div className="ms-panel ms-surface p-5">
             <h2 className="text-sm font-bold text-slate-900">Material categories</h2>
             <p className="text-xs text-slate-600 mt-0.5 max-w-2xl">
               The saved list that feeds the category filter and the material form.
@@ -591,7 +600,7 @@ export const CatalogView: React.FC = () => {
           </div>
 
           {/* Saved list */}
-          <div className="ds-glass-card rounded-xl overflow-hidden">
+          <div className="ms-panel ms-surface overflow-hidden">
             <div className="px-5 py-3 border-b border-slate-100">
               <span className="text-xs font-bold text-slate-800">
                 {categories.length} categor{categories.length === 1 ? 'y' : 'ies'}
@@ -785,7 +794,7 @@ export const CatalogView: React.FC = () => {
       ) : tab === 'sla' ? (
         /* ── SLA & Priority ────────────────────────────────────────────────── */
         <div className="space-y-4 print-page">
-          <div className="ds-glass-card rounded-xl p-5">
+          <div className="ms-panel ms-surface p-5">
             <div className="flex flex-wrap items-start justify-between gap-3 mb-1">
               <div>
                 <h2 className="text-sm font-bold text-slate-900">Turnaround by priority</h2>
@@ -865,6 +874,19 @@ export const CatalogView: React.FC = () => {
               here does not rewrite dates a clinic has already been quoted or has already met.
               It governs every case going forward.
             </p>
+
+            <SaveBar show={slaDirty} message="Unsaved turnaround changes">
+              <button
+                type="button"
+                onClick={() => setSlaDays(slaBaseline)}
+                className="ds-glass-pill text-xs"
+              >
+                Discard
+              </button>
+              <button type="button" onClick={handleSaveSla} className="ds-glass-pill text-xs font-bold">
+                Save SLA
+              </button>
+            </SaveBar>
           </div>
 
           {/* Print-only summary, so the printed price list carries the promise. */}
@@ -885,7 +907,7 @@ export const CatalogView: React.FC = () => {
       ) : tab === 'shades' ? (
         /* ── Shades ──────────────────────────────────────────────────────── */
         <div className="space-y-4">
-          <div className="ds-glass-card rounded-xl p-5">
+          <div className="ms-panel ms-surface p-5">
             <div className="flex flex-wrap items-start justify-between gap-3">
               <div>
                 <h2 className="text-sm font-bold text-slate-900">VITA shade guides</h2>
@@ -997,7 +1019,7 @@ export const CatalogView: React.FC = () => {
 
           <div className="grid gap-4 lg:grid-cols-2">
             {shadeGuides.map((guide) => (
-              <div key={guide.id} className="ds-glass-card rounded-xl p-4">
+              <div key={guide.id} className="ms-panel ms-surface p-4">
                 <div className="flex items-center justify-between gap-3 border-b border-slate-100 pb-2">
                   <div className="min-w-0">
                     <h3 className="text-xs font-bold text-slate-900 truncate">{guide.name}</h3>
@@ -1104,18 +1126,15 @@ export const CatalogView: React.FC = () => {
       ) : (
         <>
       {/* Filter and Search Bar */}
-      <div className="bg-white p-3 rounded-xl border border-slate-200 shadow-2xs flex flex-col md:flex-row items-center justify-between gap-3 no-print">
+      <div className="ms-panel ms-surface p-3 flex flex-col md:flex-row items-center justify-between gap-3 no-print">
         {/* Category Pills */}
         <div className="flex flex-wrap gap-1.5 overflow-x-auto w-full">
           {categoryPills.map((cat) => (
             <button
               key={cat.id}
               onClick={() => setCategoryFilter(cat.id)}
-              className={`px-3 py-1.5 rounded-lg text-xs font-semibold whitespace-nowrap transition-colors cursor-pointer ${
-                categoryFilter === cat.id
-                  ? 'bg-slate-900 text-white shadow-2xs'
-                  : 'text-slate-600 hover:text-slate-900 hover:bg-slate-100'
-              }`}
+              data-active={categoryFilter === cat.id}
+              className="cat-pill"
             >
               {cat.label}
             </button>
@@ -1130,21 +1149,108 @@ export const CatalogView: React.FC = () => {
             value={searchTerm}
             onChange={(e) => setSearchTerm(e.target.value)}
             placeholder="Search material catalog..."
-            className="w-full pl-8 pr-3 py-1.5 text-xs bg-slate-50 border border-slate-200 rounded-lg text-slate-900 placeholder:text-ink-muted focus:outline-none focus:border-slate-400 focus:bg-white transition-colors"
+            className="w-full pl-8 pr-3 py-1.5 text-xs text-slate-900 placeholder:text-ink-muted focus:outline-none transition-colors"
           />
+        </div>
+
+        {/* View switch. The price list is read far more often than it is
+            edited — a row per material scans faster than a card grid, so the
+            list is the default and the grid stays for browsing by eye. */}
+        <div className="cat-seg no-print" role="group" aria-label="Catalog view">
+          <button
+            type="button"
+            onClick={() => setViewMode('list')}
+            data-active={viewMode === 'list'}
+            aria-pressed={viewMode === 'list'}
+            className="cat-seg-btn"
+          >
+            <List className="w-3.5 h-3.5" />
+            List
+          </button>
+          <button
+            type="button"
+            onClick={() => setViewMode('grid')}
+            data-active={viewMode === 'grid'}
+            aria-pressed={viewMode === 'grid'}
+            className="cat-seg-btn"
+          >
+            <LayoutGrid className="w-3.5 h-3.5" />
+            Grid
+          </button>
         </div>
       </div>
 
-      {/* Catalog Cards Grid */}
-      <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-3 print-flow max-h-[calc(100vh-360px)] overflow-y-auto no-scrollbar pr-0.5 print:max-h-none print:overflow-visible">
+      {/* Price list — one scroll container for both views, so the toggle never
+          changes where the list starts or how tall the page is. */}
+      <div className="print-flow max-h-[calc(100vh-360px)] overflow-y-auto no-scrollbar pr-0.5 print:max-h-none print:overflow-visible">
+      {viewMode === 'list' ? (
+        <div className="cat-list">
+          <div className="cat-list-head">
+            <span>Material</span>
+            <span className="text-right">Base price</span>
+            <span className="text-right">SLA</span>
+            <span className="text-right">Warranty</span>
+            <span className="no-print" />
+          </div>
+          {filteredCatalog.map((item) => (
+            <div key={item.id} className="cat-list-row group">
+              <div className="min-w-0">
+                <div className="flex items-center gap-2 min-w-0">
+                  <h3 className="cat-list-name truncate">{item.name}</h3>
+                  <span className="cat-chip shrink-0">{categoryNameFor(item.category)}</span>
+                  {!catalogNeedsTeeth(item) && (
+                    <span
+                      className="shrink-0 px-1.5 py-0.5 rounded text-[9px] font-bold uppercase tracking-wider bg-amber-50 text-amber-800 border border-amber-200"
+                      title="Not per-tooth work: cases skip tooth selection and shade"
+                    >
+                      No teeth
+                    </span>
+                  )}
+                </div>
+                <p className="cat-list-sub truncate">
+                  {item.material_system || item.description || (item.shade_guide ? `Shades: ${item.shade_guide}` : '—')}
+                </p>
+              </div>
+              <span className="cat-list-value text-right">{formatPKR(item.base_price)}</span>
+              <span className="cat-list-meta text-right">{item.lead_time_days || 3}d</span>
+              <span className="cat-list-meta text-right">
+                {item.warranty_months ? `${item.warranty_months / 12}y` : '—'}
+              </span>
+              <div className="cat-list-actions justify-end no-print">
+                <button
+                  onClick={() => startEdit(item)}
+                  className="cat-row-btn"
+                  title="Edit Item"
+                  aria-label={`Edit ${item.name}`}
+                >
+                  <Edit2 className="w-3.5 h-3.5" />
+                </button>
+                <button
+                  onClick={() => {
+                    if (confirm(`Remove ${item.name} from price catalog?`)) {
+                      deleteCaseType(item.id);
+                    }
+                  }}
+                  className="cat-row-btn cat-row-btn-risk"
+                  title="Delete Item"
+                  aria-label={`Remove ${item.name}`}
+                >
+                  <Trash2 className="w-3.5 h-3.5" />
+                </button>
+              </div>
+            </div>
+          ))}
+        </div>
+      ) : (
+      <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-3">
         {filteredCatalog.map((item) => (
           <div 
             key={item.id}
-            className="bg-ds-surface/55 rounded-xl border border-ds-line shadow-2xs hover:border-slate-400 hover:shadow-xs transition-all p-3.5 flex flex-col justify-between space-y-3 group"
+            className="ms-panel cat-card p-3.5 flex flex-col justify-between space-y-3 group"
           >
             <div className="space-y-2">
               <div className="flex items-start justify-between gap-2">
-                <span className="px-2 py-0.5 rounded text-[10px] font-bold uppercase tracking-wider bg-slate-100 text-slate-700 border border-slate-200">
+                <span className="cat-chip px-2 py-0.5 uppercase tracking-wider">
                   {categoryNameFor(item.category)}
                 </span>
 
@@ -1196,37 +1302,29 @@ export const CatalogView: React.FC = () => {
                 </p>
               )}
 
-              {(item.indications || item.contraindications || item.shade_guide || item.unit_basis) && (
-                <div className="space-y-1.5 pt-1 print-flow">
-                  {item.indications && (
-                    <p className="text-[10.5px] leading-snug text-slate-600">
-                      <span className="font-bold text-emerald-700 uppercase tracking-wide">Indications: </span>
-                      {item.indications}
-                    </p>
+              {/* Indications and contraindications are no longer shown. They
+                  were a wall of clinical prose in every tile — two paragraphs
+                  competing with the price on a screen whose job is "what does
+                  this cost and how long does it take". The columns stay in the
+                  database for seeded rows; the price list just does not recite
+                  them. Only the two short facts that affect billing remain. */}
+              {(item.unit_basis || item.shade_guide) && (
+                <div className="flex flex-wrap gap-1.5 pt-1">
+                  {item.unit_basis && (
+                    <span className="cat-chip px-1.5 py-0.5 font-semibold">
+                      {item.unit_basis}
+                    </span>
                   )}
-                  {item.contraindications && (
-                    <p className="text-[10.5px] leading-snug text-slate-600">
-                      <span className="font-bold text-rose-700 uppercase tracking-wide">Contraindications: </span>
-                      {item.contraindications}
-                    </p>
+                  {item.shade_guide && (
+                    <span className="cat-chip px-1.5 py-0.5 font-semibold">
+                      Shades: {item.shade_guide}
+                    </span>
                   )}
-                  <div className="flex flex-wrap gap-1.5 pt-0.5">
-                    {item.unit_basis && (
-                      <span className="px-1.5 py-0.5 rounded bg-slate-50 border border-slate-200 text-[9.5px] font-semibold text-slate-600">
-                        {item.unit_basis}
-                      </span>
-                    )}
-                    {item.shade_guide && (
-                      <span className="px-1.5 py-0.5 rounded bg-slate-50 border border-slate-200 text-[9.5px] font-semibold text-slate-600">
-                        Shades: {item.shade_guide}
-                      </span>
-                    )}
-                  </div>
                 </div>
               )}
             </div>
 
-            <div className="pt-3 border-t border-slate-100 grid grid-cols-3 gap-2 text-center bg-slate-50 p-2.5 rounded-lg">
+            <div className="cat-facts grid grid-cols-3 gap-2 text-center p-2.5">
               <div>
                 <span className="text-[10px] text-ink-muted font-bold block uppercase tracking-wider">Base Price</span>
                 <span className="font-bold text-slate-900 text-xs">{formatPKR(item.base_price)}</span>
@@ -1247,9 +1345,11 @@ export const CatalogView: React.FC = () => {
           </div>
         ))}
       </div>
+      )}
+      </div>
 
       {filteredCatalog.length === 0 && (
-        <div className="bg-ds-surface/40 rounded-xl border border-dashed border-ds-line p-12 text-center space-y-3">
+        <div className="cat-empty p-12 text-center space-y-3">
           <div className="w-10 h-10 bg-slate-100 text-ink-muted rounded-lg flex items-center justify-center mx-auto">
             <BookOpen className="w-5 h-5" />
           </div>
@@ -1268,10 +1368,11 @@ export const CatalogView: React.FC = () => {
         onClose={resetForm}
         label={editingItem ? 'Edit Restorative Material' : 'Add New Restorative Option'}
         maxWidth="max-w-lg"
+        cardClassName="cat-pane ms-surface ms-sheet"
         headerClassName="px-5 py-3"
         header={
           <div className="flex items-center gap-2">
-            <div className="p-1.5 bg-slate-100 text-slate-700 rounded-lg">
+            <div className="cat-icon p-1.5 rounded-lg">
               <BookOpen className="w-4 h-4" />
             </div>
             <div>
@@ -1361,12 +1462,12 @@ export const CatalogView: React.FC = () => {
               </div>
 
               <div>
-                <label className="block text-xs font-semibold text-slate-700 mb-1">Description / Indications</label>
+                <label className="block text-xs font-semibold text-slate-700 mb-1">Description</label>
                 <textarea
                   rows={2}
                   value={description}
                   onChange={(e) => setDescription(e.target.value)}
-                  placeholder="Indicated for anterior aesthetic crowns, veneers, high strength posterior bridges..."
+                  placeholder="e.g. High-strength anterior and posterior crowns and short-span bridges."
                   className="w-full p-2 text-xs bg-slate-50 border border-slate-200 rounded-lg focus:bg-white focus:outline-none focus:border-slate-400 text-slate-900"
                 />
               </div>

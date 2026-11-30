@@ -15,6 +15,7 @@ import { InvoiceStatementModal } from '../billing/InvoiceStatementModal';
 import { CaseDetailModal } from '../cases/CaseDetailModal';
 import { Filter, GitCompare, X } from 'lucide-react';
 import { DatePickerRange } from '../common/DatePickerRange';
+import { StatusChip } from '../common/ui';
 import type { Invoice, DentalCase } from '../../types';
 import './insight.css';
 
@@ -42,14 +43,61 @@ export const InsightsView: React.FC = () => {
   const [compare, setCompare] = useState(true);
   const [filters, setFilters] = useState<InsightsFilters>({ clinicIds: [], doctorNames: [], caseTypeIds: [] });
   const [showFilters, setShowFilters] = useState(false);
+  /** True once the operator has chosen a window themselves, so the fallback
+   *  never overrides a deliberate (if empty) selection. */
+  const [rangeTouched, setRangeTouched] = useState(false);
   const [drillInvoices, setDrillInvoices] = useState<Invoice[] | null>(null);
   const [drillCases, setDrillCases] = useState<DentalCase[] | null>(null);
   const [selectedInvoice, setSelectedInvoice] = useState<Invoice | null>(null);
   const [selectedCase, setSelectedCase] = useState<DentalCase | null>(null);
 
-  const metrics = useMemo(
+  /* THE PERIOD FALLBACK.
+
+     A lab opens Insight on the 1st of a month and every card reads zero — not
+     because the business is empty, but because the current month has no entries
+     yet. A board of zeros is indistinguishable from a broken board, and the
+     operator's only clue was the tiny period label.
+
+     So: if the chosen window contains nothing at all, the board falls back to
+     the most recent month that DOES have activity, and says so in a banner with
+     the exact range and a button to adopt it. The fallback never overrides a
+     window the operator chose themselves (rangeTouched), because an empty
+     deliberate selection is a legitimate question to ask.
+
+     The probe and the rendered board are the same call with different ranges,
+     so a fallback can never show numbers the chosen period would not have. */
+  const rawMetrics = useMemo(
     () => buildInsightsSnapshot({ cases, invoices, labs, caseTypes }, { from: fromDate, to: toDate }, filters),
     [cases, invoices, labs, caseTypes, fromDate, toDate, filters],
+  );
+
+  const latestActiveMonth = useMemo(() => {
+    const dates = [
+      ...invoices.map((invoice) => (invoice as unknown as { invoice_date?: string }).invoice_date || invoice.created_at),
+      ...cases.map((item) => item.created_at),
+    ]
+      .filter(Boolean)
+      .sort();
+    const last = dates[dates.length - 1];
+    return last ? last.slice(0, 7) : null;
+  }, [invoices, cases]);
+
+  const fallbackRange = useMemo(() => {
+    if (!latestActiveMonth) return null;
+    const [year, month] = latestActiveMonth.split('-').map(Number);
+    const lastDay = new Date(year, month, 0).getDate();
+    return { from: `${latestActiveMonth}-01`, to: `${latestActiveMonth}-${String(lastDay).padStart(2, '0')}` };
+  }, [latestActiveMonth]);
+
+  const boardIsEmpty = rawMetrics.kpi.cases === 0 && rawMetrics.kpi.invoiced === 0;
+  const usingFallback = boardIsEmpty && !rangeTouched && fallbackRange !== null;
+
+  const metrics = useMemo(
+    () =>
+      usingFallback && fallbackRange
+        ? buildInsightsSnapshot({ cases, invoices, labs, caseTypes }, fallbackRange, filters)
+        : rawMetrics,
+    [usingFallback, fallbackRange, rawMetrics, cases, invoices, labs, caseTypes, filters],
   );
 
   const inScopeInvoices = useMemo(
@@ -111,7 +159,11 @@ export const InsightsView: React.FC = () => {
               <DatePickerRange
                 from={fromDate}
                 to={toDate}
-                onChange={(f, t) => { setFromDate(f || fromDate); setToDate(t || toDate); }}
+                onChange={(f, t) => {
+                  setFromDate(f || fromDate);
+                  setToDate(t || toDate);
+                  setRangeTouched(true);
+                }}
                 className="w-[220px]"
               />
 
@@ -157,6 +209,35 @@ export const InsightsView: React.FC = () => {
               </button>
             </div>
           </div>
+
+          {/* ── Period fallback notice ──────────────────────────────────── */}
+          {usingFallback && fallbackRange && (
+            <div className="ds-plane flex flex-wrap items-center justify-between gap-3 px-4 py-3">
+              <div className="flex flex-wrap items-center gap-2">
+                <StatusChip tone="due" dot>
+                  No activity
+                </StatusChip>
+                <span className="text-[12px] font-semibold text-ds-ink">
+                  {fromDate} → {toDate}
+                </span>
+                <span className="text-[11px] text-ds-body">
+                  Nothing recorded in that window, so the board is showing {metrics.period.label} —
+                  the most recent period with entries.
+                </span>
+              </div>
+              <button
+                type="button"
+                className="ds-glass-pill text-xs"
+                onClick={() => {
+                  setFromDate(fallbackRange.from);
+                  setToDate(fallbackRange.to);
+                  setRangeTouched(true);
+                }}
+              >
+                Use {metrics.period.label}
+              </button>
+            </div>
+          )}
 
           {/* ── Filters ─────────────────────────────────────────────────── */}
           {showFilters && (
@@ -443,7 +524,7 @@ const DrillModal: React.FC<{ title: string; onClose: () => void; children: React
     onClick={onClose}
   >
     <div
-      className="ds-glass-pane flex max-h-[82vh] w-full max-w-2xl flex-col overflow-hidden rounded-[26px]"
+      className="ds-glass-pane ms-sheet flex max-h-[82vh] w-full max-w-2xl flex-col overflow-hidden rounded-[26px]"
       onClick={(event) => event.stopPropagation()}
     >
       <div className="flex items-center justify-between gap-3 border-b border-ds-line/40 px-5 py-4">

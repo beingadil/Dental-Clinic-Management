@@ -36,6 +36,7 @@ import { RecordTransactionModal } from './RecordTransactionModal';
 import EditPaymentModal from './EditPaymentModal';
 import { PaymentReceiptModal } from './PaymentReceiptModal';
 import { ConfirmDialog, DataTable } from '../common/ui';
+import { ScopeBar } from '../reports/ReportShell';
 import { DentalCase, PaymentRecord, Invoice, AccountAdjustment } from '../../types';
 
 interface GeneralLedgerViewProps {
@@ -524,10 +525,73 @@ export const GeneralLedgerView: React.FC<GeneralLedgerViewProps> = ({ lockedClin
     );
   }
 
+  /* Quick ranges. Each one sets BOTH ends of the window, so a preset cannot
+     leave a stale half behind — the bug the old single-date controls invited. */
+  const today = todayISO();
+  const pad2 = (n: number) => String(n).padStart(2, '0');
+  const now = new Date();
+  const thisMonthStart = `${now.getFullYear()}-${pad2(now.getMonth() + 1)}-01`;
+  const prevMonth = new Date(now.getFullYear(), now.getMonth(), 0);
+  const lastMonthStart = `${prevMonth.getFullYear()}-${pad2(prevMonth.getMonth() + 1)}-01`;
+  const lastMonthEnd = `${prevMonth.getFullYear()}-${pad2(prevMonth.getMonth() + 1)}-${pad2(prevMonth.getDate())}`;
+  const ALL_TIME_START = '2000-01-01';
+
   return (
-    <div className="space-y-6 print-page">
+    <div className="ds-ledger space-y-6 print-page">
+      {/* SCOPE BAR — what the rows below actually are.
+
+          The filters scroll away on a long ledger, and then row 200 has no
+          visible answer to "which clinic, which period". This pins it, and the
+          presets set both ends of the window at once. */}
+      <ScopeBar
+        chips={[
+          {
+            label: 'Clinic',
+            value: lockedClinicId
+              ? (labs.find((l) => l.id === lockedClinicId)?.name ?? 'This clinic')
+              : selectedClinic?.name ?? 'All clinics',
+          },
+          { label: 'Period', value: startDate === endDate ? startDate : `${startDate} → ${endDate}` },
+          { label: 'Entries', value: String(reportRows.length) },
+        ]}
+      >
+        <button
+          type="button"
+          className="ds-scope-preset"
+          aria-pressed={startDate === thisMonthStart && endDate === today}
+          onClick={() => {
+            setStartDate(thisMonthStart);
+            setEndDate(today);
+          }}
+        >
+          This month
+        </button>
+        <button
+          type="button"
+          className="ds-scope-preset"
+          aria-pressed={startDate === lastMonthStart && endDate === lastMonthEnd}
+          onClick={() => {
+            setStartDate(lastMonthStart);
+            setEndDate(lastMonthEnd);
+          }}
+        >
+          Last month
+        </button>
+        <button
+          type="button"
+          className="ds-scope-preset"
+          aria-pressed={startDate === ALL_TIME_START}
+          onClick={() => {
+            setStartDate(ALL_TIME_START);
+            setEndDate(today);
+          }}
+        >
+          All time
+        </button>
+      </ScopeBar>
+
       {/* SEARCH-FIRST FILTER ROW: clinic picker → date picker → preview */}
-      <div className="bg-white rounded-2xl p-5 border border-slate-200 shadow-2xs space-y-4">
+      <div className="ledger-card p-5 space-y-4">
         <div className="flex flex-col lg:flex-row lg:items-center gap-3">
 {/* Clinic picker — the shared searchable dropdown. It replaced a local copy
               that had drifted from the batch print dialog's; one component now
@@ -668,7 +732,7 @@ export const GeneralLedgerView: React.FC<GeneralLedgerViewProps> = ({ lockedClin
       {isPreviewActive && (
         <div className="space-y-4 print-flow">
           {!selectedClinic ? (
-            <div className="bg-white rounded-2xl border border-dashed border-slate-300 p-12 text-center">
+            <div className="ledger-empty p-12 text-center">
               <Building2 className="mx-auto mb-2 w-8 h-8 text-slate-300" />
               <p className="text-sm font-bold text-slate-600">Select a clinic to view its ledger</p>
               <p className="text-xs text-ink-muted mt-1">Pick a clinic above to load its transactions.</p>
@@ -678,7 +742,7 @@ export const GeneralLedgerView: React.FC<GeneralLedgerViewProps> = ({ lockedClin
           {/* Selected Clinic Banner if specific clinic chosen */}
           {/* Selected Clinic Banner if specific clinic chosen */}
           {selectedClinic && (
-            <div className="ds-glass-card p-3.5 rounded-xl flex flex-wrap items-center justify-between gap-3 text-xs">
+            <div className="ledger-strip ds-glass-card p-3.5 flex flex-wrap items-center justify-between gap-3 text-xs">
               <div className="flex items-center gap-2">
                 <div className="w-8 h-8 rounded-lg bg-blue-100 text-blue-700 font-bold flex items-center justify-center text-xs">
                   {String(selectedClinic.name || 'CL').slice(0, 2).toUpperCase()}
@@ -702,8 +766,8 @@ export const GeneralLedgerView: React.FC<GeneralLedgerViewProps> = ({ lockedClin
           )}
 
           {/* THE GENERAL LEDGER PREVIEW TABLE */}
-          <div className="bg-white rounded-2xl border border-slate-200 shadow-2xs overflow-hidden">
-            <div className="p-4 border-b border-slate-200 flex items-center justify-between bg-slate-50/50">
+          <div className="ledger-card overflow-hidden">
+            <div className="ledger-inset p-4 border-b border-ds-line flex items-center justify-between">
               <div className="flex items-center gap-2">
                 <h3 className="text-xs font-bold uppercase tracking-wider text-slate-700">
                   Ledger Transactions Preview
@@ -736,7 +800,7 @@ export const GeneralLedgerView: React.FC<GeneralLedgerViewProps> = ({ lockedClin
                 {qualityOpen ? <ChevronUp className="ml-auto h-4 w-4 text-slate-500" /> : <ChevronDown className="ml-auto h-4 w-4 text-slate-500" />}
               </button>
               {qualityOpen && qualityIssues.length > 0 && (
-                <div className="border-t border-slate-100 bg-white px-4 py-3">
+                <div className="ledger-inset border-t border-ds-line px-4 py-3">
                   <ul className="space-y-2">
                     {qualityIssues.slice(0, 8).map((issue) => (
                       <li key={issue.id} className="flex items-start gap-2 text-[11px] leading-5">
@@ -990,7 +1054,7 @@ export const GeneralLedgerView: React.FC<GeneralLedgerViewProps> = ({ lockedClin
 
             {/* Final line of the statement: the closing balance, after the last
                 chronologically ordered entry. */}
-            <div className="flex flex-wrap items-center justify-between gap-3 border-t-2 border-slate-300 bg-slate-50 px-4 py-3.5">
+            <div className="ledger-foot flex flex-wrap items-center justify-between gap-3 px-4 py-3.5">
               <div>
                 <span className="block text-[11px] font-bold uppercase tracking-[0.18em] text-slate-500">
                   Closing Balance{startDate || endDate ? ` · ${startDate || 'Beginning'} → ${endDate || 'Present'}` : ''}

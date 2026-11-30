@@ -1,316 +1,531 @@
-import React, { useMemo, useState } from 'react';
+import React, { useState } from 'react';
 import { useApp } from '../../context/AppContext';
 import {
-  Person,
-  PersonRateScope,
-  loadPersons,
-  savePersons,
+  effectiveRate,
   loadAssignments,
-  saveAssignments,
+  loadPersons,
   newPersonId,
+  saveAssignments,
+  savePersons,
+  type ClinicAssignment,
+  type Person,
+  type PersonRateScope,
 } from '../../services/persons';
-import { PlusCircle, Trash2, Pencil, Check, X } from 'lucide-react';
+import { commissionPayoutsRepo } from '../../db/repos';
+import { ConfirmDialog, Field, Modal, SaveBar, StatusChip } from '../common/ui';
+import { Building2, Pencil, Plus, Search, Trash2, UserRound } from 'lucide-react';
 
-interface Props {
-  // reserved for future use
-}
-
-export const PartnersTab: React.FC<Props> = () => {
+/**
+ * Partners — who owns which clinic, and what they earn for it.
+ *
+ * WHAT THIS TAB IS FOR
+ * Everything on the Commission statement is decided here: a clinic's partner and
+ * that partner's rate. So this is not a contact book with a checkbox list
+ * attached; it is the ownership register, and it is edited as one thing —
+ * assignments are a draft you can see, change several times and then save or
+ * discard, not a write per click.
+ *
+ * WHY PER-CLINIC OWNERSHIP
+ * One clinic, one partner. Commission divides no clinic: every rupee a clinic is
+ * billed or pays has exactly one owner, so no statement can add up to two
+ * partners' claims on the same cash. Moving a clinic from one partner to another
+ * is a deliberate reassignment, shown as such.
+ *
+ * RATE MODEL
+ * A partner has one default rate. If they negotiate per clinic instead, their
+ * scope is "per clinic" and each assigned clinic carries its own override; the
+ * default still applies to any clinic without one, so an unset override is never
+ * read as 0%.
+ */
+export const PartnersTab: React.FC = () => {
   const { labs } = useApp();
   const [persons, setPersons] = useState<Person[]>(() => loadPersons());
-  const [assignments, setAssignments] = useState<Record<string, { personId: string | null; rateOverride?: number | null }>>(
-    () => loadAssignments()
-  );
-  const [editing, setEditing] = useState<Person | null>(null);
-  const [creating, setCreating] = useState(false);
-  const [draft, setDraft] = useState<Person>({
-    id: '',
-    name: '',
-    contact: '',
-    commissionRate: 0,
-    rateScope: 'person',
-    createdAt: '',
-    updatedAt: '',
+  const [saved, setSaved] = useState<Record<string, ClinicAssignment>>(() => loadAssignments());
+  const [draft, setDraft] = useState<Record<string, ClinicAssignment>>(() => loadAssignments());
+  const [search, setSearch] = useState('');
+  const [editor, setEditor] = useState<{ open: boolean; person: Person | null } | null>(null);
+  const [form, setForm] = useState<Person>(blankPerson());
+  const [formError, setFormError] = useState<string | null>(null);
+  const [assignFor, setAssignFor] = useState<string | null>(null);
+  const [deleteTarget, setDeleteTarget] = useState<Person | null>(null);
+
+  const dirty = JSON.stringify(draft) !== JSON.stringify(saved);
+
+  const ownerOf = (labId: string): Person | null => {
+    const id = draft[labId]?.personId;
+    return id ? persons.find((p) => p.id === id) ?? null : null;
+  };
+
+  const clinicsOf = (personId: string) => labs.filter((lab) => draft[lab.id]?.personId === personId);
+
+  const unassigned = labs.filter((lab) => !draft[lab.id]?.personId);
+
+  const filteredPersons = persons.filter((person) => {
+    const q = search.trim().toLowerCase();
+    if (!q) return true;
+    if (person.name.toLowerCase().includes(q)) return true;
+    if ((person.contact || '').toLowerCase().includes(q)) return true;
+    return clinicsOf(person.id).some((lab) => lab.name.toLowerCase().includes(q));
   });
-  const [searchTerm, setSearchTerm] = useState('');
-  const [selectedPersonId, setSelectedPersonId] = useState<string | null>(null);
 
-  const persistPersons = (next: Person[]) => {
-    setPersons(next);
-    savePersons(next);
+  const rateLabel = (person: Person) =>
+    person.rateScope === 'clinic' ? 'per clinic' : `${person.commissionRate}%`;
+
+  // ── editor
+  const openCreate = () => {
+    setForm(blankPerson());
+    setFormError(null);
+    setEditor({ open: true, person: null });
   };
-  const persistAssignments = (next: typeof assignments) => {
-    setAssignments(next);
-    saveAssignments(next);
+
+  const openEdit = (person: Person) => {
+    setForm({ ...person });
+    setFormError(null);
+    setEditor({ open: true, person });
   };
 
-  // (billed totals are computed in the Commission tab, not here)
-
-  const startCreate = () => {
-    setDraft({
-      id: newPersonId(),
-      name: '',
-      contact: '',
-      commissionRate: 0,
-      rateScope: 'person',
-      createdAt: new Date().toISOString(),
+  const commitPerson = () => {
+    const name = form.name.trim();
+    if (!name) {
+      setFormError('A partner needs a name — it is the heading of their commission statement.');
+      return;
+    }
+    if (persons.some((p) => p.id !== form.id && p.name.trim().toLowerCase() === name.toLowerCase())) {
+      setFormError('Another partner already uses that name.');
+      return;
+    }
+    const rate = Number(form.commissionRate);
+    if (!Number.isFinite(rate) || rate < 0 || rate > 100) {
+      setFormError('Commission rate must be between 0 and 100%.');
+      return;
+    }
+    const next: Person = {
+      ...form,
+      name,
+      contact: form.contact?.trim() || undefined,
+      commissionRate: rate,
       updatedAt: new Date().toISOString(),
+    };
+    const list = persons.some((p) => p.id === next.id)
+      ? persons.map((p) => (p.id === next.id ? next : p))
+      : [...persons, next];
+    savePersons(list);
+    setPersons(list);
+    setEditor(null);
+  };
+
+  const deletePerson = (person: Person) => {
+    const nextPersons = persons.filter((p) => p.id !== person.id);
+    savePersons(nextPersons);
+    setPersons(nextPersons);
+    const nextDraft = { ...draft };
+    for (const labId of Object.keys(nextDraft)) {
+      if (nextDraft[labId]?.personId === person.id) nextDraft[labId] = { personId: null };
+    }
+    setDraft(nextDraft);
+    setSaved(nextDraft);
+    saveAssignments(nextDraft);
+    setDeleteTarget(null);
+    if (assignFor === person.id) setAssignFor(null);
+  };
+
+  // ── assignments (draft)
+  const assign = (labId: string, personId: string | null) => {
+    const current = draft[labId] ?? { personId: null };
+    if (current.personId === personId) return;
+    setDraft({
+      ...draft,
+      [labId]: {
+        personId,
+        // A rate override belongs to the assignment it was set for.
+        rateOverride: current.personId === personId ? current.rateOverride ?? null : null,
+      },
     });
-    setCreating(true);
-    setEditing(null);
   };
 
-  const startEdit = (p: Person) => {
-    setDraft({ ...p, updatedAt: new Date().toISOString() });
-    setEditing(p);
-    setCreating(false);
-  };
-
-  const cancelEdit = () => {
-    setCreating(false);
-    setEditing(null);
+  const setOverride = (labId: string, value: string) => {
+    const current = draft[labId] ?? { personId: null };
+    setDraft({
+      ...draft,
+      [labId]: { ...current, rateOverride: value === '' ? null : Math.max(0, Math.min(100, Number(value))) },
+    });
   };
 
   const saveDraft = () => {
-    if (!draft.name.trim()) return;
-    const next = [...persons];
-    const idx = next.findIndex((p) => p.id === draft.id);
-    if (idx >= 0) next[idx] = { ...draft, name: draft.name.trim() };
-    else next.push({ ...draft, name: draft.name.trim() });
-    persistPersons(next);
-    cancelEdit();
+    saveAssignments(draft);
+    setSaved(draft);
   };
 
-  const deletePerson = (id: string) => {
-    persistPersons(persons.filter((p) => p.id !== id));
-    // Unassign clinics that pointed at this person.
-    const next = { ...assignments };
-    for (const k of Object.keys(next)) {
-      if (next[k]?.personId === id) next[k] = { personId: null };
-    }
-    persistAssignments(next);
-    if (selectedPersonId === id) setSelectedPersonId(null);
-  };
+  const discardDraft = () => setDraft(saved);
 
-  const toggleClinic = (labId: string, personId: string) => {
-    const next = { ...assignments };
-    const cur = next[labId];
-    if (cur?.personId === personId) {
-      next[labId] = { personId: null };
-    } else {
-      next[labId] = { personId, rateOverride: cur?.rateOverride ?? null };
-    }
-    persistAssignments(next);
-  };
-
-  const setRateOverride = (labId: string, value: string) => {
-    const next = { ...assignments };
-    const cur = next[labId] || { personId: null };
-    next[labId] = { ...cur, rateOverride: value === '' ? null : Number(value) };
-    persistAssignments(next);
-  };
-
-  // Summary per person.
-  const personSummary = useMemo(() => {
-    return persons.map((p) => {
-      const assigned = labs.filter((l) => (assignments[l.id]?.personId ?? null) === p.id);
-      return { person: p, assigned };
-    });
-  }, [persons, labs, assignments]);
-
-  const unassigned = labs.filter((l) => !(assignments[l.id]?.personId));
+  const assignmentModalPerson = assignFor ? persons.find((p) => p.id === assignFor) ?? null : null;
 
   return (
-    <div className="space-y-5">
-      <div className="flex items-center justify-between">
-        <div>
-          <h3 className="text-sm font-bold text-slate-900">Partners / Persons</h3>
-          <p className="text-xs text-slate-500">
-            Group clinics under a person and set their commission rate. A clinic belongs to at most one person.
+    <div className="space-y-4">
+      <div className="flex flex-wrap items-start justify-between gap-3">
+        <div className="min-w-0">
+          <h2 className="text-[17px] font-bold tracking-[-0.015em] text-ds-ink">Partners &amp; clinic ownership</h2>
+          <p className="mt-1 max-w-[70ch] text-xs leading-relaxed text-ds-muted">
+            Every clinic belongs to one partner. That pairing — and the rate beside it — is what the Commission
+            statement pays on collected money.
           </p>
         </div>
-        <button
-          type="button"
-          onClick={startCreate}
-          className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-bold bg-indigo-600 text-white hover:bg-indigo-700 cursor-pointer"
-        >
-          <PlusCircle className="w-3.5 h-3.5" /> New person
+        <button type="button" onClick={openCreate} className="ds-glass-pill text-xs font-bold">
+          <Plus className="h-3.5 w-3.5" aria-hidden />
+          New partner
         </button>
       </div>
 
-      {(creating || editing) && (
-        <div className="border border-slate-200 rounded-xl p-4 space-y-3 bg-slate-50/60">
-          <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-            <label className="text-xs font-semibold text-slate-700">
-              Name
-              <input
-                className="mt-1 w-full rounded-lg border border-slate-200 px-3 py-1.5 text-sm"
-                value={draft.name}
-                onChange={(e) => setDraft({ ...draft, name: e.target.value })}
-              />
-            </label>
-            <label className="text-xs font-semibold text-slate-700">
-              Contact
-              <input
-                className="mt-1 w-full rounded-lg border border-slate-200 px-3 py-1.5 text-sm"
-                value={draft.contact || ''}
-                onChange={(e) => setDraft({ ...draft, contact: e.target.value })}
-              />
-            </label>
-            {draft.rateScope === 'person' && (
-              <label className="text-xs font-semibold text-slate-700">
-                Commission rate (%)
-                <input
-                  type="number"
-                  min={0}
-                  max={100}
-                  className="mt-1 w-full rounded-lg border border-slate-200 px-3 py-1.5 text-sm"
-                  value={draft.commissionRate}
-                  onChange={(e) => setDraft({ ...draft, commissionRate: Number(e.target.value) })}
-                />
-              </label>
-            )}
-            {draft.rateScope === 'clinic' && (
-              <div className="text-xs text-slate-500 flex items-end pb-1.5">
-                Set the per-clinic rate after assigning clinics below.
-              </div>
-            )}
-            <label className="text-xs font-semibold text-slate-700">
-              Rate scope
-              <select
-                className="mt-1 w-full rounded-lg border border-slate-200 px-3 py-1.5 text-sm"
-                value={draft.rateScope}
-                onChange={(e) => setDraft({ ...draft, rateScope: e.target.value as PersonRateScope })}
-              >
-                <option value="person">Per person (one rate for all clinics)</option>
-                <option value="clinic">Per clinic (override per clinic)</option>
-              </select>
-            </label>
-          </div>
-          <div className="flex gap-2">
-            <button
-              type="button"
-              onClick={saveDraft}
-              className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-bold bg-indigo-600 text-white hover:bg-indigo-700 cursor-pointer"
-            >
-              <Check className="w-3.5 h-3.5" /> Save
-            </button>
-            <button
-              type="button"
-              onClick={cancelEdit}
-              className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-bold bg-slate-200 text-slate-700 hover:bg-slate-300 cursor-pointer"
-            >
-              <X className="w-3.5 h-3.5" /> Cancel
+      <dl className="ds-daystrip grid grid-cols-2 sm:grid-cols-4">
+        <div className="ds-daystrip-cell">
+          <dt>Partners</dt>
+          <dd className="ds-num">{persons.length}</dd>
+        </div>
+        <div className="ds-daystrip-cell">
+          <dt>Clinics owned</dt>
+          <dd className="ds-num">{labs.length - unassigned.length}</dd>
+        </div>
+        <div className="ds-daystrip-cell">
+          <dt>Unassigned</dt>
+          <dd className="ds-num">{unassigned.length}</dd>
+        </div>
+        <div className="ds-daystrip-cell">
+          <dt>Per-clinic rates</dt>
+          <dd className="ds-num">{persons.filter((p) => p.rateScope === 'clinic').length}</dd>
+        </div>
+      </dl>
+
+      <div className="flex flex-wrap items-center gap-2">
+        <label className="relative min-w-[220px] flex-1 sm:max-w-sm">
+          <Search className="pointer-events-none absolute left-3 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-ds-muted" aria-hidden />
+          <input
+            type="search"
+            value={search}
+            onChange={(event) => setSearch(event.target.value)}
+            placeholder="Search partner, contact or clinic"
+            aria-label="Search partners"
+            className="ds-input w-full pl-9 text-xs"
+          />
+        </label>
+        {dirty && <StatusChip tone="due">Unsaved assignment changes</StatusChip>}
+      </div>
+
+      {/* Partner rows */}
+      <div className="ds-plane overflow-hidden">
+        {persons.length === 0 ? (
+          <div className="px-5 py-10 text-center">
+            <UserRound className="mx-auto h-6 w-6 text-ds-muted" aria-hidden />
+            <p className="mt-2 text-sm font-semibold text-ds-ink">No partners yet</p>
+            <p className="mx-auto mt-1 max-w-[46ch] text-xs text-ds-muted">
+              Add the people who own clinics. Until a clinic has a partner, its billing is reported but earns no
+              commission.
+            </p>
+            <button type="button" onClick={openCreate} className="ds-glass-pill mt-4 text-xs font-bold">
+              <Plus className="h-3.5 w-3.5" aria-hidden />
+              Add the first partner
             </button>
           </div>
+        ) : filteredPersons.length === 0 ? (
+          <p className="px-5 py-6 text-xs text-ds-muted">No partner matches “{search}”.</p>
+        ) : (
+          <ul className="divide-y divide-ds-line">
+            {filteredPersons.map((person) => {
+              const clinics = clinicsOf(person.id);
+              return (
+                <li key={person.id} className="flex flex-wrap items-start gap-3 px-4 py-3">
+                  <div className="min-w-0 flex-1">
+                    <div className="flex flex-wrap items-center gap-2">
+                      <span className="text-[13px] font-bold text-ds-ink">{person.name}</span>
+                      <StatusChip tone={person.rateScope === 'clinic' ? 'neutral' : 'progress'}>
+                        {rateLabel(person)}
+                      </StatusChip>
+                      {clinics.length === 0 && <StatusChip tone="due">No clinics</StatusChip>}
+                    </div>
+                    <p className="mt-0.5 text-[11px] text-ds-muted">
+                      {person.contact || 'No contact recorded'}
+                      {clinics.length > 0 && (
+                        <>
+                          {' · '}
+                          {clinics.length} clinic{clinics.length === 1 ? '' : 's'}:{' '}
+                          <span className="text-ds-body">{clinics.slice(0, 3).map((l) => l.name).join(', ')}</span>
+                          {clinics.length > 3 && <span className="text-ds-muted"> +{clinics.length - 3}</span>}
+                        </>
+                      )}
+                    </p>
+                    {person.rateScope === 'clinic' && clinics.length > 0 && (
+                      <p className="mt-1 flex flex-wrap gap-x-3 gap-y-0.5 text-[11px] text-ds-muted">
+                        {clinics.map((lab) => (
+                          <span key={lab.id}>
+                            {lab.name}{' '}
+                            <span className="ds-num text-ds-body">
+                              {effectiveRate(lab.id, persons, draft)}%
+                            </span>
+                          </span>
+                        ))}
+                      </p>
+                    )}
+                  </div>
+
+                  <div className="flex shrink-0 items-center gap-1.5">
+                    <button type="button" onClick={() => setAssignFor(person.id)} className="ds-glass-pill text-[11px]">
+                      <Building2 className="h-3.5 w-3.5" aria-hidden />
+                      Clinics
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => openEdit(person)}
+                      className="p-1.5 rounded-lg text-ds-muted hover:bg-ds-sunken hover:text-ds-ink cursor-pointer"
+                      aria-label={`Edit ${person.name}`}
+                    >
+                      <Pencil className="h-4 w-4" />
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setDeleteTarget(person)}
+                      className="p-1.5 rounded-lg text-ds-risk-ink hover:bg-ds-risk-soft cursor-pointer"
+                      aria-label={`Delete ${person.name}`}
+                    >
+                      <Trash2 className="h-4 w-4" />
+                    </button>
+                  </div>
+                </li>
+              );
+            })}
+          </ul>
+        )}
+      </div>
+
+      {/* Unassigned clinics: assign straight from the register. */}
+      {unassigned.length > 0 && (
+        <div className="ds-plane p-4">
+          <div className="flex items-center justify-between gap-2">
+            <h3 className="text-[13px] font-bold text-ds-ink">Unassigned clinics ({unassigned.length})</h3>
+            <p className="text-[11px] text-ds-muted">Their billing is reported; it earns no commission.</p>
+          </div>
+          <ul className="mt-3 divide-y divide-ds-line">
+            {unassigned.map((lab) => (
+              <li key={lab.id} className="flex flex-wrap items-center justify-between gap-2 py-2">
+                <span className="text-xs font-semibold text-ds-body">{lab.name}</span>
+                <label className="flex items-center gap-2 text-[11px] text-ds-muted">
+                  Owner
+                  <select
+                    className="ds-input h-8 text-xs"
+                    value=""
+                    onChange={(event) => assign(lab.id, event.target.value || null)}
+                    aria-label={`Assign ${lab.name} to a partner`}
+                  >
+                    <option value="">Choose partner…</option>
+                    {persons.map((person) => (
+                      <option key={person.id} value={person.id}>
+                        {person.name}
+                      </option>
+                    ))}
+                  </select>
+                </label>
+              </li>
+            ))}
+          </ul>
         </div>
       )}
 
-      <div className="space-y-3">
-        {personSummary.length === 0 && (
-          <p className="text-sm text-slate-500">No persons yet. Create one to start grouping clinics.</p>
-        )}
-        {personSummary.map(({ person, assigned }) => (
-          <div key={person.id} className="border border-slate-200 rounded-xl p-4 space-y-3">
-            <div className="flex items-center justify-between">
-              <div>
-                <div className="text-sm font-bold text-slate-900">{person.name}</div>
-                <div className="text-xs text-slate-500">
-                  {person.contact || 'no contact'} · rate {person.commissionRate}% ({person.rateScope})
-                </div>
-              </div>
-              <div className="flex gap-2">
-                <button
-                  type="button"
-                  onClick={() => startEdit(person)}
-                  className="p-1.5 rounded-lg text-slate-500 hover:bg-slate-100 cursor-pointer"
-                  aria-label="Edit person"
-                >
-                  <Pencil className="w-4 h-4" />
-                </button>
-                <button
-                  type="button"
-                  onClick={() => deletePerson(person.id)}
-                  className="p-1.5 rounded-lg text-rose-600 hover:bg-rose-50 cursor-pointer"
-                  aria-label="Delete person"
-                >
-                  <Trash2 className="w-4 h-4" />
-                </button>
-              </div>
-            </div>
+      <SaveBar show={dirty} message="Unsaved clinic assignments">
+        <button type="button" onClick={discardDraft} className="ds-glass-pill text-xs">
+          Discard
+        </button>
+        <button type="button" onClick={saveDraft} className="ds-glass-pill text-xs font-bold">
+          Save assignments
+        </button>
+      </SaveBar>
 
-            <div className="grid grid-cols-1 gap-2 text-xs">
-              <div className="rounded-lg bg-slate-50 px-3 py-2">
-                <div className="text-[10px] font-bold uppercase text-slate-500">Clinics assigned</div>
-                <div className="text-lg font-bold text-slate-900">{assigned.length}</div>
-              </div>
-            </div>
-
-            <div>
-              <button
-                type="button"
-                onClick={() => setSelectedPersonId(selectedPersonId === person.id ? null : person.id)}
-                className="text-xs font-bold text-indigo-600 hover:underline cursor-pointer"
+      {/* ── create / edit partner ─────────────────────────────────────── */}
+      <Modal
+        open={!!editor?.open}
+        onClose={() => setEditor(null)}
+        label={editor?.person ? `Edit ${editor.person.name}` : 'New partner'}
+        maxWidth="max-w-lg"
+      >
+        <div className="space-y-3 p-1">
+          <Field label="Name" required error={formError ?? undefined}>
+            {(control) => (
+              <input
+                {...control}
+                value={form.name}
+                onChange={(event) => setForm({ ...form, name: event.target.value })}
+                placeholder="Partner or referrer name"
+              />
+            )}
+          </Field>
+          <Field label="Contact" hint="Phone, email — whatever identifies them on a statement.">
+            {(control) => (
+              <input
+                {...control}
+                value={form.contact ?? ''}
+                onChange={(event) => setForm({ ...form, contact: event.target.value })}
+                placeholder="0300 1234567"
+              />
+            )}
+          </Field>
+          <Field
+            label="Rate scope"
+            hint="One rate for all their clinics, or a rate negotiated per clinic."
+          >
+            {(control) => (
+              <select
+                {...control}
+                value={form.rateScope}
+                onChange={(event) =>
+                  setForm({ ...form, rateScope: event.target.value as PersonRateScope })
+                }
               >
-                {selectedPersonId === person.id ? 'Hide clinic assignment' : 'Assign clinics'}
-              </button>
-              {selectedPersonId === person.id && (
-                <div className="mt-2 space-y-1.5 max-h-64 overflow-auto border border-slate-100 rounded-lg p-2">
-                  <input
-                    type="text"
-                    placeholder="Search clinics..."
-                    value={searchTerm}
-                    onChange={(e) => setSearchTerm(e.target.value)}
-                    className="w-full rounded border border-slate-200 px-2 py-1 text-xs mb-1.5"
-                  />
-                  {labs
-                    .filter((l) => l.name.toLowerCase().includes(searchTerm.toLowerCase()))
-                    .map((lab) => {
-                    const isAssigned = (assignments[lab.id]?.personId ?? null) === person.id;
-                    const otherOwner = !isAssigned && assignments[lab.id]?.personId;
-                    return (
-                      <div key={lab.id} className="flex items-center justify-between gap-2 py-1">
-                        <label className="flex items-center gap-2 text-xs cursor-pointer flex-1">
-                          <input
-                            type="checkbox"
-                            checked={isAssigned}
-                            disabled={!!otherOwner}
-                            onChange={() => toggleClinic(lab.id, person.id)}
-                          />
-                          <span className={otherOwner ? 'text-slate-400' : 'text-slate-700'}>
-                            {lab.name}
-                            {otherOwner && ' (assigned to another person)'}
-                          </span>
-                        </label>
-                        {person.rateScope === 'clinic' && isAssigned && (
-                          <input
-                            type="number"
-                            min={0}
-                            max={100}
-                            placeholder="rate %"
-                            className="w-20 rounded border border-slate-200 px-2 py-1 text-xs"
-                            value={assignments[lab.id]?.rateOverride ?? ''}
-                            onChange={(e) => setRateOverride(lab.id, e.target.value)}
-                          />
-                        )}
-                      </div>
-                    );
-                  })}
-                </div>
-              )}
-            </div>
-          </div>
-        ))}
+                <option value="person">Per partner — one rate everywhere</option>
+                <option value="clinic">Per clinic — override per clinic</option>
+              </select>
+            )}
+          </Field>
+          <Field
+            label="Default commission rate (%)"
+            hint={
+              form.rateScope === 'clinic'
+                ? 'Used for any clinic without its own override.'
+                : 'Applied to the money each of their clinics collects.'
+            }
+          >
+            {(control) => (
+              <input
+                {...control}
+                type="number"
+                min={0}
+                max={100}
+                step={0.5}
+                value={form.commissionRate}
+                onChange={(event) => setForm({ ...form, commissionRate: Number(event.target.value) })}
+              />
+            )}
+          </Field>
 
-        {unassigned.length > 0 && (
-          <div className="border border-dashed border-slate-200 rounded-xl p-4">
-            <div className="text-xs font-bold text-slate-500 mb-1">Unassigned clinics ({unassigned.length})</div>
-            <div className="text-xs text-slate-400">
-              {unassigned.map((l) => l.name).join(', ')}
+          <div className="flex justify-end gap-2 pt-1">
+            <button type="button" onClick={() => setEditor(null)} className="ds-glass-pill text-xs">
+              Cancel
+            </button>
+            <button type="button" onClick={commitPerson} className="ds-glass-pill text-xs font-bold">
+              {editor?.person ? 'Save partner' : 'Add partner'}
+            </button>
+          </div>
+        </div>
+      </Modal>
+
+      {/* ── assign clinics to one partner ─────────────────────────────── */}
+      <Modal
+        open={!!assignmentModalPerson}
+        onClose={() => setAssignFor(null)}
+        label={assignmentModalPerson ? `Clinics for ${assignmentModalPerson.name}` : 'Clinics'}
+        maxWidth="max-w-xl"
+      >
+        {assignmentModalPerson && (
+          <div className="space-y-3 p-1">
+            <p className="text-[11px] leading-relaxed text-ds-muted">
+              Ticking a clinic transfers it from its current partner. Changes are held until you save, so several
+              clinics can be moved in one go.
+            </p>
+            <ul className="max-h-[50vh] divide-y divide-ds-line overflow-auto rounded-xl border border-ds-line">
+              {labs.map((lab) => {
+                const owner = ownerOf(lab.id);
+                const mine = owner?.id === assignmentModalPerson.id;
+                const other = owner && !mine ? owner : null;
+                return (
+                  <li key={lab.id} className="flex flex-wrap items-center gap-2 px-3 py-2">
+                    <label className="flex min-w-0 flex-1 items-center gap-2 text-xs">
+                      <input
+                        type="checkbox"
+                        checked={mine}
+                        onChange={() => assign(lab.id, mine ? null : assignmentModalPerson.id)}
+                        aria-label={`${mine ? 'Unassign' : 'Assign'} ${lab.name}`}
+                      />
+                      <span className={other ? 'text-ds-muted' : 'font-semibold text-ds-body'}>{lab.name}</span>
+                      {other && <span className="text-[10.5px] text-ds-muted">· {other.name}</span>}
+                    </label>
+                    {mine && assignmentModalPerson.rateScope === 'clinic' && (
+                      <label className="flex items-center gap-1 text-[10.5px] text-ds-muted">
+                        rate %
+                        <input
+                          type="number"
+                          min={0}
+                          max={100}
+                          step={0.5}
+                          placeholder={String(assignmentModalPerson.commissionRate)}
+                          value={draft[lab.id]?.rateOverride ?? ''}
+                          onChange={(event) => setOverride(lab.id, event.target.value)}
+                          aria-label={`Commission rate for ${lab.name}`}
+                          className="ds-input h-7 w-20 text-xs"
+                        />
+                      </label>
+                    )}
+                  </li>
+                );
+              })}
+            </ul>
+            <div className="flex items-center justify-between gap-2">
+              <span className="text-[11px] text-ds-muted">
+                {clinicsOf(assignmentModalPerson.id).length} assigned
+              </span>
+              <div className="flex gap-2">
+                <button type="button" onClick={discardDraft} className="ds-glass-pill text-xs">
+                  Discard
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    saveDraft();
+                    setAssignFor(null);
+                  }}
+                  className="ds-glass-pill text-xs font-bold"
+                >
+                  Save assignments
+                </button>
+              </div>
             </div>
           </div>
         )}
-      </div>
+      </Modal>
+
+      <ConfirmDialog
+        open={!!deleteTarget}
+        title={`Delete ${deleteTarget?.name ?? 'partner'}?`}
+        tone="rose"
+        typedPhrase="DELETE"
+        confirmLabel="Delete partner"
+        consequences={[
+          `${deleteTarget ? clinicsOf(deleteTarget.id).length : 0} clinic(s) become unassigned and stop earning commission.`,
+          'Recorded commission payouts for this partner are deleted with them.',
+          'Invoices, payments and case history are untouched.',
+        ]}
+        onCancel={() => setDeleteTarget(null)}
+        onConfirm={() => deleteTarget && deletePerson(deleteTarget)}
+      >
+        {deleteTarget && hasPayouts(deleteTarget.id) && (
+          <p className="text-xs font-semibold text-ds-risk">
+            This partner has commission payouts recorded. Deleting them removes that record of money already paid.
+          </p>
+        )}
+      </ConfirmDialog>
     </div>
   );
+};
+
+const blankPerson = (): Person => ({
+  id: newPersonId(),
+  name: '',
+  contact: '',
+  commissionRate: 0,
+  rateScope: 'person',
+  createdAt: new Date().toISOString(),
+  updatedAt: new Date().toISOString(),
+});
+
+const hasPayouts = (personId: string): boolean => {
+  try {
+    return commissionPayoutsRepo.all().some((row) => row.personId === personId);
+  } catch {
+    return false;
+  }
 };
