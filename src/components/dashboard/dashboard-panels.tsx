@@ -36,8 +36,6 @@ import {
   Send,
   ShieldAlert,
   ShieldCheck,
-Moon,
-  Sun,
   TrendingUp,
   Truck,
   Wallet,
@@ -218,11 +216,13 @@ const LiveClock: React.FC = () => {
 /**
  * The command deck.
  *
- * Replaces the plain greeting row with the page's one expressive surface: an
- * aurora field, a live clock and an orbital signal dial whose arc is the share
- * of registered cases that are still live. Everything the old header stated is
- * still stated — greeting, date, New Case — and the dial adds the figure that
- * was already in the first KPI, without restating it as a second number.
+ * A working header rather than a poster: the surface's name and how fresh it is
+ * on the left, a three-row readout of the figures an operator checks first
+ * (live cases, work on the bench, cases registered) on the right. Everything
+ * the old greeting row stated is still stated here — greeting, date, clock and
+ * New Case. The readout replaced an animated signal dial because the same
+ * numbers belong in a labelled table: a term and a value, scannable down one
+ * column, instead of an arc that has to be measured against a circumference.
  */
 export const GreetingHeader: React.FC<{
   userName: string;
@@ -249,40 +249,30 @@ export const GreetingHeader: React.FC<{
     year: 'numeric',
   });
 
-  // Share of ALL registered cases that are still live. The dial is read as a
-  // share, so an empty lab paints an empty arc rather than a full one.
-  const liveness = totalCases > 0 ? Math.min(1, activeCases / totalCases) : 0;
-  const circumference = 2 * Math.PI * 70;
 
   return (
     <section className="dk-hero" data-purpose="dashboard-greeting">
-      <div className="dk-aurora" aria-hidden="true">
-        <span />
-        <span />
-        <span />
-      </div>
       <div className="dk-hero-grid" aria-hidden="true" />
 
       <div className="dk-hero-copy min-w-0">
-        <span className="dk-eyebrow">
+        <p className="dk-eyebrow">
           <span className="dk-live-dot" aria-hidden="true" />
-          <span>Bench Command</span>
-          <span className="dk-sep" aria-hidden="true">/</span>
-          <span>{clinicCount} clinics live</span>
-        </span>
+          <span className="dk-eyebrow-label">Bench Command</span>
+          <span className="dk-sep" aria-hidden="true" />
+          <span className="dk-eyebrow-note">{clinicCount} clinics live</span>
+        </p>
 
         <h1 className="dk-title">
           {greeting}, <span className="dk-title-name">{userName}</span>
-          <HourGlyph hour={hour} />
         </h1>
 
         <p className="dk-sub">
-          {activeCases} cases live, {inProduction} on the bench. Every promise, every queue and
-          every rupee owed — on one board.
+          Every promise, every queue and every rupee owed — in one place.
         </p>
 
         <div className="dk-meta">
           <span className="dk-date">{dateLine}</span>
+          <span className="dk-meta-rule" aria-hidden="true" />
           <LiveClock />
           <button type="button" onClick={onNewCase} className="ds-hit ds-glass-pill dk-cta">
             <Plus className="w-4 h-4" strokeWidth={2.4} />
@@ -294,55 +284,25 @@ export const GreetingHeader: React.FC<{
         </div>
       </div>
 
-      {/* Decorative: the paragraph already states the same figures, so a
-          screen reader hears the fact once, in a sentence. */}
-      <div className="dk-dial" aria-hidden="true">
-        <svg viewBox="0 0 180 180">
-          <defs>
-            <linearGradient id="dk-dial-arc" x1="0" y1="0" x2="1" y2="1">
-              <stop offset="0%" stopColor="var(--ds-accent)" />
-              <stop offset="100%" stopColor="var(--ds-dispatch)" />
-            </linearGradient>
-          </defs>
-          <circle className="dk-dial-ring" cx="90" cy="90" r="58" />
-          <circle className="dk-dial-track" cx="90" cy="90" r="70" />
-          <circle
-            className="dk-dial-arc"
-            cx="90"
-            cy="90"
-            r="70"
-            strokeDasharray={`${Math.max(0.001, liveness) * circumference} ${circumference}`}
-          />
-          <circle className="dk-dial-dash" cx="90" cy="90" r="82" />
-          <g className="dk-dot-orbit">
-            <circle cx="90" cy="8" r="3.2" />
-          </g>
-        </svg>
-        <span className="dk-dial-center">
-          <span className="dk-dial-figure">{activeCases}</span>
-          <span className="dk-dial-label">LIVE CASES</span>
-        </span>
-      </div>
+      {/* The readout carries the figures the old dial hid behind an arc, as a
+          description list: a screen reader announces each term with its value,
+          and the eye can compare three rows without measuring a circumference. */}
+      <dl className="dk-readout" aria-label="Bench at a glance">
+        <div className="dk-readout-row">
+          <dt>Live cases</dt>
+          <dd className="dk-readout-figure">{activeCases}</dd>
+        </div>
+        <div className="dk-readout-row">
+          <dt>On the bench</dt>
+          <dd className="dk-readout-figure">{inProduction}</dd>
+        </div>
+        <div className="dk-readout-row">
+          <dt>Registered</dt>
+          <dd className="dk-readout-figure">{totalCases}</dd>
+        </div>
+      </dl>
     </section>
   );
-};
-
-/**
- * The glyph beside the greeting follows the CLOCK, not the decoration.
- *
- * It used to be a sun at every hour — a 21:00 greeting rendered with a sun
- * over it, which is the kind of small lie that makes an instrument feel
- * decorative. Now the same hour that picks the greeting picks the mark, so the
- * two can never disagree.
- */
-const HourGlyph: React.FC<{ hour: number }> = ({ hour }) => {
-  const { Icon, className } =
-    hour < 12
-      ? { Icon: Sun, className: 'text-ds-warn' }
-      : hour < 17
-        ? { Icon: Sun, className: 'text-ds-warn' }
-        : { Icon: Moon, className: 'text-ds-accent' };
-  return <Icon className={`w-5 h-5 ${className} shrink-0`} strokeWidth={2.2} aria-hidden="true" />;
 };
 
 /* ── 1 · KPI row ──────────────────────────────────────────────────────── */

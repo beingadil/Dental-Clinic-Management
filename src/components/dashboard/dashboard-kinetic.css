@@ -59,55 +59,14 @@
   align-items: center;
   justify-content: space-between;
   gap: clamp(18px, 3vw, 40px);
-  padding: clamp(22px, 2.8vw, 36px);
+  padding: clamp(20px, 2.4vw, 28px) clamp(20px, 2.6vw, 32px);
   border: 1px solid var(--dk-hair);
-  border-radius: 24px;
+  border-radius: 14px;
   background:
-    radial-gradient(120% 160% at 0% 0%, color-mix(in srgb, var(--ds-accent) 9%, transparent), transparent 58%),
-    linear-gradient(158deg, var(--dk-glass), var(--dk-glass-soft));
+    linear-gradient(180deg, var(--dk-glass), var(--dk-glass-soft)),
+    radial-gradient(90% 130% at 0% 0%, color-mix(in srgb, var(--ds-accent) 6%, transparent), transparent 62%);
   box-shadow: var(--dk-shadow);
-  animation: dk-rise 640ms cubic-bezier(0.16, 1, 0.3, 1) both;
-}
-
-/* The aurora sits behind the copy inside the hero's own clipping context, so
-   it never reaches the shell or another panel. */
-.dk-aurora {
-  position: absolute;
-  inset: -35%;
-  z-index: -1;
-  pointer-events: none;
-  opacity: 0.7;
-}
-.dk-aurora span {
-  position: absolute;
-  display: block;
-  border-radius: 50%;
-  filter: blur(58px);
-  will-change: transform;
-}
-.dk-aurora span:nth-child(1) {
-  width: 46%;
-  height: 62%;
-  left: 6%;
-  top: 2%;
-  background: color-mix(in srgb, var(--ds-accent) 26%, transparent);
-  animation: dk-drift-a 22s ease-in-out infinite alternate;
-}
-.dk-aurora span:nth-child(2) {
-  width: 38%;
-  height: 54%;
-  right: 14%;
-  top: -8%;
-  background: color-mix(in srgb, var(--ds-qc) 22%, transparent);
-  animation: dk-drift-b 27s ease-in-out infinite alternate;
-}
-.dk-aurora span:nth-child(3) {
-  width: 34%;
-  height: 44%;
-  left: 44%;
-  bottom: -12%;
-  background: color-mix(in srgb, var(--ds-dispatch) 18%, transparent);
-  animation: dk-drift-a 31s ease-in-out infinite alternate-reverse;
+  animation: dk-rise 520ms cubic-bezier(0.16, 1, 0.3, 1) both;
 }
 
 /* A perspective grid, faded out before it reaches the copy. */
@@ -133,11 +92,24 @@
 .dk-eyebrow {
   display: inline-flex;
   align-items: center;
-  gap: 8px;
+  gap: 9px;
+  margin: 0;
   font-size: 10px;
-  font-weight: 800;
-  letter-spacing: 0.18em;
+  font-weight: 700;
+  letter-spacing: 0.16em;
   text-transform: uppercase;
+  color: var(--ds-muted);
+}
+/* Two weights inside one line: the surface's name is the label, the clinic
+   count is the qualification on it. Both used to be one undifferentiated
+   string, which read as decoration rather than a status line. */
+.dk-eyebrow-label {
+  font-weight: 800;
+  color: var(--ds-ink-soft);
+}
+.dk-eyebrow-note {
+  font-weight: 600;
+  letter-spacing: 0.08em;
   color: var(--ds-muted);
 }
 .dk-live-dot {
@@ -149,32 +121,30 @@
   animation: dk-pulse 2.6s ease-in-out infinite;
 }
 .dk-sep {
-  opacity: 0.45;
+  width: 1px;
+  height: 11px;
+  background: var(--dk-hair);
 }
 
 .dk-title {
-  margin-top: 10px;
+  margin-top: 12px;
   font-family: var(--ds-font-display);
-  font-size: clamp(26px, 3.3vw, 42px);
-  line-height: 1.03;
+  font-size: clamp(24px, 2.7vw, 34px);
+  line-height: 1.1;
   font-weight: 700;
-  letter-spacing: -0.035em;
+  letter-spacing: -0.022em;
   color: var(--ds-ink);
 }
+/* Solid accent, not gradient-clipped text: a headline whose glyphs fade from
+   one hue to another is a poster device, and at 24px the middle of the
+   gradient fell below the body ink's weight. */
 .dk-title-name {
-  background: linear-gradient(
-    96deg,
-    var(--ds-accent) 0%,
-    color-mix(in srgb, var(--ds-qc) 70%, var(--ds-accent)) 52%,
-    var(--ds-accent) 100%
-  );
-  -webkit-background-clip: text;
-  background-clip: text;
-  color: transparent;
+  color: var(--ds-accent);
 }
 
 .dk-sub {
-  margin-top: 9px;
+  margin-top: 8px;
+  max-width: 56ch;
   font-size: 12.5px;
   line-height: 1.55;
   color: var(--ds-body);
@@ -184,8 +154,13 @@
   display: flex;
   flex-wrap: wrap;
   align-items: center;
-  gap: 10px 16px;
-  margin-top: 20px;
+  gap: 10px 14px;
+  margin-top: 18px;
+}
+.dk-meta-rule {
+  width: 1px;
+  height: 12px;
+  background: var(--dk-hair);
 }
 .dk-date {
   font-size: 11px;
@@ -225,80 +200,48 @@
   transform: translate(2px, -2px);
 }
 
-/* ── Orbital signal dial ───────────────────────────────────────────────── */
+/* ── Hero readout ──────────────────────────────────────────────────────── */
 
-.dk-dial {
+/* A hairline column that divides the copy from three labelled figures. It is
+   the only structure in the header, which is the point: a command bar earns
+   its authority from alignment, not from ornament. */
+.dk-readout {
   position: relative;
   flex: 0 0 auto;
-  width: clamp(132px, 15vw, 176px);
-  aspect-ratio: 1;
-  display: grid;
-  place-items: center;
-}
-.dk-dial svg {
-  position: absolute;
-  inset: 0;
-  width: 100%;
-  height: 100%;
-  overflow: visible;
-}
-.dk-dial-ring {
-  fill: none;
-  stroke: var(--dk-hair);
-  stroke-width: 1;
-}
-.dk-dial-track {
-  fill: none;
-  stroke: var(--dk-grid);
-  stroke-width: 2.5;
-}
-.dk-dial-arc {
-  fill: none;
-  stroke: url(#dk-dial-arc);
-  stroke-width: 2.5;
-  stroke-linecap: round;
-  transform: rotate(-90deg);
-  transform-origin: 90px 90px;
-  transition: stroke-dasharray 900ms cubic-bezier(0.16, 1, 0.3, 1);
-}
-.dk-dial-dash {
-  fill: none;
-  stroke: var(--ds-muted);
-  stroke-width: 1;
-  stroke-dasharray: 2 9;
-  opacity: 0.5;
-  transform-origin: 90px 90px;
-  animation: dk-spin 34s linear infinite;
-}
-.dk-dot-orbit {
-  transform-origin: 90px 90px;
-  animation: dk-spin 18s linear infinite;
-}
-.dk-dot-orbit circle {
-  fill: var(--ds-accent);
-  filter: drop-shadow(0 0 5px var(--dk-glow));
-}
-.dk-dial-center {
-  position: relative;
   display: flex;
   flex-direction: column;
-  align-items: center;
-  gap: 1px;
+  min-width: clamp(196px, 19vw, 240px);
+  margin: 0;
+  padding: 2px 0 2px 22px;
+  border-left: 1px solid var(--dk-hair);
 }
-.dk-dial-figure {
+.dk-readout-row {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 16px;
+  padding: 8px 0;
+}
+.dk-readout-row + .dk-readout-row {
+  border-top: 1px solid color-mix(in srgb, var(--dk-hair) 70%, transparent);
+}
+.dk-readout-row dt {
+  font-size: 10px;
+  font-weight: 700;
+  letter-spacing: 0.13em;
+  text-transform: uppercase;
+  color: var(--ds-muted);
+  white-space: nowrap;
+}
+.dk-readout-figure {
+  margin: 0;
   font-family: var(--ds-numeric);
   font-variant-numeric: tabular-nums slashed-zero;
-  font-size: clamp(30px, 3.6vw, 42px);
+  font-size: clamp(20px, 2vw, 26px);
   line-height: 1;
   font-weight: 700;
-  letter-spacing: -0.04em;
+  letter-spacing: -0.03em;
   color: var(--ds-ink);
-}
-.dk-dial-label {
-  font-size: 8.5px;
-  font-weight: 800;
-  letter-spacing: 0.2em;
-  color: var(--ds-muted);
 }
 
 /* ── Telemetry strip ───────────────────────────────────────────────────── */
@@ -546,21 +489,6 @@
   to { opacity: 1; transform: translateY(0) scale(1); }
 }
 
-@keyframes dk-drift-a {
-  from { transform: translate3d(-3%, -2%, 0) scale(1); }
-  to { transform: translate3d(5%, 4%, 0) scale(1.12); }
-}
-
-@keyframes dk-drift-b {
-  from { transform: translate3d(4%, 2%, 0) scale(1.08); }
-  to { transform: translate3d(-4%, -3%, 0) scale(0.96); }
-}
-
-@keyframes dk-spin {
-  from { transform: rotate(0deg); }
-  to { transform: rotate(360deg); }
-}
-
 @keyframes dk-pulse {
   0%, 100% { box-shadow: 0 0 0 4px color-mix(in srgb, var(--ds-pos) 16%, transparent); }
   50% { box-shadow: 0 0 0 7px color-mix(in srgb, var(--ds-pos) 5%, transparent); }
@@ -581,12 +509,14 @@
 @media (max-width: 719px) {
   .dk-hero {
     flex-direction: column;
-    align-items: flex-start;
+    align-items: stretch;
   }
-  .dk-dial {
-    width: 128px;
-    align-self: flex-end;
-    margin-top: -8px;
+  .dk-readout {
+    min-width: 0;
+    margin-top: 18px;
+    padding: 12px 0 0;
+    border-left: 0;
+    border-top: 1px solid var(--dk-hair);
   }
   .dk-cta {
     margin-left: 0;
@@ -595,15 +525,11 @@
 
 @media (prefers-reduced-motion: reduce) {
   .dk-hero,
-  .dk-aurora span,
-  .dk-dial-dash,
-  .dk-dot-orbit,
   .dk-live-dot {
     animation: none !important;
   }
   .dk-tile,
   .dk-tile::after,
-  .dk-dial-arc,
   .dk-ring-fill {
     transition: none !important;
   }
@@ -934,7 +860,6 @@
 }
 
 @media print {
-  .dk-aurora,
   .dk-hero-grid {
     display: none !important;
   }
