@@ -269,8 +269,9 @@ describe('BillingReportsView monthly statement', () => {
     expect(figure(all, total, 'Billed (Dr)')).toBe('PKR 77,000');
     expect(figure(all, total, 'Remaining')).toBe('PKR 49,000 Dr');
 
-    // The Months stat reports the history the single table spans, not 1.
-    expect(screen.getByText('Months').parentElement?.textContent).toContain('2');
+    // The statement header carries no second stat strip: months, clinics and
+    // the money are stated in the report's own scope line and its tables.
+    expect(screen.queryByText('Months')).toBeNull();
   });
 
   it('carries closing balance, advance credit and remaining as their own columns', () => {

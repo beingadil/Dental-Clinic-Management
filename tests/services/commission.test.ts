@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import {
   buildCommission,
+  buildMonthPeriods,
   buildPeriods,
   periodKeyForDate,
   type CommissionPeriod,
@@ -112,6 +113,20 @@ describe('buildPeriods', () => {
     const periods = buildPeriods(45, 6, new Date(2026, 1, 15));
     expect(periods.every((p) => Number(p.end.slice(8, 10)) === 28)).toBe(true);
     expect(buildPeriods(0, 1, new Date(2026, 1, 15))[0].end.endsWith('-01')).toBe(true);
+  });
+});
+
+describe('buildMonthPeriods', () => {
+  it('runs whole calendar months from the closings start through this month', () => {
+    const periods = buildMonthPeriods('2026-09', new Date(2026, 10, 30));
+    expect(periods.map((p) => p.key)).toEqual(['2026-09', '2026-10', '2026-11']);
+    expect(periods[0]).toMatchObject({ start: '2026-09-01', end: '2026-09-30' });
+    expect(periods[2]).toMatchObject({ start: '2026-11-01', end: '2026-11-30' });
+  });
+
+  it('never starts after the month being worked in', () => {
+    const periods = buildMonthPeriods('2027-03', new Date(2026, 10, 30));
+    expect(periods.map((p) => p.key)).toEqual(['2026-11']);
   });
 });
 

@@ -9,6 +9,8 @@ import {
   reopenMonth,
   listMonthCloses,
   diffClosedMonths,
+  getClosingStartMonth,
+  setClosingStartMonth,
 } from '../../services/monthClose';
 import { buildMonthlyStatementPdf, downloadPdf } from '../../lib/pdf';
 import { formatMonthLabel, statementColumns, type MonthlyClinicRow } from '../../services/monthlyStatement';
@@ -64,7 +66,11 @@ const MonthEndCloseBody: React.FC<{ onClose: () => void }> = ({ onClose }) => {
   const { labs, invoices, advancePayments, accountAdjustments, brandingSettings, user, showToast } = useApp();
   const mayClose = canPost(user, 'billing:close');
 
-  const [month, setMonth] = useState<string>(() => getTodayStr().slice(0, 7));
+  /* The one date that anchors the closing cycle: where the operator's work
+     starts. It opens on the month after the newest close, so the list lands on
+     the month that actually needs closing rather than in the archive. */
+  const [startMonth, setStartMonth] = useState<string>(() => getClosingStartMonth());
+  const [month, setMonth] = useState<string>(() => getClosingStartMonth());
   const [closedVersion, setClosedVersion] = useState(0);
   const [reasonFor, setReasonFor] = useState<string | null>(null);
   const [reason, setReason] = useState('');
@@ -90,8 +96,11 @@ const MonthEndCloseBody: React.FC<{ onClose: () => void }> = ({ onClose }) => {
       seen.add(mk(new Date(now.getFullYear(), now.getMonth() - i, 1)));
     }
     listMonthCloses().forEach((row) => seen.add(row.month));
+    // The chosen start is always offered, even when it is older than the
+    // rolling window, so the picker can never point at a month it does not list.
+    seen.add(startMonth);
     return [...seen].sort().reverse().map((m) => ({ value: m, label: formatMonthLabel(m) }));
-  }, [closedVersion]);
+  }, [closedVersion, startMonth]);
 
   const refresh = () => setClosedVersion((v) => v + 1);
 
@@ -227,9 +236,26 @@ const MonthEndCloseBody: React.FC<{ onClose: () => void }> = ({ onClose }) => {
       )}
     >
       <div className="space-y-4 p-6">
-        {/* Month picker */}
+        {/* Closings start + month picker */}
         <div className="flex flex-wrap items-center gap-3">
-          <label htmlFor="close-month" className="text-[11px] font-bold uppercase tracking-wider text-slate-500">
+          <label htmlFor="close-start" className="text-[11px] font-bold uppercase tracking-wider text-slate-500">
+            Closings start
+          </label>
+          <input
+            id="close-start"
+            type="month"
+            value={startMonth}
+            onChange={(e) => {
+              const next = e.target.value;
+              if (!/^\d{4}-(0[1-9]|1[0-2])$/.test(next)) return;
+              setStartMonth(next);
+              setClosingStartMonth(next);
+              setMonth(next);
+            }}
+            aria-label="Closings start"
+            className="rounded-lg border border-slate-200 bg-white px-2.5 py-2 text-xs font-bold text-slate-800 focus:outline-none focus:border-indigo-500"
+          />
+          <label htmlFor="close-month" className="ml-2 text-[11px] font-bold uppercase tracking-wider text-slate-500">
             Month
           </label>
           <GlassSelect

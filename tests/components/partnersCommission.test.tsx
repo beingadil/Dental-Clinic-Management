@@ -96,9 +96,17 @@ vi.mock('../../src/context/AppContext', () => ({
   }),
 }));
 
-import { buildPeriods } from '../../src/services/commission';
+import { buildMonthPeriods } from '../../src/services/commission';
 import { PartnersTab } from '../../src/components/billing/PartnersTab';
 import { CommissionTab } from '../../src/components/billing/CommissionTab';
+
+/** 'YYYY-MM' for n months before the current one. */
+const monthAgo = (n: number) => {
+  const d = new Date();
+  d.setDate(1);
+  d.setMonth(d.getMonth() - n);
+  return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}`;
+};
 
 const partner = (over: Record<string, unknown> = {}) => ({
   id: 'per-1',
@@ -112,6 +120,7 @@ const partner = (over: Record<string, unknown> = {}) => ({
 });
 
 beforeEach(() => {
+  localStorage.clear();
   store.persons = [];
   store.assignments = {};
   store.payouts = [];
@@ -269,7 +278,10 @@ describe('Commission tab', () => {
 
     render(<CommissionTab />);
 
-    // Six periods are configured; five of them are empty and must stay out of the way.
+    // The statement opens on the month that needs closing. Ask for six calendar
+    // months of closings and five of them are empty — they stay out of the way.
+    fireEvent.change(screen.getByLabelText('Closings from'), { target: { value: monthAgo(5) } });
+
     expect(screen.getAllByRole('table')).toHaveLength(1);
     expect(screen.getByText(/5 with none/i)).toBeTruthy();
 
@@ -323,10 +335,10 @@ describe('Commission tab', () => {
         ],
       },
     ];
-    /* The seeded payout has to sit in a period the statement actually shows,
-       which with a cutoff of 5 and six periods ends at the NEXT 5th. */
-    const currentKey = buildPeriods(5, 1)[0].key;
-    const currentPeriod = buildPeriods(5, 1)[0];
+    /* The seeded payout has to sit in the period the statement actually shows,
+       which is the CURRENT calendar month — the month being closed. */
+    const currentPeriod = buildMonthPeriods(today.slice(0, 7))[0];
+    const currentKey = currentPeriod.key;
     store.payouts = [
       {
         id: 'cp-1',

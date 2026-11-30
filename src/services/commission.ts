@@ -94,6 +94,45 @@ export const buildPeriods = (
   return out.reverse();
 };
 
+/**
+ * Calendar-month statement periods, oldest first.
+ *
+ * Month-end closing is the unit of account now: a month is closed as one
+ * position, so the commission statement reads in whole calendar months rather
+ * than cutoff-day windows. `startMonth` is the closings start the operator
+ * chose ('YYYY-MM'); the range always runs through the month that contains
+ * today, so the month being worked in is never missing from the statement.
+ */
+export const buildMonthPeriods = (
+  startMonth: string,
+  today: Date = new Date(),
+): CommissionPeriod[] => {
+  const endKey = `${today.getFullYear()}-${pad(today.getMonth() + 1)}`;
+  const valid = /^\d{4}-(0[1-9]|1[0-2])$/.test(startMonth || '');
+  const fromKey = valid && startMonth <= endKey ? startMonth : endKey;
+  const [startYear, startMonthNumber] = fromKey.split('-').map(Number);
+
+  const out: CommissionPeriod[] = [];
+  let year = startYear;
+  let monthNumber = startMonthNumber;
+  for (let i = 0; i < 60; i++) {
+    const key = `${year}-${pad(monthNumber)}`;
+    out.push({
+      key,
+      label: `${new Date(year, monthNumber - 1, 1).toLocaleString('default', { month: 'short' })} ${year}`,
+      start: `${key}-01`,
+      end: iso(new Date(year, monthNumber, 0)),
+    });
+    if (key >= endKey) break;
+    monthNumber += 1;
+    if (monthNumber > 12) {
+      monthNumber = 1;
+      year += 1;
+    }
+  }
+  return out;
+};
+
 /** Which period a date falls in, for a given cutoff. `null` when it predates all. */
 export const periodKeyForDate = (dateISO: string, cutoffDay: number): string | null => {
   const day = (dateISO || '').slice(0, 10);

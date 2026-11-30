@@ -7,6 +7,7 @@ import { GeneralLedgerView } from '../billing/GeneralLedgerView';
 import { InsightsView } from '../insights/InsightsView';
 import { BillingReportsView } from '../billing/BillingReportsView';
 import { ClinicPaymentsView } from './ClinicPaymentsView';
+import { PartnersCommissionView } from '../partners/PartnersCommissionView';
 import { JournalEntryModal } from '../billing/JournalEntryModal';
 import { InvoiceStatementModal } from '../billing/InvoiceStatementModal';
 import { CaseJobSlipModal } from '../cases/CaseJobSlipModal';
@@ -48,7 +49,7 @@ export const ReportsView: React.FC<ReportsViewProps> = ({ activeTab }) => {
           titles (the shared ReportShell), so the module header above them was a
           second heading saying a shorter version of the same thing. The ledger
           keeps it: it has no shell title of its own. */}
-      {!['insights', 'payments', 'statements'].includes(activeTab) && (
+      {!['insights', 'payments', 'statements', 'partner_commission'].includes(activeTab) && (
         <PageHeader
           title="Analytics & Reports"
           subtitle="Business intelligence, clinic balances, payments register, audit trail & monthly statement archives"
@@ -63,6 +64,8 @@ export const ReportsView: React.FC<ReportsViewProps> = ({ activeTab }) => {
       {activeTab === 'insights' && <InsightsView />}
 
       {activeTab === 'payments' && <ClinicPaymentsView />}
+
+      {activeTab === 'partner_commission' && <PartnersCommissionView />}
 
       {activeTab === 'statements' && (
         <BillingReportsView

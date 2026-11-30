@@ -36,6 +36,7 @@ import {
   FileSpreadsheet,
   FileText,
   HandCoins,
+  Users,
 } from 'lucide-react';
 import type { TabItem } from './ui';
 
@@ -66,7 +67,12 @@ export type BillingTab = 'invoices';
  * The audit trail is not lost data: audit events are still recorded and still
  * reachable through the journal inspector. It is no longer a separate screen.
  */
-export type ReportsTab = 'general_ledger' | 'statements' | 'insights' | 'payments';
+export type ReportsTab =
+  | 'general_ledger'
+  | 'statements'
+  | 'insights'
+  | 'payments'
+  | 'partner_commission';
 
 /**
  * The sidebar entry the Reports group opens on.
@@ -98,6 +104,10 @@ export const REPORTS_TABS = [
   { id: 'statements', label: 'Reports & Statements', icon: FileSpreadsheet },
   { id: 'insights', label: 'Insight', icon: BarChart3 },
   { id: 'payments', label: 'Clinic Payments', icon: HandCoins },
+  /* Partners and Commission were sub-tabs of the monthly statement until they
+     outgrew it: ownership and payouts are their own module on the payments
+     side, not two more readings of the statement of account. */
+  { id: 'partner_commission', label: 'Partners & Commission', icon: Users },
 ] as const satisfies readonly TabItem<ReportsTab>[];
 
 /**

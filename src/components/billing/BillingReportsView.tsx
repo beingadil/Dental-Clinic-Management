@@ -39,8 +39,6 @@ import {
 } from 'lucide-react';
 import { MonthEndCloseModal } from './MonthEndCloseModal';
 import { DailyReportView } from './DailyReportView';
-import { PartnersTab } from './PartnersTab';
-import { CommissionTab } from './CommissionTab';
 import { loadPersons, loadAssignments } from '../../services/persons';
 
 interface BillingReportsViewProps {
@@ -86,7 +84,11 @@ export const BillingReportsView: React.FC<BillingReportsViewProps> = ({
     user,
   } = useApp();
 
-  const [activeSubTab, setActiveSubTab] = useState<'monthly' | 'vouchers' | 'daily' | 'partners' | 'commission'>('monthly');
+  /* Three surfaces now: the statement, the voucher archive and the daily
+     production sheet. Partners and Commission moved to their own module on the
+     payments side (Partners & Commission) — they were never readings of the
+     statement, and four extra buttons had squeezed this strip. */
+  const [activeSubTab, setActiveSubTab] = useState<'monthly' | 'vouchers' | 'daily'>('monthly');
   const [closeModalOpen, setCloseModalOpen] = useState(false);
   const [voucherSearch, setVoucherSearch] = useState<string>('');
   // Monthly statement: the date window chooses which whole months are on
@@ -386,30 +388,9 @@ const [assignments] = useState(() => loadAssignments());
         periodLabel,
         generatedOn: getTodayStr(),
         scopeLabel,
-        /* The figures the reader looks for first, at the top of the document.
-           Formatted here, once, from the same totals the screen shows. */
-        summary: [
-          {
-            label: 'Billed',
-            value: formatPKR(statementTotals.billed),
-            note: `${statementTotals.months} month${statementTotals.months === 1 ? '' : 's'} in scope`,
-          },
-          {
-            label: 'Received',
-            value: formatPKR(statementTotals.collected),
-            note: 'Payments, advances and notes',
-          },
-          {
-            label: 'Remaining',
-            value: `${formatPKR(statementTotals.closingBalance)}${drCr(statementTotals.closingBalance)}`,
-            note: 'As at the newest month',
-          },
-          {
-            label: 'Clinics',
-            value: String(statementTotals.clinics),
-            note: allTime ? 'Across all history' : 'In the reporting window',
-          },
-        ],
+        /* No summary strip: the five figures that used to sit above the first
+           table are the same ones the month band and its totals already carry,
+           so the document opens straight on the statement. */
       },
       visibleColumns.map((c) => ({
         key: c.key,
@@ -516,15 +497,15 @@ const [assignments] = useState(() => loadAssignments());
   return (
     <div className="space-y-5">
       
-      {/* Sub-navigation bar. The strip and the controls share a row when there
-          is room and the controls drop to their own line when there is not —
-          which is what happens the moment a clinic filter and two export
-          buttons are added to it. */}
-      <div className="rep-bar flex flex-col sm:flex-row sm:items-center sm:flex-wrap justify-between gap-3 bg-white p-3 rounded-xl border border-slate-200 shadow-2xs">
-        <div className="flex shrink-0 items-center gap-1.5 bg-slate-100 p-1 rounded-xl">
+      {/* Sub-navigation bar. The strip takes the full width and each tab gets an
+          equal share of it, so the three surfaces read as one header instead of
+          a cluster of buttons pushed into the left corner. The controls sit on
+          their own full-width line beneath. */}
+      <div className="rep-bar flex flex-col gap-2 bg-white p-2 rounded-xl border border-slate-200 shadow-2xs">
+        <div className="grid w-full grid-cols-3 items-center gap-1.5 bg-slate-100 p-1 rounded-xl">
           <button
             onClick={() => setActiveSubTab('monthly')}
-            className={`px-3.5 py-1.5 rounded-lg text-xs font-bold transition-all flex items-center gap-2 cursor-pointer whitespace-nowrap ${
+            className={`flex w-full items-center justify-center gap-2 rounded-lg px-3.5 py-2 text-xs font-bold transition-all cursor-pointer whitespace-nowrap ${
               activeSubTab === 'monthly'
                 ? 'bg-white text-indigo-700 shadow-xs'
                 : 'text-slate-600 hover:text-slate-900'
@@ -539,7 +520,7 @@ const [assignments] = useState(() => loadAssignments());
 
           <button
             onClick={() => setActiveSubTab('vouchers')}
-            className={`px-3.5 py-1.5 rounded-lg text-xs font-bold transition-all flex items-center gap-2 cursor-pointer whitespace-nowrap ${
+            className={`flex w-full items-center justify-center gap-2 rounded-lg px-3.5 py-2 text-xs font-bold transition-all cursor-pointer whitespace-nowrap ${
               activeSubTab === 'vouchers'
                 ? 'bg-white text-indigo-700 shadow-xs'
                 : 'text-slate-600 hover:text-slate-900'
@@ -554,7 +535,7 @@ const [assignments] = useState(() => loadAssignments());
 
           <button
             onClick={() => setActiveSubTab('daily')}
-            className={`px-3.5 py-1.5 rounded-lg text-xs font-bold transition-all flex items-center gap-2 cursor-pointer whitespace-nowrap ${
+            className={`flex w-full items-center justify-center gap-2 rounded-lg px-3.5 py-2 text-xs font-bold transition-all cursor-pointer whitespace-nowrap ${
               activeSubTab === 'daily'
                 ? 'bg-white text-indigo-700 shadow-xs'
                 : 'text-slate-600 hover:text-slate-900'
@@ -564,33 +545,10 @@ const [assignments] = useState(() => loadAssignments());
             <span>Daily Lab Report</span>
           </button>
 
-          <button
-            onClick={() => setActiveSubTab('partners')}
-            className={`px-3.5 py-1.5 rounded-lg text-xs font-bold transition-all flex items-center gap-2 cursor-pointer whitespace-nowrap ${
-              activeSubTab === 'partners'
-                ? 'bg-white text-indigo-700 shadow-xs'
-                : 'text-slate-600 hover:text-slate-900'
-            }`}
-          >
-            <Building2 className="w-3.5 h-3.5 text-indigo-600" />
-            <span>Partners</span>
-          </button>
-
-          <button
-            onClick={() => setActiveSubTab('commission')}
-            className={`px-3.5 py-1.5 rounded-lg text-xs font-bold transition-all flex items-center gap-2 cursor-pointer whitespace-nowrap ${
-              activeSubTab === 'commission'
-                ? 'bg-white text-indigo-700 shadow-xs'
-                : 'text-slate-600 hover:text-slate-900'
-            }`}
-          >
-            <CalendarDays className="w-3.5 h-3.5 text-indigo-600" />
-            <span>Commission</span>
-          </button>
         </div>
 
         {activeSubTab === 'monthly' && (
-          <div className="flex flex-col sm:flex-row sm:items-center gap-2 w-full sm:w-auto">
+          <div className="flex w-full flex-wrap items-center gap-2 border-t border-slate-100 px-1 pt-2">
             {/* The window sits next to the export buttons because it decides
                 what they produce: a range of days selects the whole months the
                 statement shows, and the documents follow the same window. */}
@@ -661,7 +619,7 @@ const [assignments] = useState(() => loadAssignments());
         )}
 
         {activeSubTab === 'vouchers' && (
-          <div className="flex flex-col sm:flex-row sm:items-center gap-2 w-full sm:w-auto">
+          <div className="flex w-full flex-wrap items-center gap-2 border-t border-slate-100 px-1 pt-2">
             <div className="relative w-full sm:w-64">
               <Search className="w-3.5 h-3.5 absolute left-3 top-1/2 -translate-y-1/2 text-ink-muted" />
               <input
@@ -686,10 +644,6 @@ const [assignments] = useState(() => loadAssignments());
 
       {/* Sub-Tab 3: Daily Lab Report — the end-of-day production sheet. */}
       {activeSubTab === 'daily' && <DailyReportView />}
-      {activeSubTab === 'partners' && <PartnersTab />}
-      {activeSubTab === 'commission' && (
-        <CommissionTab onOpenPartners={() => setActiveSubTab('partners')} />
-      )}
 
       {/* Sub-Tab 1: Monthly Breakdown */}
       {activeSubTab === 'monthly' && (
@@ -716,31 +670,6 @@ const [assignments] = useState(() => loadAssignments());
           ]}
         >
         <div className="space-y-4">
-          {/* The whole statement in one line, so the scope is visible before
-              any month is read. */}
-          {displayedBlocks.length > 0 && (
-            <div className="rep-surface grid grid-cols-2 md:grid-cols-5 overflow-hidden rounded-xl border border-slate-200 bg-white shadow-2xs divide-x divide-y md:divide-y-0 divide-slate-200">
-              <Stat label="Months" value={String(statementTotals.months)} />
-              <Stat label="Clinics" value={String(statementTotals.clinics)} />
-              <Stat label="Billed" value={formatPKR(statementTotals.billed)} />
-              <Stat
-                label="Received"
-                value={formatPKR(statementTotals.collected)}
-                tone="success"
-              />
-              <Stat
-                label="Remaining"
-                value={`${formatPKR(statementTotals.closingBalance)}${drCr(statementTotals.closingBalance)}`}
-                tone={
-                  statementTotals.closingBalance < 0
-                    ? 'success'
-                    : statementTotals.closingBalance > 0
-                      ? 'warning'
-                      : 'muted'
-                }
-              />
-            </div>
-          )}
             {personFilter !== 'all' && displayedBlocks.length > 0 && (() => {
               const p = persons.find((x) => x.id === personFilter);
               const billed = displayedBlocks.reduce(
@@ -974,30 +903,3 @@ const [assignments] = useState(() => loadAssignments());
   );
 };
 
-/* ── Small presentational pieces ──────────────────────────────────────────── */
-
-/**
- * One figure, in the statement's own language: a small label over a number.
- */
-const Stat: React.FC<{
-  label: string;
-  value: string;
-  tone?: 'success' | 'warning' | 'muted';
-}> = ({ label, value, tone = 'default' }) => (
-  <div className="px-4 py-3">
-    <div className="text-[10px] font-bold uppercase tracking-wider text-ink-muted">{label}</div>
-    <div
-      className={`mt-1 font-mono text-lg font-bold tabular-nums ${
-        tone === 'success'
-          ? 'text-ink-success'
-          : tone === 'warning'
-            ? 'text-ink-warning'
-            : tone === 'muted'
-              ? 'text-ink-muted'
-              : 'text-slate-900'
-      }`}
-    >
-      {value}
-    </div>
-  </div>
-);

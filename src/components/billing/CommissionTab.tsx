@@ -5,7 +5,7 @@ import { formatPKR } from '../../services/financeDomain';
 import { loadAssignments, loadPersons } from '../../services/persons';
 import {
   buildCommission,
-  buildPeriods,
+  buildMonthPeriods,
   loadPayouts,
   recordPayout,
   removePayout,
@@ -17,28 +17,12 @@ import { buildXlsx, XL, type XlsxCell, type XlsxSheet } from '../../lib/xlsx';
 import { saveFile } from '../../lib/saveFile';
 import { ConfirmDialog, DataTable, Field, Modal, StatusChip, type DataTableColumn } from '../common/ui';
 import { ReportShell } from '../reports/ReportShell';
-import { CalendarDays, Download, HandCoins, RotateCcw } from 'lucide-react';
-
-const CUTOFF_KEY = 'ds.commissionCutoffDay';
-const PERIODS_KEY = 'ds.commissionPeriodCount';
-
-const readNumber = (key: string, fallback: number, min: number, max: number): number => {
-  try {
-    const raw = Number(localStorage.getItem(key));
-    if (Number.isFinite(raw) && raw >= min && raw <= max) return raw;
-  } catch {
-    // private mode / no storage
-  }
-  return fallback;
-};
-
-const writeNumber = (key: string, value: number): void => {
-  try {
-    localStorage.setItem(key, String(value));
-  } catch {
-    // the choice is a convenience, not state worth failing over
-  }
-};
+import {
+  closedMonthFor,
+  getClosingStartMonth,
+  setClosingStartMonth,
+} from '../../services/monthClose';
+import { CalendarCheck, Download, HandCoins, RotateCcw } from 'lucide-react';
 
 const todayISO = (): string => {
   const now = new Date();
@@ -69,8 +53,12 @@ export const CommissionTab: React.FC<Props> = ({ onOpenPartners }) => {
   const { invoices, labs, accountAdjustments, user } = useApp();
   const [persons] = useState(() => loadPersons());
   const [assignments] = useState(() => loadAssignments());
-  const [cutoff, setCutoff] = useState(() => readNumber(CUTOFF_KEY, 5, 1, 28));
-  const [periodCount, setPeriodCount] = useState(() => readNumber(PERIODS_KEY, 6, 1, 36));
+  /* Statement periods ARE calendar months now, anchored to the one date that
+     says where closing work starts — the month after the newest month-end
+     close. The old "month ends on day N" cutoff and "show N periods" count
+     were doing the same job twice; a month is closed as one position, so the
+     statement reads in whole months that line up with the closings. */
+  const [closingStart, setClosingStart] = useState<string>(() => getClosingStartMonth());
   const [personFilter, setPersonFilter] = useState('all');
   /* Empty periods are history, not information: a statement that opens on six
      cards of "nothing happened" buries the one period the reader came for. The
@@ -83,7 +71,7 @@ export const CommissionTab: React.FC<Props> = ({ onOpenPartners }) => {
   const [reopenTarget, setReopenTarget] = useState<{ row: CommissionPersonRow; payout: CommissionPayout } | null>(null);
   const [exportError, setExportError] = useState<string | null>(null);
 
-  const periods = useMemo(() => buildPeriods(cutoff, periodCount), [cutoff, periodCount]);
+  const periods = useMemo(() => buildMonthPeriods(closingStart), [closingStart]);
   const payments = useMemo(() => collectAllPayments(invoices), [invoices]);
 
   const blocks = useMemo(
@@ -117,14 +105,11 @@ export const CommissionTab: React.FC<Props> = ({ onOpenPartners }) => {
     { billed: 0, collected: 0, commission: 0, paid: 0, outstanding: 0 },
   );
 
-  const setCutoffDay = (value: number) => {
-    setCutoff(value);
-    writeNumber(CUTOFF_KEY, value);
-  };
-
-  const setPeriods = (value: number) => {
-    setPeriodCount(value);
-    writeNumber(PERIODS_KEY, value);
+  /** The closing start is shared with the month-end closing dialog. */
+  const changeClosingStart = (value: string) => {
+    if (!/^\d{4}-(0[1-9]|1[0-2])$/.test(value)) return;
+    setClosingStart(value);
+    setClosingStartMonth(value);
   };
 
   const openPayout = (block: CommissionPeriodBlock, row: CommissionPersonRow) => {
@@ -181,7 +166,7 @@ export const CommissionTab: React.FC<Props> = ({ onOpenPartners }) => {
     setExportError(null);
     const titleRows: XlsxCell[][] = [
       [{ value: 'Commission statement', style: XL.totalLabel }],
-      [{ value: `Basis: collected money · month ends on day ${cutoff}` }],
+      [{ value: 'Basis: collected money · calendar months (month-end closing)' }],
       [
         {
           value: `Periods: ${periods.length}${
@@ -343,7 +328,8 @@ export const CommissionTab: React.FC<Props> = ({ onOpenPartners }) => {
         scope={[
           { label: 'Basis', value: 'Collected' },
           { label: 'Period', value: first && last ? `${first.start} → ${last.end}` : '—' },
-          { label: 'Cut-off day', value: String(cutoff) },
+          { label: 'Closings start', value: closingStart },
+          { label: 'Months', value: String(periods.length) },
           {
             label: 'Partner',
             value:
@@ -360,33 +346,17 @@ export const CommissionTab: React.FC<Props> = ({ onOpenPartners }) => {
         }
       >
         <div className="flex flex-wrap items-end gap-3">
+          {/* One date, one meaning: from this month forward the statement has
+              a period, and this is the same start the closing dialog uses. */}
           <label className="flex flex-col gap-1 text-[10px] font-bold uppercase tracking-wider text-ds-muted">
-            Month ends on
-            <select
-              value={cutoff}
-              onChange={(event) => setCutoffDay(Number(event.target.value))}
+            Closings from
+            <input
+              type="month"
+              value={closingStart}
+              onChange={(event) => changeClosingStart(event.target.value)}
+              aria-label="Closings from"
               className="ds-input h-8 text-xs"
-            >
-              {Array.from({ length: 28 }, (_, index) => index + 1).map((day) => (
-                <option key={day} value={day}>
-                  {day}
-                </option>
-              ))}
-            </select>
-          </label>
-          <label className="flex flex-col gap-1 text-[10px] font-bold uppercase tracking-wider text-ds-muted">
-            Periods
-            <select
-              value={periodCount}
-              onChange={(event) => setPeriods(Number(event.target.value))}
-              className="ds-input h-8 text-xs"
-            >
-              {[3, 6, 12].map((count) => (
-                <option key={count} value={count}>
-                  {count}
-                </option>
-              ))}
-            </select>
+            />
           </label>
           <label className="flex flex-col gap-1 text-[10px] font-bold uppercase tracking-wider text-ds-muted">
             Partner
@@ -404,8 +374,8 @@ export const CommissionTab: React.FC<Props> = ({ onOpenPartners }) => {
             </select>
           </label>
           <p className="ml-auto flex items-center gap-1.5 text-[11px] text-ds-muted">
-            <CalendarDays className="h-3.5 w-3.5" aria-hidden />
-            Paid on collected money — advance credit is not counted twice
+            <CalendarCheck className="h-3.5 w-3.5" aria-hidden />
+            Calendar months · paid on collected money — advance credit is not counted twice
           </p>
         </div>
 
@@ -480,6 +450,14 @@ export const CommissionTab: React.FC<Props> = ({ onOpenPartners }) => {
                billing still belongs on the statement — it just has nobody to
                pay — so the table renders whenever there is anything at all. */
             const hasRows = block.rows.length > 0;
+            /* How much of this month is actually closed. The statement shows
+               the closing position beside the period, because a month that
+               has not been closed is still provisional. */
+            const closed = closedMonthFor(block.period.key);
+            const clinicsInBlock = Array.from(
+              new Set(block.rows.flatMap((row) => row.clinics.map((clinic) => clinic.labId))),
+            );
+            const closedCount = clinicsInBlock.filter((labId) => closed.has(labId)).length;
             return (
               <div key={block.period.key} className="ds-plane overflow-hidden">
                 <div className="flex flex-wrap items-baseline justify-between gap-2 px-4 pb-2 pt-3">
@@ -488,6 +466,16 @@ export const CommissionTab: React.FC<Props> = ({ onOpenPartners }) => {
                     <span className="text-[11px] text-ds-muted">
                       {block.period.start} → {block.period.end}
                     </span>
+                    {clinicsInBlock.length > 0 &&
+                      (closedCount === clinicsInBlock.length ? (
+                        <StatusChip tone="settled">Month closed</StatusChip>
+                      ) : closedCount > 0 ? (
+                        <StatusChip tone="due">
+                          {closedCount}/{clinicsInBlock.length} closed
+                        </StatusChip>
+                      ) : (
+                        <StatusChip tone="neutral">Month open</StatusChip>
+                      ))}
                   </div>
                   <div className="flex items-center gap-2">
                     {block.totals.paid > 0 && <StatusChip tone="settled">Paid {formatPKR(block.totals.paid)}</StatusChip>}

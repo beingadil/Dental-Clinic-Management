@@ -235,15 +235,67 @@ export const reopenMonth = (input: ReopenMonthInput): void => {
   });
 };
 
-/** The closed rows for one month, keyed by clinic for O(1) lookups in the UI. */
+/** The closed rows for one month, keyed by clinic for O(1) lookups in the UI.
+ *  A missing engine (first run, or a surface rendered before the database is
+ *  ready) reads as "nothing closed yet" rather than blanking the screen. */
 export const closedMonthFor = (month: string): Map<string, MonthCloseRow> => {
   const map = new Map<string, MonthCloseRow>();
-  for (const row of monthCloseRepo.forMonth(month)) map.set(row.lab_id, row);
+  try {
+    for (const row of monthCloseRepo.forMonth(month)) map.set(row.lab_id, row);
+  } catch {
+    // See above: no table yet is an empty month, not a crash.
+  }
   return map;
 };
 
 /** All closed rows, newest month first — what the drift check walks. */
-export const listMonthCloses = (): MonthCloseRow[] => monthCloseRepo.all();
+export const listMonthCloses = (): MonthCloseRow[] => {
+  try {
+    return monthCloseRepo.all();
+  } catch {
+    return [];
+  }
+};
+
+const CLOSING_START_KEY = 'ds.closingStartMonth';
+const MONTH_KEY_RE = /^\d{4}-(0[1-9]|1[0-2])$/;
+const monthKeyOf = (date: Date) =>
+  `${date.getFullYear()}-${String(date.getMonth() + 1).padStart(2, '0')}`;
+
+/**
+ * The month the operator's closing work starts from.
+ *
+ * This is the one date that anchors the whole closing cycle: the month after
+ * the newest close, so the operator picks up exactly where the last closed
+ * month ended. With no closes yet it is the current month — closing starts
+ * here, not somewhere in the archive. The choice is remembered once made, so a
+ * lab that deliberately closes from an older month keeps that setting.
+ */
+export const getClosingStartMonth = (today: Date = new Date()): string => {
+  try {
+    const stored = localStorage.getItem(CLOSING_START_KEY);
+    if (stored && MONTH_KEY_RE.test(stored)) return stored;
+  } catch {
+    // No storage (private mode / test harness): derive it below.
+  }
+  const closes = listMonthCloses();
+  if (closes.length > 0) {
+    const latest = closes.reduce((max, row) => (row.month > max ? row.month : max), closes[0].month);
+    const [year, month] = latest.split('-').map(Number);
+    return monthKeyOf(new Date(year, month, 1));
+  }
+  return monthKeyOf(today);
+};
+
+/** Remember the closings start. An unusable value is ignored, never stored. */
+export const setClosingStartMonth = (month: string): void => {
+  if (!MONTH_KEY_RE.test(month)) return;
+  try {
+    localStorage.setItem(CLOSING_START_KEY, month);
+  } catch {
+    // A remembered preference is a convenience, not state worth failing over.
+  }
+};
 
 export interface MonthCloseDrift {
   month: string;
