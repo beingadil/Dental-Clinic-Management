@@ -72,6 +72,10 @@ export const CommissionTab: React.FC<Props> = ({ onOpenPartners }) => {
   const [cutoff, setCutoff] = useState(() => readNumber(CUTOFF_KEY, 5, 1, 28));
   const [periodCount, setPeriodCount] = useState(() => readNumber(PERIODS_KEY, 6, 1, 36));
   const [personFilter, setPersonFilter] = useState('all');
+  /* Empty periods are history, not information: a statement that opens on six
+     cards of "nothing happened" buries the one period the reader came for. The
+     default is the periods with activity; the rest stay one click away. */
+  const [showEmpty, setShowEmpty] = useState(false);
   const [payouts, setPayouts] = useState<CommissionPayout[]>(() => loadPayouts());
   const [payTarget, setPayTarget] = useState<{ block: CommissionPeriodBlock; row: CommissionPersonRow } | null>(null);
   const [payForm, setPayForm] = useState({ amount: '', paidOn: todayISO(), note: '' });
@@ -97,6 +101,10 @@ export const CommissionTab: React.FC<Props> = ({ onOpenPartners }) => {
       }),
     [invoices, payments, accountAdjustments, labs, persons, assignments, payouts, periods, personFilter],
   );
+
+  const activeBlocks = useMemo(() => blocks.filter((block) => block.rows.length > 0), [blocks]);
+  const emptyPeriodCount = blocks.length - activeBlocks.length;
+  const shownBlocks = showEmpty ? blocks : activeBlocks;
 
   const totals = blocks.reduce(
     (acc, block) => ({
@@ -407,6 +415,22 @@ export const CommissionTab: React.FC<Props> = ({ onOpenPartners }) => {
           </p>
         )}
 
+        {emptyPeriodCount > 0 && (
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <p className="text-[11px] text-ds-muted">
+              Showing {activeBlocks.length} period{activeBlocks.length === 1 ? '' : 's'} with activity
+              {showEmpty ? ` of ${blocks.length}` : ''} · {emptyPeriodCount} with none
+            </p>
+            <button
+              type="button"
+              onClick={() => setShowEmpty((value) => !value)}
+              className="ds-glass-pill text-[11px]"
+            >
+              {showEmpty ? 'Hide empty periods' : `Show ${emptyPeriodCount} empty`}
+            </button>
+          </div>
+        )}
+
         <dl className="ds-daystrip grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-5">
           <div className="ds-daystrip-cell">
             <dt>Billed</dt>
@@ -445,8 +469,13 @@ export const CommissionTab: React.FC<Props> = ({ onOpenPartners }) => {
               </button>
             )}
           </div>
+        ) : shownBlocks.length === 0 ? (
+          <p className="px-2 py-6 text-center text-xs text-ds-muted">
+            No partner clinic was billed or paid in these {blocks.length} periods. Widen the period count above to
+            look further back.
+          </p>
         ) : (
-          blocks.map((block) => {
+          shownBlocks.map((block) => {
             /* Rows exist even when no clinic is owned: an unassigned clinic's
                billing still belongs on the statement — it just has nobody to
                pay — so the table renders whenever there is anything at all. */

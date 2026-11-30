@@ -129,6 +129,46 @@ describe('Partners tab', () => {
     expect(screen.getAllByText(/earns no commission/i).length).toBeGreaterThan(0);
   });
 
+  it('never hands the owner every clinic just because nothing is linked yet', () => {
+    render(<PartnersTab />);
+
+    expect(screen.getByText(/2 clinics not linked to a partner/i)).toBeTruthy();
+    // The count is honest; the clinic names are not this register's to claim.
+    expect(screen.queryByText('Alpha Clinic')).toBeNull();
+    expect(screen.queryByText('Beta Dental')).toBeNull();
+    expect(screen.queryByRole('combobox')).toBeNull();
+  });
+
+  it('links one clinic to a partner only when asked, and writes it immediately', async () => {
+    store.persons = [partner()];
+    render(<PartnersTab />);
+
+    expect(screen.queryByText('Alpha Clinic')).toBeNull();
+    fireEvent.click(screen.getByRole('button', { name: /link a clinic/i }));
+
+    const dialog = await screen.findByRole('dialog');
+    fireEvent.change(within(dialog).getByLabelText(/^clinic/i), { target: { value: 'lab-2' } });
+    fireEvent.change(within(dialog).getByLabelText(/^partner/i), { target: { value: 'per-1' } });
+    fireEvent.click(within(dialog).getByRole('button', { name: /^link clinic$/i }));
+
+    await waitFor(() => expect(store.assignments['lab-2']?.personId).toBe('per-1'));
+    await waitFor(() => expect(screen.getByText(/1 clinic not linked to a partner/i)).toBeTruthy());
+  });
+
+  it("does not offer another partner's clinics until asked", async () => {
+    store.persons = [partner(), partner({ id: 'per-2', name: 'Sara', commissionRate: 4 })];
+    store.assignments = { 'lab-2': { personId: 'per-2' } };
+    render(<PartnersTab />);
+
+    fireEvent.click(screen.getAllByRole('button', { name: /^clinics$/i })[0]);
+    const dialog = await screen.findByRole('dialog');
+    expect(within(dialog).getByText('Alpha Clinic')).toBeTruthy();
+    expect(within(dialog).queryByText('Beta Dental')).toBeNull();
+
+    fireEvent.click(within(dialog).getByRole('button', { name: /show 1 owned by others/i }));
+    await waitFor(() => expect(within(dialog).getByText('Beta Dental')).toBeTruthy());
+  });
+
   it('creates a partner with a name, contact and rate', async () => {
     render(<PartnersTab />);
     fireEvent.click(screen.getByRole('button', { name: /add the first partner/i }));
@@ -208,6 +248,33 @@ describe('Commission tab', () => {
     expect(within(row).getByText(/PKR\s*40,000/)).toBeTruthy();
     expect(within(row).getByText(/PKR\s*2,000/)).toBeTruthy(); // 5% of collected, never of billed
     expect(within(row).getByRole('button', { name: /mark paid/i })).toBeTruthy();
+  });
+
+  it('shows only the periods with activity, keeping empty ones one click away', () => {
+    store.persons = [partner()];
+    store.assignments = { 'lab-1': { personId: 'per-1' } };
+    app.invoices = [
+      {
+        id: 'inv-1',
+        lab_id: 'lab-1',
+        lab_name: 'Alpha Clinic',
+        final_amount: 100000,
+        issue_date: today,
+        created_at: today,
+        payments: [
+          { id: 'p1', invoice_id: 'inv-1', amount: 40000, payment_date: today, payment_type: 'payment', recorded_by: 'T' },
+        ],
+      },
+    ];
+
+    render(<CommissionTab />);
+
+    // Six periods are configured; five of them are empty and must stay out of the way.
+    expect(screen.getAllByRole('table')).toHaveLength(1);
+    expect(screen.getByText(/5 with none/i)).toBeTruthy();
+
+    fireEvent.click(screen.getByRole('button', { name: /show 5 empty/i }));
+    expect(screen.getAllByText('No clinic was billed or paid in this period.')).toHaveLength(5);
   });
 
   it('records a payout, then settles the row and writes an audit entry', async () => {

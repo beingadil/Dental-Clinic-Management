@@ -1,7 +1,6 @@
 import React, { useState } from 'react';
 import { useApp } from '../../context/AppContext';
 import {
-  effectiveRate,
   loadAssignments,
   loadPersons,
   newPersonId,
@@ -13,7 +12,7 @@ import {
 } from '../../services/persons';
 import { commissionPayoutsRepo } from '../../db/repos';
 import { ConfirmDialog, Field, Modal, SaveBar, StatusChip } from '../common/ui';
-import { Building2, Pencil, Plus, Search, Trash2, UserRound } from 'lucide-react';
+import { Building2, Link2, Pencil, Plus, Search, Trash2, UserRound } from 'lucide-react';
 
 /**
  * Partners — who owns which clinic, and what they earn for it.
@@ -36,6 +35,12 @@ import { Building2, Pencil, Plus, Search, Trash2, UserRound } from 'lucide-react
  * scope is "per clinic" and each assigned clinic carries its own override; the
  * default still applies to any clinic without one, so an unset override is never
  * read as 0%.
+ *
+ * NOTHING IS AUTO-OWNED
+ * The register must never imply ownership. Clinics with no partner are counted,
+ * not listed: a clinic belongs to nobody until somebody deliberately links it,
+ * so opening this tab can never make an owner look like they own every clinic
+ * in the database.
  */
 export const PartnersTab: React.FC = () => {
   const { labs } = useApp();
@@ -47,6 +52,9 @@ export const PartnersTab: React.FC = () => {
   const [form, setForm] = useState<Person>(blankPerson());
   const [formError, setFormError] = useState<string | null>(null);
   const [assignFor, setAssignFor] = useState<string | null>(null);
+  const [linkOpen, setLinkOpen] = useState(false);
+  const [showOtherClinics, setShowOtherClinics] = useState(false);
+  const [linkForm, setLinkForm] = useState<{ labId: string; personId: string }>({ labId: '', personId: '' });
   const [deleteTarget, setDeleteTarget] = useState<Person | null>(null);
 
   const dirty = JSON.stringify(draft) !== JSON.stringify(saved);
@@ -158,7 +166,36 @@ export const PartnersTab: React.FC = () => {
 
   const discardDraft = () => setDraft(saved);
 
+  /** Link one clinic to one partner: an explicit act, not a listing of everyone. */
+  const linkClinic = () => {
+    if (!linkForm.labId || !linkForm.personId) return;
+    const next = { ...draft, [linkForm.labId]: { personId: linkForm.personId, rateOverride: null } };
+    saveAssignments(next);
+    setDraft(next);
+    setSaved(next);
+    setLinkOpen(false);
+    setLinkForm({ labId: '', personId: '' });
+  };
+
   const assignmentModalPerson = assignFor ? persons.find((p) => p.id === assignFor) ?? null : null;
+
+  /* Only this partner's clinics and the free ones are offered by default: a
+     list that opens on every clinic in the database reads as a claim on all of
+     them. Clinics owned elsewhere stay behind a count, and moving one is still
+     possible once the operator asks for it. */
+  const otherOwnedCount = assignmentModalPerson
+    ? labs.filter((lab) => {
+        const ownerId = draft[lab.id]?.personId;
+        return !!ownerId && ownerId !== assignmentModalPerson.id;
+      }).length
+    : 0;
+  const assignmentClinics = assignmentModalPerson
+    ? labs.filter((lab) => {
+        if (showOtherClinics) return true;
+        const ownerId = draft[lab.id]?.personId;
+        return !ownerId || ownerId === assignmentModalPerson.id;
+      })
+    : [];
 
   return (
     <div className="space-y-4">
@@ -176,22 +213,18 @@ export const PartnersTab: React.FC = () => {
         </button>
       </div>
 
-      <dl className="ds-daystrip grid grid-cols-2 sm:grid-cols-4">
+      <dl className="ds-daystrip grid grid-cols-3">
         <div className="ds-daystrip-cell">
           <dt>Partners</dt>
           <dd className="ds-num">{persons.length}</dd>
         </div>
         <div className="ds-daystrip-cell">
-          <dt>Clinics owned</dt>
+          <dt>Clinics linked</dt>
           <dd className="ds-num">{labs.length - unassigned.length}</dd>
         </div>
         <div className="ds-daystrip-cell">
-          <dt>Unassigned</dt>
+          <dt>Not linked</dt>
           <dd className="ds-num">{unassigned.length}</dd>
-        </div>
-        <div className="ds-daystrip-cell">
-          <dt>Per-clinic rates</dt>
-          <dd className="ds-num">{persons.filter((p) => p.rateScope === 'clinic').length}</dd>
         </div>
       </dl>
 
@@ -252,18 +285,6 @@ export const PartnersTab: React.FC = () => {
                         </>
                       )}
                     </p>
-                    {person.rateScope === 'clinic' && clinics.length > 0 && (
-                      <p className="mt-1 flex flex-wrap gap-x-3 gap-y-0.5 text-[11px] text-ds-muted">
-                        {clinics.map((lab) => (
-                          <span key={lab.id}>
-                            {lab.name}{' '}
-                            <span className="ds-num text-ds-body">
-                              {effectiveRate(lab.id, persons, draft)}%
-                            </span>
-                          </span>
-                        ))}
-                      </p>
-                    )}
                   </div>
 
                   <div className="flex shrink-0 items-center gap-1.5">
@@ -295,36 +316,29 @@ export const PartnersTab: React.FC = () => {
         )}
       </div>
 
-      {/* Unassigned clinics: assign straight from the register. */}
+      {/* Clinics with no partner are COUNTED here, never listed: this register
+          records ownership, it does not hand every clinic to whoever opens it. */}
       {unassigned.length > 0 && (
-        <div className="ds-plane p-4">
-          <div className="flex items-center justify-between gap-2">
-            <h3 className="text-[13px] font-bold text-ds-ink">Unassigned clinics ({unassigned.length})</h3>
-            <p className="text-[11px] text-ds-muted">Their billing is reported; it earns no commission.</p>
+        <div className="ds-plane flex flex-wrap items-center justify-between gap-3 px-4 py-3">
+          <div className="min-w-0">
+            <p className="text-[13px] font-bold text-ds-ink">
+              {unassigned.length} clinic{unassigned.length === 1 ? '' : 's'} not linked to a partner
+            </p>
+            <p className="mt-0.5 text-[11px] text-ds-muted">
+              Their billing is still reported; it earns no commission until a partner is linked.
+            </p>
           </div>
-          <ul className="mt-3 divide-y divide-ds-line">
-            {unassigned.map((lab) => (
-              <li key={lab.id} className="flex flex-wrap items-center justify-between gap-2 py-2">
-                <span className="text-xs font-semibold text-ds-body">{lab.name}</span>
-                <label className="flex items-center gap-2 text-[11px] text-ds-muted">
-                  Owner
-                  <select
-                    className="ds-input h-8 text-xs"
-                    value=""
-                    onChange={(event) => assign(lab.id, event.target.value || null)}
-                    aria-label={`Assign ${lab.name} to a partner`}
-                  >
-                    <option value="">Choose partner…</option>
-                    {persons.map((person) => (
-                      <option key={person.id} value={person.id}>
-                        {person.name}
-                      </option>
-                    ))}
-                  </select>
-                </label>
-              </li>
-            ))}
-          </ul>
+          <button
+            type="button"
+            onClick={() => {
+              setLinkForm({ labId: '', personId: '' });
+              setLinkOpen(true);
+            }}
+            className="ds-glass-pill text-xs font-bold"
+          >
+            <Link2 className="h-3.5 w-3.5" aria-hidden />
+            Link a clinic
+          </button>
         </div>
       )}
 
@@ -424,11 +438,16 @@ export const PartnersTab: React.FC = () => {
         {assignmentModalPerson && (
           <div className="space-y-3 p-1">
             <p className="text-[11px] leading-relaxed text-ds-muted">
-              Ticking a clinic transfers it from its current partner. Changes are held until you save, so several
-              clinics can be moved in one go.
+              Tick the clinics this partner owns. Changes are held until you save, so several clinics can be linked
+              in one go.
             </p>
             <ul className="max-h-[50vh] divide-y divide-ds-line overflow-auto rounded-xl border border-ds-line">
-              {labs.map((lab) => {
+              {assignmentClinics.length === 0 && (
+                <li className="px-3 py-4 text-xs text-ds-muted">
+                  Every clinic already belongs to another partner.
+                </li>
+              )}
+              {assignmentClinics.map((lab) => {
                 const owner = ownerOf(lab.id);
                 const mine = owner?.id === assignmentModalPerson.id;
                 const other = owner && !mine ? owner : null;
@@ -467,6 +486,18 @@ export const PartnersTab: React.FC = () => {
             <div className="flex items-center justify-between gap-2">
               <span className="text-[11px] text-ds-muted">
                 {clinicsOf(assignmentModalPerson.id).length} assigned
+                {otherOwnedCount > 0 && (
+                  <>
+                    {' · '}
+                    <button
+                      type="button"
+                      onClick={() => setShowOtherClinics((value) => !value)}
+                      className="cursor-pointer font-semibold text-ds-body hover:underline underline-offset-2"
+                    >
+                      {showOtherClinics ? 'hide' : 'show'} {otherOwnedCount} owned by others
+                    </button>
+                  </>
+                )}
               </span>
               <div className="flex gap-2">
                 <button type="button" onClick={discardDraft} className="ds-glass-pill text-xs">
@@ -486,6 +517,61 @@ export const PartnersTab: React.FC = () => {
             </div>
           </div>
         )}
+      </Modal>
+
+      {/* ── link one clinic to a partner ───────────────────────────────── */}
+      <Modal open={linkOpen} onClose={() => setLinkOpen(false)} label="Link a clinic to a partner" maxWidth="max-w-md">
+        <div className="space-y-3 p-1">
+          <p className="text-[11px] leading-relaxed text-ds-muted">
+            A clinic belongs to nobody until it is linked. Only clinics without a partner are offered here, so this
+            never silently reassigns one that already has an owner.
+          </p>
+          <Field label="Clinic" required>
+            {(control) => (
+              <select
+                {...control}
+                value={linkForm.labId}
+                onChange={(event) => setLinkForm({ ...linkForm, labId: event.target.value })}
+              >
+                <option value="">Choose clinic…</option>
+                {unassigned.map((lab) => (
+                  <option key={lab.id} value={lab.id}>
+                    {lab.name}
+                  </option>
+                ))}
+              </select>
+            )}
+          </Field>
+          <Field label="Partner" required>
+            {(control) => (
+              <select
+                {...control}
+                value={linkForm.personId}
+                onChange={(event) => setLinkForm({ ...linkForm, personId: event.target.value })}
+              >
+                <option value="">Choose partner…</option>
+                {persons.map((person) => (
+                  <option key={person.id} value={person.id}>
+                    {person.name}
+                  </option>
+                ))}
+              </select>
+            )}
+          </Field>
+          <div className="flex justify-end gap-2 pt-1">
+            <button type="button" onClick={() => setLinkOpen(false)} className="ds-glass-pill text-xs">
+              Cancel
+            </button>
+            <button
+              type="button"
+              onClick={linkClinic}
+              disabled={!linkForm.labId || !linkForm.personId}
+              className="ds-glass-pill text-xs font-bold disabled:opacity-50 disabled:cursor-not-allowed"
+            >
+              Link clinic
+            </button>
+          </div>
+        </div>
       </Modal>
 
       <ConfirmDialog
