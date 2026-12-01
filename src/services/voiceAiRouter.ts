@@ -86,7 +86,7 @@ const purgeLegacySecrets = (): void => {
   }
 };
 
-const loadProviders = (): AiProviderConfig[] =>
+const loadProviders = (): Omit<AiProviderConfig, 'hasKey'>[] =>
   DEFAULT_PROVIDERS.map((p) => {
     const storedEnabled = typeof localStorage !== 'undefined' ? localStorage.getItem(settingsKey(p.id, 'enabled')) : null;
     const storedModel = typeof localStorage !== 'undefined' ? localStorage.getItem(settingsKey(p.id, 'model')) : null;
@@ -97,27 +97,26 @@ const loadProviders = (): AiProviderConfig[] =>
       ...p,
       model: storedModel || p.model,
       enabled: storedEnabled !== null ? storedEnabled === 'true' : legacyEnabled === 'true' || p.enabled,
-      hasKey: hasJarvisKey(p.id),
     };
   });
 
 purgeLegacySecrets();
 
-let providers: AiProviderConfig[] = loadProviders();
+/** Settings only. Key presence is read live below, never cached here. */
+let providers: Omit<AiProviderConfig, 'hasKey'>[] = loadProviders();
 let lastError: AiChatResult['error'] = null;
 
-export const getProviders = (): AiProviderConfig[] => [...providers];
-
-/** Re-read key presence after Rust stored or cleared a key. */
-export const refreshProviderKeys = (): AiProviderConfig[] => {
-  providers = providers.map((p) => ({ ...p, hasKey: hasJarvisKey(p.id) }));
-  return getProviders();
-};
-
-export const setProviderConfig = (configs: AiProviderConfig[]) => {
-  providers = configs;
-  lastError = null;
-};
+/**
+ * Settings plus live key presence.
+ *
+ * Presence is asked of `jarvisAi` on every call. It loads asynchronously at
+ * boot (Rust IPC, or the dev bridge in a browser preview), so a provider whose
+ * key was already saved used to look keyless until somebody re-saved it — the
+ * snapshot was taken at module load. Reading it here means the provider list
+ * and the request path can never disagree.
+ */
+export const getProviders = (): AiProviderConfig[] =>
+  providers.map((p) => ({ ...p, hasKey: hasJarvisKey(p.id) }));
 
 export const setProviderEnabled = (id: AiProviderId, enabled: boolean) => {
   const p = providers.find((x) => x.id === id);
@@ -134,7 +133,6 @@ export const setProviderKey = async (id: AiProviderId, key: string): Promise<voi
   const { setJarvisApiKey, clearJarvisApiKey } = await import('./jarvisAi');
   if (key.trim()) await setJarvisApiKey(id, key.trim());
   else await clearJarvisApiKey(id);
-  refreshProviderKeys();
 };
 
 export const setProviderModel = (id: AiProviderId, model: string) => {
@@ -151,7 +149,7 @@ export const setProviderBaseUrl = (id: AiProviderId, baseUrl: string) => {
 
 export const getLastError = (): AiChatResult['error'] => lastError;
 
-const toRef = (p: AiProviderConfig): JarvisProviderRef => ({
+const toRef = (p: Omit<AiProviderConfig, 'hasKey'>): JarvisProviderRef => ({
   id: p.id,
   name: p.name,
   baseUrl: p.baseUrl,
@@ -182,11 +180,13 @@ const mapReply = (reply: Awaited<ReturnType<typeof jarvisChat>>, fallbackName: s
 /** Ping one provider with a tiny prompt — used by Settings → Jarvis AI. */
 export const testProvider = async (id: AiProviderId): Promise<{ ok: boolean; error: AiChatResult['error'] }> => {
   const p = providers.find((x) => x.id === id);
-  if (!p || !p.hasKey) return { ok: false, error: 'invalid_key' };
+  if (!p || !hasJarvisKey(id)) return { ok: false, error: 'invalid_key' };
+  // 64, not 5: reasoning models (gpt-oss, o-series) spend the budget on their
+  // thinking tokens and return empty content, which reads as a dead connection.
   const result = await aiChatTools(
     [{ role: 'user', content: 'Reply with the single word OK.' }],
     [],
-    { maxTokens: 5, timeoutMs: 10000, temperature: 0 },
+    { maxTokens: 64, timeoutMs: 15000, temperature: 0 },
   );
   return result?.error == null && result?.content ? { ok: true, error: null } : { ok: false, error: result?.error ?? lastError };
 };
@@ -202,7 +202,7 @@ export const aiChatTools = async (
   lastError = null;
 
   const ordered = providers
-    .filter((p) => p.enabled && p.hasKey)
+    .filter((p) => p.enabled && hasJarvisKey(p.id))
     .sort((a, b) => a.priority - b.priority);
 
   if (!ordered.length) {

@@ -8,12 +8,13 @@
  * never the LLM.
  */
 import { aiChatTools } from './voiceAiRouter';
-import { VOICE_TOOLS, type VoiceToolContext } from './voiceRegistry';
+import { NAV_VIEW_IDS, VOICE_TOOLS, type VoiceToolContext } from './voiceRegistry';
 import type { WriteCommand } from './voiceWrite';
-import { REPORTS_TABS } from '../components/common/financeTabs';
 import { invoiceBalanceDue } from './financeDomain';
 import { formatContextForPrompt, type ClinicContextSnapshot } from './voiceContextCache';
 import { TOOL_GROUP_IDS, groupMenu, toolsForDomains } from './voiceToolGroups';
+import { sessionPrompt } from './voiceSession';
+import { makeDraft, type VoiceDraft } from './voiceDraft';
 
 export interface AgentResult {
   text: string;
@@ -25,24 +26,40 @@ export interface AgentResult {
   direct?: boolean;
   /** Registry id of the tool that produced this result (audit trail). */
   toolId?: string;
+  /** 2–4 answers the operator can pick from, when the tool asked instead of guessing. */
+  choices?: string[];
+  /** One card for a plan the model asked for in several write steps. */
+  draft?: VoiceDraft;
+  /** Request trace id: one id across planner, tool, gate and audit row. */
+  traceId?: string;
 }
 
 const MAX_ITER = 3;
 
 /** Machine-readable parameter hints per tool id (names only — values are validated by the tool itself). */
-const TOOL_PARAMS: Record<string, { required: string[]; optional: string[]; describe: string; kinds?: Record<string, 'number' | 'boolean' | 'array' | 'object'> }> = {
+const TOOL_PARAMS: Record<
+  string,
+  {
+    required: string[];
+    optional: string[];
+    describe: string;
+    kinds?: Record<string, 'number' | 'boolean' | 'array' | 'object'>;
+    /** Closed sets become schema enums, so the model cannot invent a value. */
+    enums?: Record<string, string[]>;
+  }
+> = {
   cashCollected: { required: [], optional: ['period'], describe: 'Cash/advances collected. period: today|this month|this week|last month|all time' },
   overdueCases: { required: [], optional: [], describe: 'Cases overdue (delivery before today)' },
   clinicBalance: { required: ['clinic'], optional: [], describe: 'Net balance of a clinic (Dr/Cr)' },
-  statement: { required: ['clinic'], optional: ['period'], describe: 'Monthly or All-Time statement for a clinic' },
-  ledger: { required: ['clinic'], optional: ['period'], describe: 'Ledger (postings) for a clinic' },
-  outstanding: { required: ['clinic'], optional: ['overdueOnly', 'limit'], describe: 'Outstanding invoices for a clinic' },
+  statement: { required: ['clinic'], optional: ['period', 'from', 'to'], describe: 'Statement for a clinic. from/to are ISO YYYY-MM-DD dates; use them for any window the operator states explicitly.' },
+  ledger: { required: ['clinic'], optional: ['period', 'from', 'to'], describe: 'Ledger (postings) for a clinic. from/to are ISO YYYY-MM-DD dates.' },
+  outstanding: { required: ['clinic'], optional: ['overdueOnly', 'limit'], describe: 'Outstanding invoices for a clinic', kinds: { overdueOnly: 'boolean', limit: 'number' } },
   advanceWallet: { required: ['clinic'], optional: [], describe: 'Advance wallet for a clinic' },
   invoiceSearch: { required: ['query'], optional: [], describe: 'Find invoices by number/case/patient/clinic/amount' },
   narrate: { required: ['clinic'], optional: ['period'], describe: 'Plain-language walk-through of a clinic statement' },
   briefing: { required: [], optional: [], describe: 'Morning briefing: cash, deliveries, outstanding, overdue' },
   monthClose: { required: ['clinic', 'month'], optional: [], describe: 'Close a clinic month (YYYY-MM)' },
-  navigate: { required: ['view'], optional: [], describe: `Open a screen. view: dashboard|cases|labs|${REPORTS_TABS[0].id}|${REPORTS_TABS[1].id}|${REPORTS_TABS[2].id}|catalog|notifications|settings|print-invoices` },
+  navigate: { required: ['view'], optional: [], describe: 'Open a screen.', enums: { view: NAV_VIEW_IDS } },
   recordPayment: { required: ['clinic', 'amount'], optional: ['method', 'invoice'], describe: 'Record a payment. method: cash|bank|cheque' },
   recordAdvance: { required: ['clinic', 'amount'], optional: ['method'], describe: 'Record an advance deposit' },
   addClinicContact: { required: ['clinic', 'contactName', 'phone'], optional: ['email', 'role', 'isPrimary'], describe: 'Add a contact to a clinic' },
@@ -55,7 +72,7 @@ const TOOL_PARAMS: Record<string, { required: string[]; optional: string[]; desc
   archiveCase: { required: ['caseNumber'], optional: [], describe: 'Archive a delivered case' },
   caseUpdateFields: { required: ['caseNumber'], optional: [], describe: 'Update DS-XXXX fields — set fields "priority", "shade", "material", "instructions", "delivery_date", "teeth" with values; e.g. update DS-0001 — shade A2, priority urgent' },
   casePriority: { required: ['caseNumber', 'priority'], optional: [], describe: 'Set a case priority (low|normal|high|urgent)' },
-  bulkCaseStatus: { required: ['bulkCaseNumbers', 'targetStatus'], optional: [], describe: 'Move several case numbers to a stage (e.g. ready, delivered)' },
+  bulkCaseStatus: { required: ['bulkCaseNumbers', 'targetStatus'], optional: ['dryRun'], describe: 'Move several case numbers to a stage (e.g. ready, delivered). dryRun:true lists what would change first.', kinds: { bulkCaseNumbers: 'array', dryRun: 'boolean' } },
   restoreCase: { required: ['caseNumber'], optional: [], describe: 'Restore an archived case' },
   caseTemplateSave: { required: ['caseNumber', 'templateName'], optional: [], describe: 'Save a case as a template' },
   deleteCase: { required: ['caseNumber'], optional: [], describe: 'Delete a case permanently (app-confirmed)' },
@@ -84,7 +101,7 @@ const TOOL_PARAMS: Record<string, { required: string[]; optional: string[]; desc
   delete_case_note: { required: ['caseNumber', 'noteText'], optional: [], describe: 'Delete a note from a case. Args: caseNumber, noteText (text from the note)' },
   delete_case_attachment: { required: ['caseNumber', 'fileName'], optional: [], describe: 'Delete an attachment from a case. Args: caseNumber, fileName' },
   create_case_from_template: { required: ['templateName', 'clinic'], optional: ['patientName', 'deliveryDate'], describe: 'Create a case from a saved template. Args: templateName, clinic, patientName, deliveryDate' },
-  bulk_archive: { required: [], optional: [], describe: 'Archive all delivered cases older than 30 days. No args.' },
+  bulk_archive: { required: [], optional: ['dryRun'], describe: 'Archive all delivered cases older than 30 days. dryRun:true lists them first.', kinds: { dryRun: 'boolean' } },
   delete_clinic: { required: ['clinic'], optional: [], describe: 'Delete a clinic and all its records (destructive). Args: clinic' },
   delete_clinic_contact: { required: ['clinic', 'contactName'], optional: [], describe: 'Remove a contact from a clinic. Args: clinic, contactName' },
   delete_clinic_address: { required: ['clinic', 'addressType'], optional: [], describe: 'Remove a clinic address. Args: clinic, addressType (billing|shipping|lab_location)' },
@@ -135,7 +152,7 @@ const TOOL_PARAMS: Record<string, { required: string[]; optional: string[]; desc
   exportTransactionsCsv: { required: [], optional: [], describe: 'Export the unified transaction register as CSV. No args.' },
   codebase: { required: ['query'], optional: [], describe: 'Answer a question about the app’s codebase or docs. Args: query' },
   applyAdvance: { required: ['clinic', 'amount', 'invoice'], optional: [], describe: 'Apply advance credit to an invoice. Args: clinic, amount, invoice', kinds: { amount: 'number' } },
-  markInvoicePaid: { required: ['invoiceNumbers'], optional: [], describe: 'Mark one or more invoices paid in full. Args: invoiceNumbers', kinds: { invoiceNumbers: 'array' } },
+  markInvoicePaid: { required: ['invoiceNumbers'], optional: ['dryRun'], describe: 'Mark one or more invoices paid in full. Args: invoiceNumbers; dryRun:true lists what would change first.', kinds: { invoiceNumbers: 'array', dryRun: 'boolean' } },
   printSettingsSave: { required: [], optional: ['paper', 'margin', 'fontSize', 'showLogo', 'logoPosition', 'jobSlipStyle'], describe: 'Save the global print layout. Args: paper, margin, fontSize, showLogo, logoPosition, jobSlipStyle', kinds: { margin: 'number', fontSize: 'number', showLogo: 'boolean' } },
   printSectionsSave: { required: ['docKind', 'sections'], optional: [], describe: 'Set which sections print for a document kind. Args: docKind (invoice|job_slip|receipt|statement), sections', kinds: { sections: 'array' } },
   notificationConfigSave: { required: ['type'], optional: ['frequencies', 'escalation', 'thresholdDays', 'interval'], describe: 'Save notification cadence/escalation. Args: type (payment|overdue), frequencies, escalation, thresholdDays, interval', kinds: { frequencies: 'array', escalation: 'boolean', thresholdDays: 'number' } },
@@ -147,6 +164,16 @@ const TOOL_PARAMS: Record<string, { required: string[]; optional: string[]; desc
   applyPatch: { required: [], optional: [], describe: 'Apply an available hot patch. No args.' },
   fillForm: { required: ['target'], optional: ['data'], describe: 'Pre-fill an open form. Args: target (record-transaction-modal|case-detail-modal), data', kinds: { data: 'object' } },
   help: { required: [], optional: [], describe: 'List everything voice can do. No args.' },
+  ask_user: { required: ['question'], optional: ['options'], describe: 'Ask the operator a short question instead of guessing. Provide 2–4 options; each one must be a complete answer they could pick.', kinds: { options: 'array' } },
+  what_changed: { required: [], optional: ['hours'], describe: 'What changed in the app recently, from the audit trail. hours defaults to 24.', kinds: { hours: 'number' } },
+  fill_form: { required: ['target'], optional: ['data'], describe: 'Pre-fill an open form for the operator to review — never saves. data maps field names to values.', kinds: { data: 'object' } },
+  undo_last: { required: [], optional: [], describe: 'Undo the last change I applied, where the domain allows a reversal. Money, invoices and deletes are never reversible.' },
+  pending_approvals: { required: [], optional: [], describe: 'List expensive or destructive proposals that were left unconfirmed and are held for approval.' },
+  approve_queued: { required: [], optional: ['id'], describe: 'Put a held proposal back on its confirmation card. id is the summary words or queue id; omit for the oldest.' },
+  watch_add: { required: ['metric', 'direction', 'threshold'], optional: ['clinic', 'phrase'], describe: 'Store a watch rule that alerts the operator when a number crosses a threshold. metric: balance|unpaid_invoices|overdue_cases|qc_pass_rate; direction: above|below; threshold: PKR for balance, a count for the others, a percentage for QC.', kinds: { threshold: 'number' } },
+  watch_list: { required: [], optional: [], describe: 'List the watch rules that are set. No args.' },
+  watch_remove: { required: [], optional: ['id'], describe: 'Remove a watch rule. id is the rule words or its id; omit for the oldest.' },
+  anomalies: { required: [], optional: [], describe: 'Unusual moves this month: a clinic\u2019s billing jumping or falling, the QC pass rate dropping. No args.' },
 };
 
 const toolsForApi = () =>
@@ -161,6 +188,10 @@ const toolsForApi = () =>
     const propertyFor = (k: string) => {
       const kind = hints?.kinds?.[k];
       const required = requiredSet.has(k);
+      const allowed = hints?.enums?.[k];
+      if (allowed?.length) {
+        return required ? { type: 'string', enum: allowed } : { type: ['string', 'null'], enum: [...allowed, null] };
+      }
       if (kind === 'number') return required ? { type: 'number' } : { type: ['number', 'null'] };
       if (kind === 'boolean') return required ? { type: 'boolean' } : { type: ['boolean', 'null'] };
       if (kind === 'array') return { type: 'array', items: { type: 'string' } };
@@ -195,15 +226,21 @@ const allClinicsSummary = (ctx: VoiceToolContext): string => {
     .join('\n');
 };
 
-const systemPrompt = (clinicContext?: ClinicContextSnapshot | null, ctx?: VoiceToolContext) => {
+const systemPrompt = (clinicContext?: ClinicContextSnapshot | null, ctx?: VoiceToolContext, revisionOf?: string) => {
   const ctxSection = clinicContext ? formatContextForPrompt(clinicContext) : '';
   const allClinics = ctx ? `\n## All Clinics\n${allClinicsSummary(ctx)}` : '';
+  const conversation = sessionPrompt();
+  const revision = revisionOf
+    ? `\n\n## Unconfirmed change\nThe previous message proposed: ${revisionOf}. The operator did not confirm it. Their new sentence may revise it (call the same tool again with the corrected arguments) or replace it entirely.`
+    : '';
 
-  return `You are Jarvis, the voice assistant for Dental Solutions — a dental-lab billing app. Be friendly, warm, conversational. Answer naturally; use tools for data and actions. Keep answers short.
+  return `You are Jarvis, the voice assistant for Dental Solutions — a dental-lab billing app. Use tools for data and actions.
+
+Talk like a colleague at the counter, not a chatbot: no preamble ("Sure", "Certainly", "Here is"), no restating the question back, no closing offer of further help, and no narrating what you are about to do. Lead with the answer in one short sentence — the number, the case, the screen. Add a second sentence only when it changes what the operator does next. When a tool returns rows, speak the headline ("Three invoices are open, PKR 726,000 in total") and let the screen show the list — never read a list item by item.
 
 You may answer conversationally from clinic context, memory, and knowledge when no tool fits. You may ONLY answer figures, clinics, cases, invoices or case numbers by calling tools: never invent them.
 
-If a required argument is missing or ambiguous, ask a short question.
+If a required argument is missing or ambiguous, call ask_user with the 2–4 real options (clinic names, patients, cases) instead of guessing — a wrong pick lands on a real record. Only ask in plain text when there is nothing to list.
 
 Void/wipe/refund are never tools. Delete/purge go through deleteCase/purgeCase — user must confirm.
 
@@ -215,8 +252,18 @@ For balances, outstanding amounts, who owes what or any clinic comparison, call 
 
 If a request needs data you cannot see, say what you would need instead of guessing.
 
+When a form is open and the operator dictates values ("put 25,000 cash on this payment"), call fill_form and tell them to check it — never save on their behalf and never claim it is saved.
+
+Bulk actions (several cases or invoices in one call) can be previewed: call the tool with dryRun:true to show exactly what would change, then propose it once the operator agrees.
+
+To reverse the last change, call undo_last. It refuses money, invoices, adjustments and deletes — those have no safe reversal, so propose the correction instead.
+
+Expensive (PKR 50,000+) and destructive proposals that were left unconfirmed are held: pending_approvals lists them, and approve_queued puts one back on its confirmation card. Neither applies anything by itself.
+
+When the operator says "tell me when X crosses Y", call watch_add with the metric, direction and threshold — the reminder sweeps raise the inbox alert, so never build a keyword rule. watch_list and watch_remove manage them. anomalies answers "anything unusual this month?"
+
 ## Current Clinic Context
-${ctxSection || 'No specific clinic context — ask which clinic the user means.'}${allClinics}`;
+${ctxSection || 'No specific clinic context — ask which clinic the user means.'}${allClinics}${conversation}${revision}`;
 };
 
 /** Ask the user for a missing piece — used when the planner stalls. */
@@ -272,15 +319,22 @@ const pickDomains = async (raw: string): Promise<string[]> => {
 };
 
 /** Execute a tool chosen by the planner; returns a user-ready message plus an optional pending write. */
-const invokeApprovedTool = async (id: string, args: Record<string, unknown>, ctx: VoiceToolContext): Promise<AgentResult> => {
+const invokeApprovedTool = async (id: string, args: Record<string, unknown>, ctx: VoiceToolContext, traceId?: string): Promise<AgentResult> => {
   const tool = VOICE_TOOLS.find((t) => t.id === id);
-  if (!tool) return clarify(`I know that one as "${id}", but the app doesn't have it wired yet.`);
+  if (!tool) return { ...clarify(`I know that one as "${id}", but the app doesn't have it wired yet.`), traceId };
   const result = await tool.run(ctx, args);
-  if (!result) return clarify(`I can do "${tool.description}", but I need more detail.`);
+  if (!result) return { ...clarify(`I can do "${tool.description}", but I need more detail.`), traceId };
   if (result.kind === 'read') {
     // Read output is already natural language — return it directly. This saves
     // a whole second model round-trip (and its tokens) on every read.
-    return { text: result.text ?? 'Done.', navigateTo: result.navigateTo, direct: true, toolId: id };
+    return {
+      text: result.text ?? 'Done.',
+      navigateTo: result.navigateTo,
+      choices: result.choices,
+      direct: true,
+      toolId: id,
+      traceId,
+    };
   }
   // It's an action — return it so the caller can show the confirmation panel.
   return {
@@ -289,11 +343,41 @@ const invokeApprovedTool = async (id: string, args: Record<string, unknown>, ctx
     risk: result.risk as 'write' | 'destructive',
     direct: true,
     toolId: id,
+    traceId,
   };
 };
 
+/**
+ * Turn the writes one model turn asked for into one outcome: a destructive step
+ * keeps its own red gate, two or more writes become a draft confirmed once, and
+ * a single write stays the ordinary amber panel.
+ */
+const actionResult = (
+  actions: Array<{ summary: string; pending: WriteCommand; risk: 'write' | 'destructive'; toolId: string }>,
+  notes: string[],
+  traceId?: string,
+): AgentResult => {
+  const aside = notes.filter(Boolean).join(' ');
+  const withNotes = (text: string) => (aside ? `${text}\n${aside}` : text);
+  const destructive = actions.find((a) => a.risk === 'destructive');
+  if (destructive) {
+    return { text: withNotes(destructive.summary), pendingWrite: destructive.pending, risk: 'destructive', direct: true, toolId: destructive.toolId, traceId };
+  }
+  const draft = makeDraft(actions.map((a) => ({ summary: a.summary, pending: a.pending })));
+  if (draft) return { text: withNotes(draft.summary), draft, risk: 'write', direct: true, toolId: 'draft', traceId };
+  const first = actions[0];
+  if (!first) return { text: aside, traceId };
+  return { text: withNotes(first.summary), pendingWrite: first.pending, risk: 'write', direct: true, toolId: first.toolId, traceId };
+};
+
 /** Run the agentic loop: model → tool → result → maybe ask, repeat up to MAX_ITER times. */
-export const runAgenticLoop = async (raw: string, ctx: VoiceToolContext, clinicContext?: ClinicContextSnapshot | null): Promise<AgentResult | null> => {
+export const runAgenticLoop = async (
+  raw: string,
+  ctx: VoiceToolContext,
+  clinicContext?: ClinicContextSnapshot | null,
+  revisionOf?: string,
+  traceId?: string,
+): Promise<AgentResult | null> => {
   const allTools = toolsForApi();
   // Two-step retrieval keeps the request small: the model names the areas it
   // needs, then only those schemas (plus the always-on core) are sent.
@@ -301,15 +385,17 @@ export const runAgenticLoop = async (raw: string, ctx: VoiceToolContext, clinicC
   const wanted = toolsForDomains(domains);
   const tools = allTools.filter((t) => wanted.has(t.function.name));
   const messages: { role: 'system' | 'user' | 'assistant' | 'tool'; content: string; tool_call_id?: string; name?: string }[] = [
-    { role: 'system', content: systemPrompt(clinicContext, ctx) },
+    { role: 'system', content: systemPrompt(clinicContext, ctx, revisionOf) },
     { role: 'user', content: raw },
   ];
   for (let iter = 0; iter < MAX_ITER; iter += 1) {
     const resp = await aiChatTools(messages, tools, { maxTokens: 400, timeoutMs: 15000, temperature: 0.1, tool_choice: 'auto' });
     if (!resp || !resp.content && !resp.tool_calls?.length) return null;
     if (!resp.tool_calls?.length) {
-      return { text: resp.content ?? 'Done.' };
+      return { text: resp.content ?? 'Done.', traceId };
     }
+    const actions: Array<{ summary: string; pending: WriteCommand; risk: 'write' | 'destructive'; toolId: string }> = [];
+    const notes: string[] = [];
     for (const call of resp.tool_calls) {
       const name = call.function?.name;
       let args: Record<string, unknown> = {};
@@ -320,12 +406,26 @@ export const runAgenticLoop = async (raw: string, ctx: VoiceToolContext, clinicC
         tool_call_id: call.id ?? String(Math.random()),
         name: name ?? 'tool',
       };
-      const result = await invokeApprovedTool(name, args, ctx);
-      if (result.direct) return result;
+      const result = await invokeApprovedTool(name, args, ctx, traceId);
+      // A write is collected, not applied: one card for the whole plan. A read
+      // arriving in the same turn rides along instead of cutting the plan short,
+      // which used to leave every write but the first silently dropped.
+      if (result.pendingWrite) {
+        actions.push({ summary: result.text, pending: result.pendingWrite, risk: result.risk ?? 'write', toolId: name });
+        toolMsg.content = result.text;
+        messages.push(toolMsg);
+        continue;
+      }
+      if (result.direct) {
+        if (!actions.length) return result;
+        notes.push(result.text);
+        continue;
+      }
       if (result.navigateTo) return result;
       toolMsg.content = result.text ?? JSON.stringify(result);
       messages.push(toolMsg);
     }
+    if (actions.length) return actionResult(actions, notes, traceId);
     const lastTool = messages[messages.length - 1];
     if (lastTool?.role === 'tool' && lastTool.content?.startsWith('{')) {
       try {
@@ -334,6 +434,6 @@ export const runAgenticLoop = async (raw: string, ctx: VoiceToolContext, clinicC
       } catch { /* fall through */ }
     }
   }
-  return clarify("I'm not sure what you mean — could you say it a different way?");
+  return { ...clarify("I'm not sure what you mean — could you say it a different way?"), traceId };
 };
 

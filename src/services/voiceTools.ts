@@ -631,22 +631,47 @@ export const getCodeAnswer = async (q: string) => {
   return hits.map((h) => `• ${h.citation} — ${h.excerpt.replace(/\s+/g, ' ').slice(0, 160)}`).join('\n');
 };
 
-/** Score clinics by name tokens length ≥ 3 present in the query. */
+/**
+ * Find the clinic a sentence names — and say so when it names more than one.
+ *
+ * A written record is never guessed at: "Dental" alone matches half the book,
+ * and picking the highest score there is how a payment lands on the wrong
+ * clinic. So the rules are: the whole clinic name inside the sentence wins; a
+ * single clinic whose distinctive name word appears wins; anything wider is
+ * returned as `ambiguous` for the caller to ask about. Generic words shared by
+ * every clinic (dental, clinic, labs) never count as evidence.
+ */
+const GENERIC_CLINIC_WORDS = new Set(['dental', 'clinic', 'clinics', 'lab', 'labs', 'the', 'and', 'solutions', 'centre', 'center']);
+
+const foldName = (value: string) => value.toLowerCase().replace(/[^a-z0-9 ]+/g, ' ').replace(/\s+/g, ' ').trim();
+
+const distinctiveTokens = (name: string) =>
+  foldName(name).split(' ').filter((t) => t.length >= 3 && !GENERIC_CLINIC_WORDS.has(t));
+
 export const guessClinic = (ctx: VoiceContext, q: string) => {
-  const foldedLocal = q.toLowerCase().replace(/[^a-z0-9 ]+/g, ' ').replace(/\s+/g, ' ').trim();
+  const foldedLocal = foldName(q);
+  if (!foldedLocal) return null;
+  const labs = ctx.labs || [];
+
+  const fullNameHits = labs.filter((lab) => {
+    const name = foldName(lab.name || '');
+    return name.length > 0 && foldedLocal.includes(name);
+  });
+  if (fullNameHits.length === 1) return fullNameHits[0];
+  if (fullNameHits.length > 1) return { ambiguous: fullNameHits.slice(0, 4).map((l) => l.name) };
+
   const hay = ` ${foldedLocal} `;
-  const scored = (ctx.labs || [])
+  const scored = labs
     .map((lab) => {
-      const tokens = (lab.name || '').toLowerCase().replace(/[^a-z0-9 ]+/g, ' ').trim().split(' ').filter((t) => t.length >= 3);
-      const score = tokens.reduce((acc, t) => acc + (hay.includes(` ${t} `) ? t.length : 0), 0);
+      const score = distinctiveTokens(lab.name || '')
+        .reduce((acc, t) => acc + (hay.includes(` ${t} `) ? t.length : 0), 0);
       return { lab, score };
     })
     .filter((x) => x.score > 0)
     .sort((a, b) => b.score - a.score);
+
   if (!scored.length) return null;
-  if (scored.length > 1 && scored[0].score === scored[1].score) {
-    return { ambiguous: scored.slice(0, 4).map((s) => s.lab.name) };
-  }
+  if (scored.length > 1) return { ambiguous: scored.slice(0, 4).map((s) => s.lab.name) };
   return scored[0].lab;
 };
 

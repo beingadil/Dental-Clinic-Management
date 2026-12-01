@@ -14,8 +14,15 @@
  * Outside the desktop shell (browser dev build, jsdom tests) every call is
  * unavailable, and the assistant falls back to its offline answers — no key is
  * ever kept in localStorage or shipped in the bundle.
+ *
+ * The one exception is the browser **dev server**, which carries a loopback
+ * bridge (`vite.config.ts` → `/__jarvis/*`) for testing the assistant without
+ * building the desktop shell. That middleware runs in the Vite process, reads
+ * the app's own key file server-side and forwards the request; the key is never
+ * sent to the page and the path does not exist in a production build.
  */
 import { invoke } from '@tauri-apps/api/core';
+import { devBridgeEnabled, devRequest } from './jarvisDevBridge';
 
 export type JarvisChatError =
   | 'rate_limited'
@@ -59,6 +66,9 @@ export interface JarvisChatReply {
 export const isDesktop = (): boolean =>
   typeof window !== 'undefined' && '__TAURI_INTERNALS__' in (window as unknown as Record<string, unknown>);
 
+/** The dev-server bridge exists only in `vite dev`; a build never calls it. */
+const devBridge = (): boolean => devBridgeEnabled(isDesktop());
+
 /* ── key presence (never values) ─────────────────────────────────────────── */
 
 let presentKeys: string[] = [];
@@ -76,8 +86,6 @@ export const subscribeJarvisAi = (listener: () => void): (() => void) => {
 };
 
 /** Provider ids that currently hold a key in the desktop backend. */
-export const getJarvisKeyPresence = (): string[] => presentKeys;
-
 export const hasJarvisKey = (providerId: string): boolean =>
   presentKeys.includes(providerId.trim().toLowerCase());
 
@@ -90,6 +98,9 @@ export const loadJarvisKeyPresence = async (): Promise<string[]> => {
     } catch {
       next = [];
     }
+  } else if (devBridge()) {
+    const ids = await devRequest<string[]>('/keys');
+    next = Array.isArray(ids) ? ids : [];
   }
   presentKeys = next;
   emit();
@@ -98,13 +109,23 @@ export const loadJarvisKeyPresence = async (): Promise<string[]> => {
 
 /** Stores a key in the desktop backend. An empty string clears it. */
 export const setJarvisApiKey = async (providerId: string, key: string): Promise<void> => {
-  if (!isDesktop()) return;
+  if (!isDesktop()) {
+    if (!devBridge()) return;
+    await devRequest('/keys', { method: 'POST', body: { providerId, key } });
+    await loadJarvisKeyPresence();
+    return;
+  }
   await invoke('jarvis_ai_set_key', { providerId, key });
   await loadJarvisKeyPresence();
 };
 
 export const clearJarvisApiKey = async (providerId: string): Promise<void> => {
-  if (!isDesktop()) return;
+  if (!isDesktop()) {
+    if (!devBridge()) return;
+    await devRequest('/keys', { method: 'POST', body: { providerId, key: '' } });
+    await loadJarvisKeyPresence();
+    return;
+  }
   await invoke('jarvis_ai_clear_key', { providerId });
   await loadJarvisKeyPresence();
 };
@@ -126,7 +147,10 @@ export interface JarvisChatRequest {
 
 /** One chat-completions request, executed by Rust. Null when unavailable. */
 export const jarvisChat = async (request: JarvisChatRequest): Promise<JarvisChatReply | null> => {
-  if (!isDesktop()) return null;
+  if (!isDesktop()) {
+    if (!devBridge()) return null;
+    return devRequest<JarvisChatReply>('/chat', { method: 'POST', body: request });
+  }
   try {
     return await invoke<JarvisChatReply>('jarvis_chat', {
       providers: request.providers,
@@ -144,7 +168,11 @@ export const jarvisChat = async (request: JarvisChatRequest): Promise<JarvisChat
 
 /** Whisper transcription of a recorded clip, uploaded by Rust. */
 export const transcribeAudio = async (audioBase64: string, mime: string): Promise<string | null> => {
-  if (!isDesktop()) return null;
+  if (!isDesktop()) {
+    if (!devBridge()) return null;
+    const reply = await devRequest<{ text: string | null }>('/transcribe', { method: 'POST', body: { audioB64: audioBase64, mime } });
+    return reply?.text ?? null;
+  }
   try {
     return await invoke<string | null>('jarvis_transcribe', { audioB64: audioBase64, mime });
   } catch {

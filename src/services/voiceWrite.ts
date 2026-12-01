@@ -21,7 +21,8 @@ export interface WriteCommand {
   | 'addCaseType' | 'updateCaseType' | 'deleteCaseType' | 'slaSave'
   | 'recordAdjustment' | 'deleteAdjustment' | 'deletePayment' | 'updatePayment' | 'deleteInvoice' | 'issueCreditNote'
   | 'reconcileItem' | 'flagReconciliation'
-  | 'saveVoucher' | 'deleteVoucher';
+  | 'saveVoucher' | 'deleteVoucher'
+  | 'watchAdd' | 'watchRemove';
   amount: number;
   clinicHint: string;
   invoiceNumber?: string;
@@ -114,4 +115,8 @@ export interface WriteCommand {
   /** Saved voucher log. */
   voucherType?: 'job_slip' | 'invoice';
   voucherNumber?: string;
+  /** Watch rule to store (watchAdd) — "tell me when Mir Dental crosses 100k". */
+  watchRule?: import('./jarvisWatch').WatchRuleInput;
+  /** Stored watch rule id to remove (watchRemove). */
+  watchId?: string;
 }

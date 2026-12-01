@@ -33,6 +33,8 @@ export interface JarvisAuditEntry {
   after: unknown | null;
   risk: 'read' | 'write' | 'destructive';
   confirmed: boolean;
+  /** Ties one request together: planner → tool → gate → audit row. */
+  traceId?: string;
   /** Set when the write was approved but did not apply (permission, lookup, error). */
   failed?: boolean;
 }
@@ -211,6 +213,8 @@ export interface JarvisDurableAuditInput {
   /** Defaults to 'applied'; the shell passes 'failed' when the write did not run. */
   outcome?: 'applied' | 'failed';
   error?: string | null;
+  /** Request trace id, so the durable row and the live trail can be joined. */
+  traceId?: string;
 }
 
 export interface JarvisDurableAuditRow {
@@ -237,7 +241,7 @@ export const jarvisDurableAuditRow = (input: JarvisDurableAuditInput): JarvisDur
     reason: `Jarvis ${input.risk}`,
     notes: `confirmed=${input.confirmed}; action=${input.action}${failed
       ? `; outcome=failed${input.error ? `; error=${input.error}` : ''}`
-      : ''}`,
+      : ''}${input.traceId ? `; trace=${input.traceId}` : ''}`,
     old_state: input.before,
     /* Nothing was written, so there is no new state to claim. */
     new_state: failed ? null : input.after,

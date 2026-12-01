@@ -1,7 +1,10 @@
 ﻿import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { VoiceOrb, type VoiceOrbState } from './VoiceOrb';
+import { VoiceStudio, type VoiceTurn } from './VoiceStudio';
+import { VOICE_TOOLS, type VoiceToolContext } from '../../services/voiceRegistry';
+import { newTraceId } from '../../services/voiceSession';
 import { listMemories, clearMemories } from '../../services/voiceMemory';
-import { X, SendHorizonal, AudioLines, CheckCircle2, History, Sparkles, Maximize2, Minimize2, Mic } from 'lucide-react';
+import { X, SendHorizonal, AudioLines, CheckCircle2, Maximize2, Mic } from 'lucide-react';
 import { useApp } from '../../context/AppContext';
 import { moduleForView, isViewProtected, isModuleUnlocked } from '../../services/moduleSecurity';
 import { speak, cancelSpeech } from '../../services/voiceUtterance';
@@ -18,7 +21,11 @@ import { loadJarvisKeyPresence } from '../../services/jarvisAi';
 import { auditRepo } from '../../db/repos';
 import { recordClip, transcribeWithGroq, type RecordingHandle } from '../../services/voiceGroqStt';
 import type { WriteCommand } from '../../services/voiceWrite';
-import { jarvisAuditChange, jarvisDurableAuditRow, recordJarvisAction } from '../../services/jarvisAudit';
+import { jarvisAuditChange, jarvisChangeBefore, jarvisDurableAuditRow, recordJarvisAction } from '../../services/jarvisAudit';
+import { draftOutcomeText, type VoiceDraft } from '../../services/voiceDraft';
+import { enqueueApproval, needsApproval, subscribeConfirmation, takeConfirmation } from '../../services/voiceApprovals';
+import { addWatchRule, describeWatchRule, removeWatchRule } from '../../services/jarvisWatch';
+import { rememberAppliedWrite } from '../../services/voiceUndo';
 import { selectCasesToAutoArchive } from '../../context/hooks/autoArchive';
 import { getTodayStr } from '../../utils/dateUtils';
 import { invoiceBalanceDue } from '../../services/financeDomain';
@@ -55,10 +62,17 @@ const findLabByHint = (labs: { id: string; name: string }[], hint?: string): { i
   const exact = labs.find((l) => l.name.toLowerCase() === h);
   if (exact) return exact;
   const contains = labs.filter((l) => l.name.toLowerCase().includes(h));
-  return contains.length === 1 ? contains[0] : (contains[0] && contains.length > 1 ? contains[0] : null);
+  // One match, or none: two clinics matching a hint is a question, never a pick.
+  return contains.length === 1 ? contains[0] : null;
 };
 
 /** Push-to-talk + offline answers. Every write is confirmed at a gate first. */
+/* Gate vocabulary, not intent routing: a closed set of yes/no words so a
+   confirmation cannot be talked into existence. Urdu / Roman-Urdu is included
+   because that is how the counter actually answers. */
+const GATE_YES = /^(confirm|confirmed|yes|yeah|yep|ok|okay|do it|go ahead|proceed|apply|save it|haan|han|ha|ji|ji haan|theek|theek hai|thik hai|bilkul|sahi|acha|achha|kardo|kar do)\.?$/i;
+const GATE_NO = /^(no|nope|cancel|cancelled|stop|nahi|nahin|na|mat karo|rehne do)\.?$/i;
+
 export const VoiceShell: React.FC = () => {
   const {
     user, currentView, userPreferences, labs, invoices, advancePayments, accountAdjustments, cases,
@@ -87,9 +101,23 @@ export const VoiceShell: React.FC = () => {
   const [pending, setPending] = useState<WriteCommand | null>(null);
   const [pendingRisk, setPendingRisk] = useState<'write' | 'destructive'>('write');
   const [pendingNote, setPendingNote] = useState('');
+  /* A multi-step plan: one card, confirmed once, applied in order. */
+  const [pendingDraft, setPendingDraft] = useState<VoiceDraft | null>(null);
+  /* Everything this session asked and was told — the console's feed. Newest
+     first; a turn stays flagged `pending` while its confirmation gate is open
+     so the feed does not show a change that has not happened. */
+  const [turns, setTurns] = useState<VoiceTurn[]>([]);
   const inputRef = useRef<HTMLInputElement | null>(null);
   const recRef = useRef<SpeechRecognitionLike | null>(null);
   const cloudStop = useRef<null | (() => void)>(null);
+  /* Set when the operator answers a pending write with something other than
+     yes/no — the model is then told which proposal is being revised. */
+  const revisionRef = useRef<string | undefined>(undefined);
+  /* One trace id per request; every audit row for it — proposal, refusal,
+     applied write — carries the same id. */
+  const turnTrace = useRef<string>('');
+  /* 2–4 answers a tool offered instead of guessing; picking one is a new turn. */
+  const [choices, setChoices] = useState<string[]>([]);
 
   const voiceEnabled = !!userPreferences?.voice_enabled;
   /* Key presence lives in the desktop backend; ask once and keep it in state so
@@ -206,7 +234,16 @@ export const VoiceShell: React.FC = () => {
     return isViewProtected(id, currentView) && !isModuleUnlocked(id);
   }, [currentView]);
 
-  const close = () => { stopAlwaysOn(); setOpen(false); setStatus('idle'); cancelSpeech(); recRef.current?.stop(); cloudStop.current?.(); cloudStop.current = null; };
+  const close = () => { stopAlwaysOn(); setOpen(false); setExpanded(false); setStatus('idle'); cancelSpeech(); recRef.current?.stop(); cloudStop.current?.(); cloudStop.current = null; };
+
+  /* One line per exchange, kept for the console feed (and only there). */
+  const noteTurn = (question: string, reply: string, toolId?: string, awaitingGate = false) => {
+    setTurns((prev) => [
+      { id: `${Date.now()}-${prev.length}`, question, answer: reply, toolId, at: new Date().toISOString(), pending: awaitingGate },
+      ...prev,
+    ].slice(0, 24));
+  };
+  const dropPendingTurns = () => setTurns((prev) => prev.filter((t) => !t.pending));
   const toggle = () => {
     if (locked) { setStatus('locked'); setAnswer('This module is locked.'); return; }
     setOpen((v) => { const next = !v; if (next) setStatus('idle'); return next; });
@@ -229,6 +266,7 @@ export const VoiceShell: React.FC = () => {
     const { before, after } = cmd ? jarvisAuditChange(cmd, { cases, labs }) : { before: null, after: null };
     recordJarvisAction({
       userId: user?.id ?? null, action, target, before, after, risk, confirmed,
+      traceId: turnTrace.current || undefined,
       failed: outcome === 'failed',
     });
     if (risk === 'read') return;
@@ -243,6 +281,7 @@ export const VoiceShell: React.FC = () => {
         confirmed,
         outcome,
         error,
+        traceId: turnTrace.current || undefined,
       }));
     } catch {
       /* The live trail already holds it, and a write must never fail because
@@ -272,9 +311,45 @@ export const VoiceShell: React.FC = () => {
     setAnswer(note);
   };
 
+  /** A plan is one card: every step listed, confirmed once, applied in order. */
+  const queueDraft = (draft: VoiceDraft) => {
+    for (const step of draft.steps) {
+      auditAiAction(step.pending.kind, step.pending.caseNumber || step.pending.clinicHint || null, step.pending, 'write', false);
+    }
+    setPending(null);
+    setExpectTyped(null);
+    setPendingDraft(draft);
+    setPendingRisk('write');
+    setPendingNote(draft.summary);
+    setStatus('done');
+    setAnswer(draft.summary);
+  };
+
+  /** What a successful write replaced, so "undo that" can propose the inverse. */
+  const noteApplied = (cmd: WriteCommand) => {
+    rememberAppliedWrite(cmd, jarvisChangeBefore(cmd, { cases, labs }));
+  };
+
+  /** Everything the tools read: the same live records the screens show. */
+  const toolCtx = (): VoiceToolContext => ({
+    labs: labs || [], invoices: invoices || [], advancePayments: advancePayments || [], accountAdjustments: accountAdjustments || [], cases: cases || [],
+    caseTypes: caseTypes || [], labContacts: labContacts || [], labAddresses: labAddresses || [], pricingOverrides: pricingOverrides || [],
+    qcInspections: qcInspections || [], caseNotes: caseNotes || {}, caseAttachments: caseAttachments || {},
+    templates: templates || [], doctorPreferences: doctorPreferences || [], allPayments: allPayments || [],
+    reconciliationItems: reconciliationItems || [], auditEvents: auditEvents || [], user,
+    allowClinicalDetail: !!userPreferences?.voice_read_clinical_detail,
+    api: {
+      labs: labs || [], invoices: invoices || [], cases: cases || [],
+      advancePayments: advancePayments || [],
+      setCurrentView, addLab, updateLab, updateCase, addCaseNote, recordQcCase, archiveCase, recordTransactionV2, recordAdvanceDepositV2,
+    },
+  });
+
   const submit = async (raw?: string) => {
     const text = (raw ?? query).trim();
     if (!text || busy) return;
+    turnTrace.current = newTraceId();
+    setChoices([]);
     /* Destructive confirmation â€” accept typed token OR spoken token match. */
     if (pending && pendingRisk === 'destructive') {
       const norm = (s: string) => s.replace(/\s+/g, '').toUpperCase();
@@ -285,6 +360,7 @@ export const VoiceShell: React.FC = () => {
         const cmd = pending;
         setPending(null);
         setPendingNote('');
+        dropPendingTurns();
         setExpectTyped(null);
         setTypedConfirm('');
         /* The token is approval, not evidence: the audit row is written once
@@ -292,27 +368,35 @@ export const VoiceShell: React.FC = () => {
         const outcome = await executeWrite(cmd);
         auditAiAction(cmd.kind, cmd.caseNumber || cmd.clinicHint || null, cmd, 'destructive', true,
           outcome.ok ? 'applied' : 'failed', outcome.error);
+        if (outcome.ok) noteApplied(cmd);
         return;
       }
       setStatus('typing');
       setAnswer(`Say â€œ${expectTyped}â€ or type it to confirm â€” this cannot be undone.`);
       return;
     }
-    /* Amber confirmation for writes â€” spoken or typed "confirm" is enough,
+    /* Amber confirmation for writes — spoken or typed "confirm" is enough,
        per the project's confirmation contract. Anything else is treated as a
        fresh command, so the operator can just say the corrected thing. */
     if (pending && pendingRisk === 'write') {
-      const yes = /^(confirm|confirmed|yes|yeah|yep|ok|okay|do it|go ahead|proceed|apply|save it)\.?$/i;
-      if (yes.test(text.trim())) {
+      if (GATE_NO.test(text.trim())) {
+        cancelPending();
+        setStatus('idle');
+        setAnswer('Cancelled — nothing was changed.');
+        return;
+      }
+      if (GATE_YES.test(text.trim())) {
         const cmd = pending;
         setPending(null);
         setPendingNote('');
+        dropPendingTurns();
         setStatus('thinking');
         setBusy(true);
         try {
           const outcome = await executeWrite(cmd);
           auditAiAction(cmd.kind, cmd.caseNumber || cmd.clinicHint || null, cmd, 'write', true,
             outcome.ok ? 'applied' : 'failed', outcome.error);
+          if (outcome.ok) noteApplied(cmd);
         } catch {
           const message = 'Something went wrong applying that change.';
           auditAiAction(cmd.kind, cmd.caseNumber || cmd.clinicHint || null, cmd, 'write', true, 'failed', message);
@@ -323,47 +407,94 @@ export const VoiceShell: React.FC = () => {
         }
         return;
       }
+      /* A replaced proposal is not a rejected one: expensive and destructive
+         writes are held in the approval queue rather than lost the moment the
+         operator says something else. Approving one re-enters this same gate. */
+      if (needsApproval(pending, pendingRisk)) {
+        enqueueApproval({ summary: pendingNote, risk: pendingRisk, cmd: pending });
+      }
+      revisionRef.current = pendingNote;
       cancelPending();
       /* fall through â€” the new sentence goes to the agentic loop below */
     }
+    /* A plan is confirmed once. Each step runs in order and reports its own
+       outcome; a failure stops the rest, because later steps may lean on the
+       earlier ones. */
+    if (pendingDraft) {
+      if (GATE_NO.test(text.trim())) {
+        setPendingDraft(null);
+        cancelPending();
+        setStatus('idle');
+        setAnswer('Cancelled — nothing was changed.');
+        return;
+      }
+      if (GATE_YES.test(text.trim())) {
+        const draft = pendingDraft;
+        setPendingDraft(null);
+        setPendingNote('');
+        dropPendingTurns();
+        setStatus('thinking');
+        setBusy(true);
+        const outcomes: Array<{ summary: string; ok: boolean; error: string | null }> = [];
+        try {
+          for (const step of draft.steps) {
+            const outcome = await executeWrite(step.pending);
+            auditAiAction(step.pending.kind, step.pending.caseNumber || step.pending.clinicHint || null, step.pending, 'write', true,
+              outcome.ok ? 'applied' : 'failed', outcome.error);
+            if (outcome.ok) noteApplied(step.pending);
+            outcomes.push({ summary: step.summary, ok: outcome.ok, error: outcome.error });
+            if (!outcome.ok) break;
+          }
+        } catch {
+          outcomes.push({ summary: 'ran into an error', ok: false, error: 'the app threw while applying this step' });
+        } finally {
+          setBusy(false);
+        }
+        const report = draftOutcomeText(outcomes, draft.steps.length);
+        setAnswer(report);
+        setStatus(outcomes.length === draft.steps.length && outcomes.every((o) => o.ok) ? 'done' : 'error');
+        noteTurn(draft.summary, report, 'draft');
+        return;
+      }
+      revisionRef.current = pendingDraft.summary;
+      setPendingDraft(null);
+      cancelPending();
+      /* fall through — the new sentence goes to the agentic loop below */
+    }
+
     /* Everything â€” reads, writes, navigation â€” goes through the agentic loop
        (Groq tool calling) below. No fixed-phrase routing, no slot interviews. */
     setBusy(true);
     setAnswer('');
     try {
       setStatus('thinking');
-      const result = await askAssistant(text, {
-        labs: labs || [], invoices: invoices || [], advancePayments: advancePayments || [], accountAdjustments: accountAdjustments || [], cases: cases || [],
-        caseTypes: caseTypes || [], labContacts: labContacts || [], labAddresses: labAddresses || [], pricingOverrides: pricingOverrides || [],
-        qcInspections: qcInspections || [], caseNotes: caseNotes || {}, caseAttachments: caseAttachments || {},
-        templates: templates || [], doctorPreferences: doctorPreferences || [], allPayments: allPayments || [],
-        reconciliationItems: reconciliationItems || [], auditEvents: auditEvents || [], user,
-        allowClinicalDetail: !!userPreferences?.voice_read_clinical_detail,
-        api: {
-          labs: labs || [], invoices: invoices || [], cases: cases || [],
-          advancePayments: advancePayments || [],
-          setCurrentView, addLab, updateLab, updateCase, addCaseNote, recordQcCase, archiveCase, recordTransactionV2, recordAdvanceDepositV2,
-        },
-      });
+      const result = await askAssistant(text, toolCtx(), revisionRef.current);
       if (result.navigateTo) {
         setCurrentView(result.navigateTo);
         auditAiAction('navigate', result.navigateTo, null, 'read', true);
+      }
+      if (result.draft) {
+        // A plan is one card: every step listed, one confirmation, applied in order.
+        queueDraft(result.draft);
+        noteTurn(text, result.draft.summary, 'draft', true);
+        setBusy(false);
+        return;
       }
       if (result.pendingWrite) {
         // Every write parks in a gate: red typed-token for destructive actions,
         // amber confirmation for everything else. Nothing commits on the AI's
         // say-so alone, and the audit line stays unconfirmed until it does.
-        queueWrite(
-          result.pendingWrite,
-          result.text || text,
-          result.risk === 'destructive' ? 'destructive' : 'write',
-        );
+        const gateRisk = result.risk === 'destructive' ? 'destructive' : 'write';
+        queueWrite(result.pendingWrite, result.text || text, gateRisk);
+        noteTurn(text, result.text || text, result.pendingWrite.kind, true);
         setBusy(false);
         return;
       }
       // The registry tool id is the honest "what" for a read; the view is where it happened.
       auditAiAction(result.toolId ?? 'read', currentView, null, 'read', true);
       setAnswer(result.text);
+      setChoices(result.choices ?? []);
+      noteTurn(text, result.text, result.toolId);
       setMemoryCount(listMemories().length);
       setStatus('done');
       speak(result.text, {
@@ -377,8 +508,60 @@ export const VoiceShell: React.FC = () => {
     } finally {
       setBusy(false);
       setQuery('');
+      revisionRef.current = undefined;
     }
   };
+
+  /* Phase 2 — Jarvis opens the day. The briefing is computed by the registry
+     tool from the same engines the screens read (no model call, nothing
+     invented) and is shown once per day, the first time the panel opens. */
+  const briefingShown = useRef(false);
+  useEffect(() => {
+    if (!open || briefingShown.current) return;
+    briefingShown.current = true;
+    const today = new Date().toISOString().slice(0, 10);
+    const KEY = 'jarvis:briefing:day';
+    try { if (window.localStorage.getItem(KEY) === today) return; } catch { /* storage denied */ }
+    const tool = VOICE_TOOLS.find((t) => t.id === 'briefing');
+    if (!tool) return;
+    void (async () => {
+      try {
+        const res = await tool.run(toolCtx(), {});
+        if (!res || res.kind !== 'read' || !res.text) return;
+        setAnswer(res.text);
+        setStatus('done');
+        noteTurn('Morning briefing', res.text, 'briefing');
+        try { window.localStorage.setItem(KEY, today); } catch { /* best effort */ }
+      } catch { /* a briefing is a nicety — never a blocker */ }
+    })();
+  }, [open]);
+
+  /* Settings → Jarvis hands a held proposal, or the last reversible change, back
+     to this card. It lands on the same gate a spoken request would: nothing is
+     applied by the handoff itself. */
+  const queueWriteRef = useRef(queueWrite);
+  useEffect(() => { queueWriteRef.current = queueWrite; });
+  useEffect(() => subscribeConfirmation(() => {
+    const handoff = takeConfirmation();
+    if (!handoff) return;
+    setOpen(true);
+    setBusy(false);
+    queueWriteRef.current(handoff.cmd, handoff.summary, handoff.risk);
+  }), []);
+
+  /* A gate belongs to the operator who opened it: when the signed-in user
+     changes (or signs out), no half-confirmed write stays on the card. */
+  const gateOwnerRef = useRef<string | null>(null);
+  useEffect(() => {
+    const owner = user?.id ?? null;
+    if (gateOwnerRef.current === owner) return;
+    gateOwnerRef.current = owner;
+    setPending(null);
+    setPendingDraft(null);
+    setPendingNote('');
+    setExpectTyped(null);
+    setTypedConfirm('');
+  }, [user?.id]);
 
   const resolveClinicForWrite = (hint: string) => {
     const clinic = findLabByHint(labs || [], hint);
@@ -391,7 +574,7 @@ export const VoiceShell: React.FC = () => {
     return can(user, action) ? null : `Requires the â€œ${action}â€ permission.`;
   };
 
-  const cancelPending = () => { setPending(null); setPendingNote(''); setExpectTyped(null); setStatus('idle'); setAnswer(''); cancelSpeech(); };
+  const cancelPending = () => { dropPendingTurns(); setPendingDraft(null); setPending(null); setPendingNote(''); setExpectTyped(null); setStatus('idle'); setAnswer(''); cancelSpeech(); };
   const findCaseByNumber = (num: string): DentalCase | null => (cases || []).find((c) => c.case_number === num) || null;
 
   /* Destructive confirm: require typing the token shown in the red banner
@@ -418,6 +601,22 @@ export const VoiceShell: React.FC = () => {
 
   const executeWrite = (cmd: WriteCommand): WriteResult => {
     if (!cmd) return WRITE_OK;
+    if (cmd.kind === 'watchAdd' && cmd.watchRule) {
+      try {
+        const stored = addWatchRule(cmd.watchRule);
+        setAnswer(`Watching ${describeWatchRule(stored)}. The reminder sweeps raise it in your inbox when it trips.`);
+        setStatus('done');
+      } catch (err) {
+        return failed(err instanceof Error ? err.message : 'Could not store that watch rule.');
+      }
+      return WRITE_OK;
+    }
+    if (cmd.kind === 'watchRemove') {
+      const removed = removeWatchRule(cmd.watchId || cmd.clinicHint);
+      setAnswer(removed ? `Stopped watching ${describeWatchRule(removed)}.` : 'That watch rule is not set.');
+      setStatus('done');
+      return WRITE_OK;
+    }
     if (cmd.kind === 'createClinic') {
       try {
         const created = addLab({
@@ -1241,6 +1440,23 @@ export const VoiceShell: React.FC = () => {
     locked ? 'locked' : status === 'listening' ? 'listening' : alwaysOnActive ? 'always_on' : status === 'thinking' ? 'thinking' : 'idle';
   useEffect(() => { if (open) inputRef.current?.focus(); }, [open]);
 
+  /* Console props: the current screen as a readable label, the redacted memory
+     cards, and the same TTS call the compact panel uses. */
+  const viewLabel = useMemo(
+    () => (currentView || 'dashboard').replace(/[-_]/g, ' ').replace(/\b\w/g, (c) => c.toUpperCase()),
+    [currentView],
+  );
+  const memoryCards = useMemo(
+    () => listMemories().slice(0, 8),
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [memoryCount, turns.length],
+  );
+  const speakAnswer = (text: string) => speak(text, {
+    rate: userPreferences?.voice_tts_rate, voiceUri: userPreferences?.voice_tts_voice_uri,
+    locale: userPreferences?.voice_locale || 'en-PK',
+    allowClinicalDetail: !!userPreferences?.voice_read_clinical_detail,
+  });
+
   if (!voiceEnabled || !user || !online) return null;
 
   return (
@@ -1253,49 +1469,30 @@ export const VoiceShell: React.FC = () => {
       />
 
 
-      {open && (
-        <div className={`pointer-events-auto rounded-2xl border border-slate-200 bg-white p-4 shadow-2xl ${expanded ? 'fixed inset-4 sm:inset-10 z-[95] flex flex-col overflow-hidden' : 'w-80'}`}>
+      {open && !expanded && (
+        <div className="pointer-events-auto w-80 rounded-2xl border border-slate-200 bg-white p-4 shadow-2xl">
           <div className="flex items-center justify-between gap-2">
             <span className="text-[11px] font-bold uppercase tracking-wider text-slate-500">Jarvis {expanded ? 'â€” dedicated panel' : ''}</span>
             <div className="flex items-center gap-1.5">
-              <button type="button" onClick={() => setExpanded((v) => !v)} aria-label={expanded ? 'Collapse panel' : 'Open dedicated panel'} title={expanded ? 'Collapse' : 'Dedicated panel'} className="rounded-lg p-1 text-slate-400 hover:bg-slate-100 hover:text-slate-700">
-                {expanded ? <Minimize2 className="h-4 w-4" /> : <Maximize2 className="h-4 w-4" />}
+              <button type="button" onClick={() => setExpanded(true)} aria-label="Open dedicated panel" title="Full-screen console" className="rounded-lg p-1 text-slate-400 hover:bg-slate-100 hover:text-slate-700">
+                <Maximize2 className="h-4 w-4" />
               </button>
               <button type="button" onClick={close} aria-label="Close voice assistant" className="rounded-lg p-1 text-slate-400 hover:bg-slate-100 hover:text-slate-700"><X className="h-4 w-4" /></button>
             </div>
           </div>
-          {expanded && alwaysOnActive && (
-            <div className="mt-2.5 rounded-xl border border-emerald-200 bg-emerald-50 p-2.5 text-xs font-semibold text-emerald-800" role="status">
-              Always listening â€” speak anytime, or click the mic to type.
-            </div>
-          )}
-          {expanded && (
-            <div className="mt-3 grid grid-cols-1 lg:grid-cols-[220px_1fr] gap-3">
-              <div className="rounded-xl border border-slate-100 bg-slate-50 p-2.5 overflow-y-auto max-h-[30vh] lg:max-h-full">
-                <div className="flex items-center gap-1.5 text-[10px] font-bold uppercase tracking-wider text-slate-500"><Sparkles className="h-3.5 w-3.5" /> Quick commands</div>
-                <div className="mt-2 flex flex-col gap-1.5">
-                  {['Cash collected today', 'Overdue cases', 'Standings', 'Mir Dental balance', 'Outstanding invoices for Mir Dental', 'Month close status for October 2026', 'Open general ledger', 'Open settings'].map((cmd) => (
-                    <button key={cmd} type="button" onClick={() => void submit(cmd)} className="text-left rounded-lg border border-slate-200 bg-white px-2 py-1.5 text-[11px] font-semibold text-slate-700 hover:border-indigo-300 hover:text-indigo-700">{cmd}</button>
-                  ))}
-                </div>
-                <div className="mt-3 flex items-center gap-1.5 text-[10px] font-bold uppercase tracking-wider text-slate-500"><History className="h-3.5 w-3.5" /> Memory ({listMemories().length})<button type="button" onClick={() => { clearMemories(); setMemoryCount(0); }} className="ml-auto text-[10px] font-bold text-slate-400 hover:text-rose-600">Clear</button></div>
-                <div className="mt-1.5 max-h-48 overflow-y-auto lg:max-h-none divide-y divide-slate-200">
-                  {listMemories().slice(0, 12).map((m) => (
-                    <div key={m.id} className="py-1.5">
-                      <p className="text-[10px] font-semibold text-slate-600">{m.question}</p>
-                      <p className="text-[10px] text-slate-400 leading-snug line-clamp-2">{m.answer}</p>
-                    </div>
-                  ))}
-                  {memoryCount === 0 && <p className="text-[11px] text-slate-400 py-2">Answers get stored here (redacted) as the assistant learns.</p>}
-                </div>
-              </div>
-            </div>
-          )}
           <div className="mt-3 min-h-[64px] whitespace-pre-wrap rounded-xl border border-slate-100 bg-slate-50 p-2.5 text-xs text-slate-700" role="status" aria-live="polite">
             {busy ? 'Thinkingâ€¦' : answer || 'Ask Jarvis â€” balances, statements, payments, navigation â€” or just talk.'}
           </div>
 
-          {pending && (
+          {!busy && choices.length > 0 && (
+            <div className="mt-2 flex flex-wrap gap-1.5">
+              {choices.map((choice) => (
+                <button key={choice} type="button" onClick={() => void submit(choice)} className="rounded-lg border border-indigo-200 bg-indigo-50 px-2 py-1 text-[11px] font-semibold text-indigo-800 hover:bg-indigo-100">{choice}</button>
+              ))}
+            </div>
+          )}
+
+          {(pending || pendingDraft) && (
             <div className={`mt-2 rounded-xl border p-2.5 text-xs ${pendingRisk === 'destructive' ? 'border-rose-200 bg-rose-50 text-rose-900' : 'border-amber-200 bg-amber-50 text-amber-900'}`}>
               <div className="flex items-center gap-1.5 font-bold"><CheckCircle2 className="h-4 w-4" />{pendingRisk === 'destructive' ? 'Destructive action â€” cannot be undone' : 'Confirm this change'}</div>
               <p className="mt-1.5">{answer}</p>
@@ -1351,6 +1548,40 @@ export const VoiceShell: React.FC = () => {
           </form>
           <p className="mt-2 text-[10px] text-slate-400">Mic: {alwaysOnActive ? 'Always listening (VAD + Groq Whisper).' : cloudMic ? 'Groq Whisper cloud transcription (audio goes to Groq).' : 'No cloud mic â€” save a Groq API key in Settings â†’ Jarvis, or type the question.'} {groqReady ? 'Groq routing ON.' : 'Groq routing off â€” offline answers.'}</p>
         </div>
+      )}
+
+      {/* Full screen: a live core beside a masonry feed of what was asked, what
+          came back, and what is waiting for a decision. Same `submit`, same
+          gates — only the surface changes. */}
+      {open && expanded && (
+        <VoiceStudio
+          status={status}
+          busy={busy}
+          answer={answer}
+          query={query}
+          contextLabel={viewLabel}
+          turns={turns}
+          memories={memoryCards}
+          alwaysOn={alwaysOnActive}
+          cloudMic={cloudMic}
+          groqReady={groqReady}
+          locked={locked}
+          hasPending={!!pending}
+          pendingRisk={pendingRisk}
+          expectTyped={expectTyped}
+          typedConfirm={typedConfirm}
+          choices={choices}
+          onChoice={(choice: string) => void submit(choice)}
+          onQueryChange={setQuery}
+          onSubmit={(raw?: string) => void submit(raw)}
+          onListen={listen}
+          onSpeak={speakAnswer}
+          onTypedConfirm={setTypedConfirm}
+          onCancel={cancelPending}
+          onClearMemories={() => { clearMemories(); setMemoryCount(0); }}
+          onCollapse={() => setExpanded(false)}
+          onClose={close}
+        />
       )}
     </aside>
   );

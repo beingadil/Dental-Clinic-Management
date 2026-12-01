@@ -19,6 +19,8 @@ import type { VoiceToolContext } from './voiceRegistry';
 import type { WriteCommand } from './voiceWrite';
 import { runAgenticLoop } from './voiceAgent';
 import { getLastError } from './voiceAiRouter';
+import { newTraceId, noteEntities, recordTurn } from './voiceSession';
+import type { VoiceDraft } from './voiceDraft';
 
 export interface AssistantResult {
   text: string;
@@ -32,9 +34,15 @@ export interface AssistantResult {
   risk?: 'write' | 'destructive';
   /** Registry tool id that answered, for the audit trail. */
   toolId?: string;
+  /** 2–4 answers to pick from when the tool asked a clarifying question. */
+  choices?: string[];
+  /** A plan of several write steps, confirmed once and reported step by step. */
+  draft?: VoiceDraft;
+  /** One id for this request, used by the audit trail end to end. */
+  traceId: string;
 }
 
-const mkr = (text: string): AssistantResult => ({ text, spoke: false });
+const mkr = (text: string, traceId: string): AssistantResult => ({ text, spoke: false, traceId });
 
 /** Natural-question fallback when the agentic loop has nothing to run —
  *  never a canned keyword list; always points at something actionable on the
@@ -45,9 +53,9 @@ const noActionText = (): string =>
   "Say 'what can you do?' for everything.";
 
 /** Redact-and-remember the Q/A pair for the local "learn from us" store. */
-const finish = (text: string, raw = ''): AssistantResult => {
+const finish = (text: string, raw = '', traceId = newTraceId()): AssistantResult => {
   try { remember(raw, text); } catch { /* memory is best-effort */ }
-  return mkr(text);
+  return mkr(text, traceId);
 };
 
 /** Build the clinic context snapshot for CAG — uses the first clinic in labs
@@ -91,25 +99,46 @@ const buildFallback = (): string => {
   return "I'm not sure what you mean — could you say it a different way? Say 'what can you do?' for everything I can help with.";
 };
 
-export async function askAssistant(raw: string, ctx: VoiceToolContext): Promise<AssistantResult> {
+export async function askAssistant(
+  raw: string,
+  ctx: VoiceToolContext,
+  /** Summary of an unconfirmed write the new sentence may be revising. */
+  revisionOf?: string,
+): Promise<AssistantResult> {
   const q = (raw || '').trim();
-  const done = (text: string) => finish(text, q);
+  const traceId = newTraceId();
   if (!q) {
-    return done('What would you like to know about your clinic? Balances, statements, open cases — or just ask "what can you do?"');
+    return finish('What would you like to know about your clinic? Balances, statements, open cases — or just ask "what can you do?"', q, traceId);
   }
 
   // Build CAG context: recent cases, outstanding invoices, QC items, advance wallet, month-close, patient names.
   const { clinicContext } = buildContextForQuery(ctx) || { clinicContext: null };
 
   // Primary path: AI agentic loop (tool calling via multi-provider router).
-  const agentResult = await runAgenticLoop(q, ctx, clinicContext);
-  if (agentResult?.navigateTo) return { ...agentResult, spoke: true } as AssistantResult;
-  if (agentResult?.text) return { ...agentResult, spoke: true } as AssistantResult;
+  const agentResult = await runAgenticLoop(q, ctx, clinicContext, revisionOf, traceId);
 
-  // Fallback: natural message based on the AI provider error state; when the
-  // agent simply has nothing to run (and no provider error), ask a natural
-  // open question rather than dead-ending.
-  const err = getLastError();
-  if (err && err !== 'invalid_key') return done(buildFallback());
-  return done(noActionText());
+  let result: AssistantResult;
+  if (agentResult?.navigateTo) result = { ...agentResult, spoke: true, traceId } as AssistantResult;
+  else if (agentResult?.text) result = { ...agentResult, spoke: true, traceId } as AssistantResult;
+  else {
+    // Fallback: natural message based on the AI provider error state; when the
+    // agent simply has nothing to run (and no provider error), ask a natural
+    // open question rather than dead-ending.
+    const err = getLastError();
+    result = { text: err && err !== 'invalid_key' ? buildFallback() : noActionText(), spoke: false, traceId };
+  }
+
+  // Remember the exchange and whatever it established, so the next sentence can
+  // be a follow-up instead of a full restatement.
+  finish(result.text, q);
+  recordTurn(q, result.text);
+  if (result.pendingWrite) {
+    noteEntities({
+      clinic: result.pendingWrite.clinicHint,
+      caseNumber: result.pendingWrite.caseNumber,
+      invoiceNumber: result.pendingWrite.invoiceNumber,
+      month: result.pendingWrite.month,
+    });
+  }
+  return result;
 }

@@ -51,6 +51,12 @@ import { invoiceBalanceDue } from './financeDomain';
 import { formatDoctorName } from '../utils/doctorName';
 import { REPORTS_ENTRY_ID, REPORTS_TABS } from '../components/common/financeTabs';
 import { fillJarvisForm, jarvisFormTargets, type JarvisFormData } from './jarvisForms';
+import { describeWrite, inverseOf, lastAppliedWrite } from './voiceUndo';
+import { APPROVAL_THRESHOLD_PKR, findApproval, listApprovals, removeApproval } from './voiceApprovals';
+import {
+  WATCH_METRICS, describeWatchRule, detectAnomalies, findWatchRule, loadWatchRules,
+  type WatchMetric, type WatchRuleInput,
+} from './jarvisWatch';
 import {
   applyPatch,
   getAutoUpdatePhase,
@@ -85,7 +91,13 @@ export interface VoiceToolContext extends VoiceContext {
   allowClinicalDetail?: boolean;
 }
 
-export interface VoiceToolMatch { kind: 'read'; text: string; navigateTo?: string }
+export interface VoiceToolMatch {
+  kind: 'read';
+  text: string;
+  navigateTo?: string;
+  /** 2–4 complete answers the operator can pick, when asking beats guessing. */
+  choices?: string[];
+}
 /** A tool proposes an action; execution happens only after operator confirmation. */
 export interface VoiceToolAction {
   kind: 'action';
@@ -123,6 +135,20 @@ const summarizeUpdatePhase = (phase: AutoUpdatePhase): string => {
   }
 };
 
+/** ISO date from a tool arg, or undefined when it is absent or malformed. */
+const isoArg = (value: unknown): string | undefined => {
+  const text = String(value ?? '').trim();
+  return /^\d{4}-\d{2}-\d{2}$/.test(text) ? text : undefined;
+};
+
+/** A typed date window from the tool args, when the model supplied one. */
+const windowFromArgs = (args: Record<string, unknown>): { from?: string; to?: string; allTime: boolean } | null => {
+  const from = isoArg(args.from);
+  const to = isoArg(args.to);
+  if (!from && !to) return null;
+  return { from, to, allTime: false };
+};
+
 const clinicFor = (ctx: VoiceToolContext, q: string) => guessClinic(ctx, q);
 type ClinicNeed = { error: string; clinic?: undefined } | { clinic: DentalLab; error?: undefined };
 const needClinic = (ctx: VoiceToolContext, q: string): ClinicNeed => {
@@ -154,6 +180,9 @@ const NAV: Record<string, string> = {
   'batch print': 'print-invoices',
 };
 
+/** The canonical view ids the model is allowed to name (schema enum). */
+export const NAV_VIEW_IDS: string[] = [...new Set(Object.values(NAV))];
+
 /** Resolve the many phrasings of "open that screen" to a real view id. */
 const resolveView = (raw: string): string | null => {
   const base = raw.trim().toLowerCase().replace(/[^a-z0-9 ]+/g, '');
@@ -168,7 +197,7 @@ const resolveView = (raw: string): string | null => {
 const tools: VoiceTool[] = [
   // ── Navigation ─────────────────────────────────────────────────────────
   {
-    id: 'navigate', description: 'Open any screen in the app. Args: { view: string } — e.g. dashboard, cases, billing, labs, catalog, settings, print-invoices, ledger, statements, insights, notifications. Unresolved names are reported back, not silently dropped.', risk: 'read',
+    id: 'navigate', description: `Open any screen in the app. Args: { view: ${NAV_VIEW_IDS.join('|')} }. Unresolved names are reported back, not silently dropped.`, risk: 'read',
     run(_ctx, args) {
       const raw = String(args.view || '').trim();
       if (!raw) return null;
@@ -234,6 +263,169 @@ const tools: VoiceTool[] = [
   {
     id: 'briefing', description: 'Morning briefing: cash, deliveries, outstanding, overdue. No args.', risk: 'read',
     run: (ctx) => ({ kind: 'read', text: getTodayBriefing(ctx) }),
+  },
+  {
+    id: 'what_changed', description: 'What changed in the app recently, from the audit trail. Args: { hours?: number } — default 24', risk: 'read',
+    run: (ctx, args) => {
+      const hours = Math.max(1, Math.min(24 * 14, Number(args.hours) || 24));
+      const since = Date.now() - hours * 60 * 60 * 1000;
+      const rows = (ctx.auditEvents || []).filter((e) => {
+        const at = new Date(String(e.timestamp)).getTime();
+        return Number.isFinite(at) && at >= since;
+      });
+      if (!rows.length) return { kind: 'read', text: `Nothing was recorded in the last ${hours} hour(s).` };
+      const counts = new Map<string, number>();
+      for (const row of rows) {
+        const label = String(row.action || 'change').replace(/_/g, ' ');
+        counts.set(label, (counts.get(label) ?? 0) + 1);
+      }
+      const top = [...counts.entries()].sort((a, b) => b[1] - a[1]).slice(0, 8)
+        .map(([label, n]) => `${label} ×${n}`).join(', ');
+      const latest = rows.slice(0, 3)
+        .map((r) => `${String(r.action || 'change').replace(/_/g, ' ')}${r.entity_ref ? ` (${r.entity_ref})` : ''}`)
+        .join('; ');
+      return { kind: 'read', text: `${rows.length} change(s) in the last ${hours} hour(s): ${top}. Most recent: ${latest}.` };
+    },
+  },
+  {
+    id: 'fill_form', description: 'Pre-fill a form that is already open, for the operator to review — never saves. Args: { target: string, data: object }. Ask which form if unsure; open ones are listed back to you.', risk: 'read',
+    run: (_ctx, args) => {
+      const target = String(args.target || '').trim();
+      const raw = args.data;
+      const data = raw && typeof raw === 'object' && !Array.isArray(raw) ? raw as JarvisFormData : null;
+      if (!target) {
+        const open = jarvisFormTargets();
+        return { kind: 'read', text: open.length ? `Which form should I fill? Open right now: ${open.join(', ')}.` : 'No form is open — open one first, then tell me what to put in it.' };
+      }
+      if (!data || !Object.keys(data).length) return { kind: 'read', text: 'What should I put in the form?' };
+      const filled = fillJarvisForm(target, data);
+      return {
+        kind: 'read',
+        text: filled
+          ? `Filled ${target}. Check the fields and press save when it looks right — I have not committed anything.`
+          : `That form is not open${jarvisFormTargets().length ? ` (open: ${jarvisFormTargets().join(', ')})` : ''}. Open it first and I will fill it.`,
+      };
+    },
+  },
+  {
+    id: 'ask_user', description: 'Ask the operator instead of guessing. Args: { question: string, options: string[] } — 2–4 complete answers they can pick.', risk: 'read',
+    run: (_ctx, args) => {
+      const question = String(args.question || '').trim();
+      if (!question) return null;
+      const options = Array.isArray(args.options)
+        ? [...new Set((args.options as unknown[]).map((o) => String(o).trim()).filter(Boolean))].slice(0, 4)
+        : [];
+      // One option is not a question — let the model ask again in words.
+      return options.length >= 2
+        ? { kind: 'read', text: question, choices: options }
+        : { kind: 'read', text: question };
+    },
+  },
+  {
+    id: 'watch_add', description: 'Store a watch rule: alert the operator when a number crosses a threshold. Args: { metric: balance|unpaid_invoices|overdue_cases|qc_pass_rate, direction: above|below, threshold: number, clinic?: string, phrase?: string }. The reminder sweeps evaluate it and raise an inbox alert.', risk: 'write',
+    run: (ctx, args) => {
+      const metric = String(args.metric || '').trim().toLowerCase() as WatchMetric;
+      const direction = String(args.direction || '').trim().toLowerCase();
+      const threshold = Number(args.threshold);
+      const clinicName = String(args.clinic || '').trim();
+      if (!WATCH_METRICS.includes(metric)) {
+        return { kind: 'read', text: 'Which number should I watch — the clinic balance, unpaid invoices, overdue cases, or the QC pass rate?' };
+      }
+      if (direction !== 'above' && direction !== 'below') {
+        return { kind: 'read', text: 'Should it alert you when the number goes above the threshold, or below it?' };
+      }
+      if (!Number.isFinite(threshold) || threshold <= 0) {
+        return { kind: 'read', text: 'What threshold should I watch — like PKR 100,000, 5 overdue cases, or a 90% pass rate?' };
+      }
+      let clinic: string | null = null;
+      if (clinicName) {
+        const need = needClinic(ctx, clinicName);
+        if (need.error !== undefined) return { kind: 'read', text: need.error };
+        clinic = need.clinic.name;
+      }
+      const rule: WatchRuleInput = { clinic, metric, direction, threshold, phrase: String(args.phrase || '') };
+      return {
+        kind: 'action',
+        risk: 'write',
+        pending: { kind: 'watchAdd', amount: 0, clinicHint: clinic || 'all clinics', method: 'bank', watchRule: rule },
+        summary: `Watch ${describeWatchRule({ clinic, metric, direction, threshold })}`,
+      };
+    },
+  },
+  {
+    id: 'watch_list', description: 'List the watch rules that are set. No args.', risk: 'read',
+    run: () => {
+      const rules = loadWatchRules();
+      if (!rules.length) {
+        return { kind: 'read', text: 'No watch rules yet. Say "tell me when Mir Dental balance crosses 100,000" and I will store one.' };
+      }
+      const listed = rules.map((rule, i) => `${i + 1}. ${describeWatchRule(rule)}`).join('; ');
+      return { kind: 'read', text: `${rules.length} watch rule(s): ${listed}.` };
+    },
+  },
+  {
+    id: 'watch_remove', description: 'Remove a watch rule. Args: { id?: string } — the rule words or its id; omit for the oldest.', risk: 'write',
+    run: (_ctx, args) => {
+      const hit = findWatchRule(String(args.id || '') || undefined);
+      if (!hit) {
+        const rules = loadWatchRules();
+        return { kind: 'read', text: rules.length ? `Which one? Active: ${rules.map((rule) => describeWatchRule(rule)).join('; ')}.` : 'No watch rules are set.' };
+      }
+      return {
+        kind: 'action',
+        risk: 'write',
+        pending: { kind: 'watchRemove', amount: 0, clinicHint: hit.clinic || 'all clinics', method: 'bank', watchId: hit.id },
+        summary: `Stop watching ${describeWatchRule(hit)}`,
+      };
+    },
+  },
+  {
+    id: 'anomalies', description: 'Unusual moves this month: a clinic’s billing jumping or falling, the QC pass rate dropping. No args.', risk: 'read',
+    run: (ctx) => {
+      const found = detectAnomalies({
+        labs: ctx.labs || [], invoices: ctx.invoices || [], cases: ctx.cases || [], qcInspections: ctx.qcInspections || [],
+      });
+      if (!found.length) return { kind: 'read', text: 'Nothing unusual this month — clinic billing and QC pass rates are inside their normal range.' };
+      return { kind: 'read', text: `${found.length} unusual move(s): ${found.map((a) => a.text).join(' ')}` };
+    },
+  },
+  {
+    id: 'undo_last', description: 'Undo the last change I applied, when the domain allows a reversal — a case status or priority, an archive/restore, one clinic field, the assigned doctor. Payments, invoices, adjustments and deletes have no safe reversal; say so instead of inventing one. No args.', risk: 'write',
+    run: () => {
+      const last = lastAppliedWrite();
+      if (!last) return { kind: 'read', text: 'Nothing to undo yet — I have not applied a change in this session.' };
+      const inverse = inverseOf(last.cmd, last.before);
+      if (!inverse) {
+        return {
+          kind: 'read',
+          text: `The last change (${describeWrite(last.cmd)}) cannot be reversed safely — money, invoices and deletes are append-only here. Tell me the correction and I will propose that instead.`,
+        };
+      }
+      return { kind: 'action', risk: 'write', pending: inverse.pending, summary: `Undo: ${inverse.summary}` };
+    },
+  },
+  {
+    id: 'pending_approvals', description: 'List the expensive (PKR 50,000+) or destructive proposals that were left unconfirmed and are held for approval. No args.', risk: 'read',
+    run: () => {
+      const rows = listApprovals();
+      if (!rows.length) {
+        return { kind: 'read', text: `Nothing is waiting for approval. Proposals of PKR ${APPROVAL_THRESHOLD_PKR.toLocaleString()} or more, and destructive ones, are held here when you move on without confirming them.` };
+      }
+      const listed = rows.map((row, i) => `${i + 1}. ${row.summary}`).join('; ');
+      return { kind: 'read', text: `${rows.length} waiting for approval: ${listed}. Name one and I will put it back on the confirmation card.` };
+    },
+  },
+  {
+    id: 'approve_queued', description: 'Bring a held proposal back to its confirmation card. Args: { id?: string } — the summary words or the queue id; omit it for the oldest. Approving still needs the normal confirmation; nothing applies on this call.', risk: 'write',
+    run: (_ctx, args) => {
+      const hit = findApproval(String(args.id || '') || undefined);
+      if (!hit) {
+        const rows = listApprovals();
+        return { kind: 'read', text: rows.length ? `Nothing matched. Waiting: ${rows.map((row) => row.summary).join('; ')}.` : 'Nothing is waiting for approval.' };
+      }
+      removeApproval(hit.id);
+      return { kind: 'action', risk: hit.risk, pending: hit.cmd, summary: hit.summary };
+    },
   },
   {
     id: 'qc_state', description: 'DS-XXXX QC pass/fail/attempt count and open gate. Args: { caseNumber: string }', risk: 'read',
@@ -500,33 +692,37 @@ const tools: VoiceTool[] = [
     },
   },
   {
-    id: 'statement', description: 'Monthly/All Time statement for a clinic. Args: { clinic: string, period?: string }', risk: 'read',
+    id: 'statement', description: 'Statement for a clinic. Args: { clinic: string, period?: "today"|"this month"|"last month"|"all time", from?: ISO date, to?: ISO date }', risk: 'read',
     run: (ctx, args) => {
       const q = String(args.clinic || '') + ' ' + String(args.period || '');
       const need = needClinic(ctx, q);
       if (need.error !== undefined) return { kind: 'read', text: need.error };
-      const period = periodFromQuery(q);
+      const explicit = windowFromArgs(args);
+      const period = explicit || periodFromQuery(q);
       const { from, to } = period.allTime ? { from: undefined, to: undefined } : period;
       return { kind: 'read', text: `For ${need.clinic.name}: ${getStatementAnswer(ctx, need.clinic.id, from, to, period.allTime)}` };
     },
   },
   {
-    id: 'ledger', description: 'A clinic ledger window. Args: { clinic: string, period?: string }', risk: 'read',
+    id: 'ledger', description: 'A clinic ledger window. Args: { clinic: string, period?: string, from?: ISO date, to?: ISO date }', risk: 'read',
     run: (ctx, args) => {
       const q = String(args.clinic || '') + ' ' + String(args.period || '');
       const need = needClinic(ctx, q);
       if (need.error !== undefined) return { kind: 'read', text: need.error };
-      const period = periodFromQuery(q);
+      const period = windowFromArgs(args) || periodFromQuery(q);
       return { kind: 'read', text: `For ${need.clinic.name}: ${getLedgerAnswer(ctx, need.clinic.id, period.from, period.to)}` };
     },
   },
   {
-    id: 'outstanding', description: 'Outstanding invoices for a clinic. Args: { clinic: string }', risk: 'read',
+    id: 'outstanding', description: 'Outstanding invoices for a clinic. Args: { clinic: string, overdueOnly?: boolean }', risk: 'read',
     run: (ctx, args) => {
       const q = String(args.clinic || '');
       const need = needClinic(ctx, q);
       if (need.error !== undefined) return { kind: 'read', text: need.error };
-      return { kind: 'read', text: getUnpaid(ctx, need.clinic.id, { overdue: /overdue/.test(q.toLowerCase()) }) };
+      // The flag is the schema's job now; the word in the sentence is a fallback
+      // for older callers and for "who is overdue at Mir Dental".
+      const overdue = args.overdueOnly === true || /overdue/.test(q.toLowerCase());
+      return { kind: 'read', text: getUnpaid(ctx, need.clinic.id, { overdue }) };
     },
   },
   {
@@ -607,6 +803,9 @@ const tools: VoiceTool[] = [
         const inv = invoices.find((i) => i.invoice_number.toUpperCase() === n)!;
         return sum + invoiceBalanceDue(inv);
       }, 0);
+      if (args.dryRun === true) {
+        return { kind: 'read', text: `Dry run — ${unique.length} invoice(s) would be marked paid in full: ${unique.join(', ')}. Outstanding now: PKR ${total.toLocaleString()}. Nothing has been changed; say go ahead to apply it.` };
+      }
       return { kind: 'action', risk: 'write', pending: { kind: 'markPaid', amount: total, clinicHint: invoices[0].lab_name, invoiceNumbers: unique, method: 'bank' }, summary: `Mark ${unique.join(', ')} paid - PKR ${total.toLocaleString()} outstanding` };
     },
   },
@@ -825,12 +1024,20 @@ const tools: VoiceTool[] = [
     },
   },
   {
-    id: 'bulkCaseStatus', description: 'Move several case numbers to one stage at once. Args: { caseNumbers: string[], targetStatus: string }', risk: 'write',
-    run: (_ctx, args) => {
+    id: 'bulkCaseStatus', description: 'Move several case numbers to one stage at once. Args: { caseNumbers: string[], targetStatus: string, dryRun?: boolean } — call with dryRun:true first to show exactly what would change.', risk: 'write',
+    run: (ctx, args) => {
       const nums = Array.from(new Set((args.caseNumbers as string[] || []).map((n) => n.toUpperCase())));
       const targetStatus = String(args.targetStatus || '').toLowerCase();
       if (!nums.length || !targetStatus) return { kind: 'read', text: 'Sure — which cases do you want marked ready? Tell me the numbers, like DS-0001, DS-0002.' };
       const summary = `Move ${nums.length} case(s) (${nums.slice(0, 4).join(', ')}) to "${targetStatus}"`;
+      if (args.dryRun === true) {
+        const known = new Set((ctx.cases || []).map((c) => String(c.case_number).toUpperCase()));
+        const found = nums.filter((n) => known.has(n));
+        const missing = nums.filter((n) => !known.has(n));
+        const listed = found.length ? `${found.length} found (${found.join(', ')})` : 'none of those numbers exist';
+        const gaps = missing.length ? `; not found: ${missing.join(', ')}` : '';
+        return { kind: 'read', text: `Dry run — moving ${found.length} case(s) to "${targetStatus}": ${listed}${gaps}. Nothing has been changed; say go ahead to apply it.` };
+      }
       return { kind: 'action', risk: 'write', pending: { kind: 'bulkCaseStatus', amount: 0, clinicHint: nums.join(', '), bulkCaseNumbers: nums, targetStatus, method: 'bank' }, summary };
     },
   },
@@ -979,10 +1186,14 @@ const tools: VoiceTool[] = [
     },
   },
   {
-    id: 'bulk_archive', description: 'Archive all delivered cases older than 30 days in one action. No args.', risk: 'write',
-    run: (ctx) => {
+    id: 'bulk_archive', description: 'Archive all delivered cases older than 30 days in one action. Args: { dryRun?: boolean } — call with dryRun:true to list what would be archived first.', risk: 'write',
+    run: (ctx, args) => {
       const due = selectCasesToAutoArchive(ctx.cases || [], new Date(`${getTodayStr()}T00:00:00`));
       if (!due.length) return { kind: 'read', text: 'Nothing to archive — no delivered case is more than 30 days past delivery.' };
+      if (args.dryRun === true) {
+        const listed = due.slice(0, 6).map((c) => c.case_number).join(', ');
+        return { kind: 'read', text: `Dry run — ${due.length} delivered case(s) older than 30 days would be archived${listed ? `: ${listed}` : ''}. Nothing has been changed; say go ahead to apply it.` };
+      }
       return { kind: 'action', risk: 'write', summary: `Archive ${due.length} delivered case(s) older than 30 days?`, pending: { kind: 'bulkArchive', clinicHint: '', amount: 0, method: 'cash' } } as never;
     },
   },
@@ -1260,16 +1471,16 @@ export const TOOL_PARAMS: Record<string, { required: string[]; optional: string[
   case_attachments: { required: ['caseNumber'], optional: [] },
   exportInvoicesCsv: { required: [], optional: [] },
   exportTransactionsCsv: { required: [], optional: [] },
-  statement: { required: ['clinic'], optional: ['period'] },
-  ledger: { required: ['clinic'], optional: ['period'] },
-  outstanding: { required: ['clinic'], optional: [] },
+  statement: { required: ['clinic'], optional: ['period', 'from', 'to'] },
+  ledger: { required: ['clinic'], optional: ['period', 'from', 'to'] },
+  outstanding: { required: ['clinic'], optional: ['overdueOnly'] },
   advanceWallet: { required: ['clinic'], optional: [] },
   invoiceSearch: { required: ['query'], optional: [] },
   codebase: { required: ['query'], optional: [] },
   recordPayment: { required: ['clinic', 'amount'], optional: ['method', 'invoice'] },
   recordAdvance: { required: ['clinic', 'amount'], optional: ['method'] },
   applyAdvance: { required: ['invoice', 'amount'], optional: ['clinic'] },
-  markInvoicePaid: { required: ['invoiceNumbers'], optional: [] },
+  markInvoicePaid: { required: ['invoiceNumbers'], optional: ['dryRun'] },
   printSettingsSave: { required: [], optional: ['paper', 'margin', 'fontSize', 'showLogo', 'logoPosition', 'jobSlipStyle'] },
   printSectionsSave: { required: ['docKind', 'sections'], optional: [] },
   notificationConfigSave: { required: ['type', 'frequencies'], optional: ['escalation', 'thresholdDays', 'interval'] },
@@ -1284,7 +1495,7 @@ export const TOOL_PARAMS: Record<string, { required: string[]; optional: string[
   recordQc: { required: ['caseNumber', 'qcResult'], optional: ['qcReason'] },
   archiveCase: { required: ['caseNumber'], optional: [] },
   caseUpdateFields: { required: ['caseNumber'], optional: ['priority', 'shade', 'material', 'instructions', 'teeth', 'delivery_date'] },
-  bulkCaseStatus: { required: ['caseNumbers', 'targetStatus'], optional: [] },
+  bulkCaseStatus: { required: ['caseNumbers', 'targetStatus'], optional: ['dryRun'] },
   restoreCase: { required: ['caseNumber'], optional: [] },
   caseTemplateSave: { required: ['caseNumber', 'templateName'], optional: [] },
   deleteCase: { required: ['caseNumber'], optional: [] },
@@ -1297,4 +1508,11 @@ export const TOOL_PARAMS: Record<string, { required: string[]; optional: string[
   checkUpdates: { required: [], optional: [] },
   applyPatch: { required: [], optional: [] },
   help: { required: [], optional: [] },
+  undo_last: { required: [], optional: [] },
+  pending_approvals: { required: [], optional: [] },
+  approve_queued: { required: [], optional: ['id'] },
+  watch_add: { required: ['metric', 'direction', 'threshold'], optional: ['clinic', 'phrase'] },
+  watch_list: { required: [], optional: [] },
+  watch_remove: { required: [], optional: ['id'] },
+  anomalies: { required: [], optional: [] },
 };

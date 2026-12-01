@@ -1,8 +1,205 @@
 import tailwindcss from '@tailwindcss/vite';
 import react from '@vitejs/plugin-react';
+import fs from 'node:fs';
+import os from 'node:os';
 import path from 'path';
-import {defineConfig} from 'vite';
+import {defineConfig, type Plugin} from 'vite';
 import pkg from './package.json';
+
+/**
+ * Dev-only bridge to the model, for testing the assistant in a browser preview.
+ *
+ * The desktop shell performs model calls in Rust (`src-tauri/src/jarvis_ai.rs`),
+ * where the key lives; a browser has no IPC, so the assistant would answer
+ * offline only. This middleware runs in the **dev server process** — never in a
+ * build (`apply: 'serve'`) — reads the same app-data key file, and forwards
+ * chat/transcription to the provider. The key is never sent to the page, never
+ * enters the bundle, and never appears in a response body. It also accepts a key
+ * typed in Settings → Jarvis AI, into the same file the desktop app reads, so the
+ * save/replace/clear flow can be exercised without building the shell.
+ */
+const JARVIS_KEY_FILE = path.join(
+  process.env.APPDATA || path.join(os.homedir(), '.config'),
+  'pk.dentalsolutions.app',
+  'jarvis-ai.json',
+);
+
+const readJarvisKeys = (): Record<string, string> => {
+  try {
+    const parsed = JSON.parse(fs.readFileSync(JARVIS_KEY_FILE, 'utf8'));
+    return parsed && typeof parsed.keys === 'object' ? parsed.keys as Record<string, string> : {};
+  } catch {
+    return {};
+  }
+};
+
+/** The whole file, so a write keeps fields this bridge does not own. */
+const readKeyFile = (): Record<string, any> => {
+  try {
+    const parsed = JSON.parse(fs.readFileSync(JARVIS_KEY_FILE, 'utf8'));
+    return parsed && typeof parsed === 'object' ? parsed : {};
+  } catch {
+    return {};
+  }
+};
+
+/** Store (or clear, with an empty key) one provider key. Returns what is present. */
+const saveJarvisKey = (providerId: string, key: string): string[] => {
+  const file = readKeyFile();
+  const keys: Record<string, string> = { ...(file.keys || {}) };
+  if (key) keys[providerId] = key;
+  else delete keys[providerId];
+  fs.mkdirSync(path.dirname(JARVIS_KEY_FILE), { recursive: true });
+  fs.writeFileSync(JARVIS_KEY_FILE, JSON.stringify({ ...file, keys }, null, 2), 'utf8');
+  return Object.keys(keys);
+};
+
+/**
+ * Loopback only. `npm run dev` listens on 0.0.0.0, and these routes can spend the
+ * operator's key — they must never be reachable from another machine.
+ */
+const LOOPBACK = ['127.0.0.1', '::1', '::ffff:127.0.0.1'];
+const fromThisMachine = (req: import('node:http').IncomingMessage): boolean =>
+  LOOPBACK.includes(String(req.socket?.remoteAddress || ''));
+
+const GROQ_STT = 'https://api.groq.com/openai/v1/audio/transcriptions';
+
+const readJsonBody = (req: import('node:http').IncomingMessage): Promise<Record<string, any>> =>
+  new Promise((resolve, reject) => {
+    let raw = '';
+    req.on('data', (chunk) => { raw += chunk; });
+    req.on('end', () => {
+      try { resolve(raw ? JSON.parse(raw) : {}); } catch (error) { reject(error); }
+    });
+    req.on('error', reject);
+  });
+
+const sendJson = (res: import('node:http').ServerResponse, status: number, body: unknown): void => {
+  res.statusCode = status;
+  res.setHeader('Content-Type', 'application/json');
+  res.end(JSON.stringify(body));
+};
+
+const jarvisDevBridge = (): Plugin => ({
+  name: 'jarvis-dev-bridge',
+  apply: 'serve',
+  configureServer(server) {
+    server.middlewares.use('/__jarvis', (req, res, next) => {
+      if (!fromThisMachine(req)) { sendJson(res, 403, { error: 'not_local' }); return; }
+      const route = (req.url || '/').split('?')[0];
+
+      // Presence only — the same contract the Rust command exposes.
+      if (route === '/keys' && req.method === 'GET') {
+        sendJson(res, 200, Object.keys(readJarvisKeys()));
+        return;
+      }
+
+      // Save or clear a provider key, as Settings → Jarvis AI does in the shell.
+      if (route === '/keys' && req.method === 'POST') {
+        void (async () => {
+          const body = await readJsonBody(req).catch(() => null);
+          const providerId = String(body?.providerId || '').trim().toLowerCase();
+          const key = typeof body?.key === 'string' ? body.key.trim() : '';
+          if (!/^[a-z0-9_-]{2,32}$/.test(providerId)) {
+            sendJson(res, 400, { error: 'invalid_request' });
+            return;
+          }
+          sendJson(res, 200, saveJarvisKey(providerId, key));
+        })();
+        return;
+      }
+
+      if (route === '/chat' && req.method === 'POST') {
+        void (async () => {
+          const keys = readJarvisKeys();
+          const body = await readJsonBody(req).catch(() => null);
+          if (!body) { sendJson(res, 400, { error: 'invalid_request' }); return; }
+          const providers = Array.isArray(body.providers) ? body.providers : [];
+          for (const provider of providers) {
+            const id = String(provider?.id || '').toLowerCase();
+            const key = keys[id];
+            if (!key || !provider?.baseUrl) continue;
+            try {
+              const upstream = await fetch(`${String(provider.baseUrl).replace(/\/$/, '')}/chat/completions`, {
+                method: 'POST',
+                headers: {
+                  'Content-Type': 'application/json',
+                  Authorization: `Bearer ${key}`,
+                  ...(provider.extraHeaders || {}),
+                },
+                body: JSON.stringify({
+                  model: provider.model || 'openai/gpt-oss-120b',
+                  messages: body.messages || [],
+                  ...(Array.isArray(body.tools) && body.tools.length ? { tools: body.tools } : {}),
+                  ...(body.toolChoice ? { tool_choice: body.toolChoice } : {}),
+                  ...(body.maxTokens ? { max_tokens: body.maxTokens } : {}),
+                  ...(typeof body.temperature === 'number' ? { temperature: body.temperature } : {}),
+                }),
+                signal: AbortSignal.timeout(Math.max(3000, Number(body.timeoutMs) || 15000)),
+              });
+              const raw = await upstream.text();
+              if (!upstream.ok) {
+                const error = upstream.status === 401 ? 'invalid_key'
+                  : upstream.status === 429 ? 'rate_limited'
+                  : upstream.status >= 500 ? 'server_error'
+                  : /model/i.test(raw) ? 'invalid_model' : 'server_error';
+                sendJson(res, 200, {
+                  content: null, tool_calls: null,
+                  provider: provider.id, provider_name: provider.name || provider.id, error,
+                });
+                return;
+              }
+              const payload = JSON.parse(raw);
+              const message = payload?.choices?.[0]?.message ?? {};
+              sendJson(res, 200, {
+                content: message.content ?? null,
+                tool_calls: Array.isArray(message.tool_calls) ? message.tool_calls : null,
+                provider: provider.id,
+                provider_name: provider.name || provider.id,
+                error: null,
+              });
+              return;
+            } catch {
+              /* try the next provider */
+            }
+          }
+          sendJson(res, 200, {
+            content: null, tool_calls: null, provider: 'none', provider_name: 'none', error: 'invalid_key',
+          });
+        })();
+        return;
+      }
+
+      if (route === '/transcribe' && req.method === 'POST') {
+        void (async () => {
+          const key = readJarvisKeys().groq;
+          const body = await readJsonBody(req).catch(() => null);
+          if (!key || !body) { sendJson(res, 200, { text: null }); return; }
+          try {
+            const audio = Buffer.from(String(body.audioB64 || ''), 'base64');
+            const form = new FormData();
+            form.append('model', 'whisper-large-v3');
+            form.append('file', new Blob([new Uint8Array(audio)], { type: String(body.mime || 'audio/webm') }), 'clip.webm');
+            const upstream = await fetch(GROQ_STT, {
+              method: 'POST',
+              headers: { Authorization: `Bearer ${key}` },
+              body: form,
+              signal: AbortSignal.timeout(30000),
+            });
+            if (!upstream.ok) { sendJson(res, 200, { text: null }); return; }
+            const payload = await upstream.json() as { text?: string };
+            sendJson(res, 200, { text: payload.text ?? null });
+          } catch {
+            sendJson(res, 200, { text: null });
+          }
+        })();
+        return;
+      }
+
+      next();
+    });
+  },
+});
 
 export default defineConfig(() => {
   return {
@@ -17,7 +214,7 @@ export default defineConfig(() => {
     define: {
       __APP_VERSION__: JSON.stringify(pkg.version),
     },
-    plugins: [react(), tailwindcss()],
+    plugins: [react(), tailwindcss(), jarvisDevBridge()],
     resolve: {
       alias: {
         '@': path.resolve(__dirname, '.'),

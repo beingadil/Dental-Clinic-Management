@@ -69,6 +69,8 @@ import { buildLabDeletionImpact, applyLabDeletion } from '../services/labDeletio
 import type { LabDeletionImpact } from '../services/labDeletion';
 import { applyBrandColor } from '../services/brandingTheme';
 import { readNotificationCadence, readEscalationRule, NOTIFICATION_CONFIG_CHANGED } from '../services/notificationSettings';
+import { loadWatchRules, watchRuleNotifications } from '../services/jarvisWatch';
+import { clearOperatorMemory } from '../services/jarvisOperatorMemory';
 import { useTransactionCommands } from './hooks/useTransactionCommands';
 import type { PaymentPatch } from './hooks/useTransactionCommands';
 import { useAuthDomain } from './hooks/useAuthDomain';
@@ -1003,6 +1005,34 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       setNotifications((prev) => prependUniqueNotifications(prev, alerts));
     }
   }, [invoices, todayStr, notifConfigRev]);
+
+  // Fourth sweep: JARVIS WATCH RULES — "tell me when Mir Dental crosses 100k".
+  // The rule is stored once by voice and read here on the same cadence as the
+  // reminder sweeps; the alert id is rule + day, so a re-render cannot insert
+  // the same alert twice.
+  useEffect(() => {
+    const rules = loadWatchRules();
+    if (!rules.length) return;
+    const fresh = watchRuleNotifications(
+      rules,
+      { labs: labs || [], invoices: invoices || [], cases: cases || [], qcInspections: qcInspections || [] },
+      todayStr,
+    );
+    if (!fresh.length) return;
+    setNotifications((prev) => prependUniqueNotifications(prev, fresh));
+  }, [labs, invoices, cases, qcInspections, todayStr, notifConfigRev]);
+
+  // Jarvis's pending memory belongs to one signed-in person: the approval queue
+  // and the undo slot are module-level (voice shell + Settings both read them),
+  // so a sign-out or a user switch must empty them — the next operator must not
+  // find, or approve, the previous operator's unconfirmed change.
+  const jarvisMemoryOwner = useRef<string | null>(null);
+  useEffect(() => {
+    const owner = user?.id ?? null;
+    if (jarvisMemoryOwner.current === owner) return;
+    jarvisMemoryOwner.current = owner;
+    clearOperatorMemory();
+  }, [user?.id]);
 
   // Agent workflow listener trigger simulation
   //

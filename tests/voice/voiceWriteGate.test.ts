@@ -44,8 +44,11 @@ describe('every AI write is gated before it commits', () => {
   it('keeps both gates and their confirmation branches', () => {
     expect(shell).toContain("pendingRisk === 'write'");
     expect(shell).toContain("pendingRisk === 'destructive'");
-    // The amber branch is what actually runs an approved write.
-    expect(/pendingRisk === 'write'[\s\S]{0,900}?await executeWrite\(cmd\)/.test(shell))
+    // The amber branch is what actually runs an approved write. The window
+    // covers the branch's yes/no vocabulary and revision hand-off before the
+    // approved call, so it stays a real proximity check rather than a match
+    // anywhere in the file.
+    expect(/pendingRisk === 'write'[\s\S]{0,1800}?await executeWrite\(cmd\)/.test(shell))
       .toBe(true);
   });
 });

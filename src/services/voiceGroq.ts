@@ -6,10 +6,8 @@
  * Clear) kills Groq immediately.
  */
 import {
-  clearJarvisApiKey,
   hasJarvisKey,
   jarvisChat,
-  setJarvisApiKey,
   transcribeAudio,
   type JarvisChatMessage,
   type JarvisToolCall,
@@ -30,9 +28,6 @@ export const groqKeyPresent = (): boolean => hasJarvisKey('groq');
 
 export const groqEnabled = (): boolean =>
   groqKeyPresent() && (typeof localStorage === 'undefined' || localStorage.getItem(ENABLED) !== 'false');
-
-export const setGroqKey = (key: string): Promise<void> => setJarvisApiKey('groq', key);
-export const clearGroqKey = (): Promise<void> => clearJarvisApiKey('groq');
 
 export type GroqChatMessage = JarvisChatMessage;
 

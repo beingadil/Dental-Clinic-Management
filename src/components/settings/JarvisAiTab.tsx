@@ -19,16 +19,20 @@
 import React, { useEffect, useMemo, useState } from 'react';
 import {
   Bot, Check, CheckCircle2, Eye, EyeOff, KeyRound, Loader2, Mic, MicOff, PlugZap,
-  ShieldCheck, Sparkles, TriangleAlert, X, Zap,
+  RotateCcw, ShieldCheck, Sparkles, TriangleAlert, X, Zap,
 } from 'lucide-react';
 import { GlassSelect, StatusChip } from '../common/ui';
 import { useApp } from '../../context/AppContext';
 import {
-  getProviders, refreshProviderKeys, setProviderKey, setProviderEnabled, setProviderModel,
+  getProviders, setProviderKey, setProviderEnabled, setProviderModel,
   setProviderBaseUrl, testProvider,
   type AiProviderId, type AiChatResult,
 } from '../../services/voiceAiRouter';
 import { hasJarvisKey, loadJarvisKeyPresence, subscribeJarvisAi } from '../../services/jarvisAi';
+import {
+  listApprovals, requestConfirmation, useApprovalsVersion, type QueuedApproval,
+} from '../../services/voiceApprovals';
+import { inverseOf, lastAppliedWrite, useUndoVersion } from '../../services/voiceUndo';
 
 const META: Record<AiProviderId, { tagline: string; hint: string; accent: string }> = {
   groq: {
@@ -123,6 +127,33 @@ const VoiceSettings: React.FC = () => {
   const voiceOn = !!userPreferences?.voice_enabled;
   const alwaysListen = !!userPreferences?.voice_always_listen;
   const clinicalAloud = !!userPreferences?.voice_read_clinical_detail;
+
+  /* The confirmation card lives in the voice shell, so the shell's memory —
+     held proposals and the last reversible change — used to be reachable only by
+     speaking. These two versions are the stores' change counters: the panel
+     below lists them and hands one back to the card. */
+  const approvalsVersion = useApprovalsVersion();
+  const undoVersion = useUndoVersion();
+  const approvals = useMemo(() => listApprovals(), [approvalsVersion]);
+  const reversible = useMemo(() => {
+    const last = lastAppliedWrite();
+    if (!last) return null;
+    const inverse = inverseOf(last.cmd, last.before);
+    return inverse ? { at: last.at, summary: inverse.summary, pending: inverse.pending } : null;
+  }, [undoVersion]);
+
+  const putOnCard = (entry: QueuedApproval) => {
+    requestConfirmation({ id: entry.id, summary: entry.summary, risk: entry.risk, cmd: entry.cmd });
+  };
+  const putUndoOnCard = () => {
+    if (!reversible) return;
+    requestConfirmation({
+      id: `undo-${reversible.at}`,
+      summary: `Undo: ${reversible.summary}`,
+      risk: 'write',
+      cmd: reversible.pending,
+    });
+  };
 
   /* Key presence comes from Rust; it can change on this very page (save/clear),
      so subscribe as well as ask once. */
@@ -245,6 +276,69 @@ const VoiceSettings: React.FC = () => {
         </div>
       </Section>
 
+      <Section
+        title="Held proposals & undo"
+        hint="Expensive or destructive proposals you moved on from, and the last change Jarvis can put back."
+      >
+        <div className="set-inset space-y-3">
+          {approvals.length === 0 ? (
+            <p className="text-[11px] text-ds-muted">
+              Nothing is waiting for approval. A proposal of PKR 50,000 or more, or a destructive one, is held here
+              when you move on without confirming it.
+            </p>
+          ) : (
+            <ul className="space-y-3">
+              {approvals.map((entry) => (
+                <li key={entry.id} className="flex flex-wrap items-start justify-between gap-3">
+                  <div className="min-w-0">
+                    <p className="text-[11.5px] font-semibold text-ds-ink">{entry.summary}</p>
+                    <p className="text-[10.5px] text-ds-muted">
+                      {new Date(entry.at).toLocaleString()} · {entry.risk === 'destructive' ? 'destructive' : 'write'} · still needs your confirmation
+                    </p>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => putOnCard(entry)}
+                    disabled={!voiceOn}
+                    className="set-btn set-btn-ghost shrink-0 disabled:opacity-40 disabled:cursor-not-allowed"
+                  >
+                    <CheckCircle2 className="w-4 h-4" /> Put back on card
+                  </button>
+                </li>
+              ))}
+            </ul>
+          )}
+
+          <div className="border-t border-slate-200 pt-3">
+            <p className="text-[11.5px] font-semibold text-ds-ink">Last reversible change</p>
+            {reversible ? (
+              <div className="mt-1 flex flex-wrap items-start justify-between gap-3">
+                <p className="min-w-0 text-[11px] text-ds-muted">{reversible.summary}</p>
+                <button
+                  type="button"
+                  onClick={putUndoOnCard}
+                  disabled={!voiceOn}
+                  className="set-btn set-btn-ghost shrink-0 disabled:opacity-40 disabled:cursor-not-allowed"
+                >
+                  <RotateCcw className="w-4 h-4" /> Propose undo
+                </button>
+              </div>
+            ) : (
+              <p className="mt-1 text-[11px] text-ds-muted">
+                Nothing to undo yet. Status, priority, archive, one clinic field and the assigned doctor can be
+                reversed; payments, invoices and deletes cannot.
+              </p>
+            )}
+          </div>
+
+          {!voiceOn && (
+            <p className="text-[10.5px] font-semibold text-amber-700">
+              Turn the AI microphone on to open the confirmation card these buttons put a proposal back on.
+            </p>
+          )}
+        </div>
+      </Section>
+
       <Section title="Spoken replies" hint="How Jarvis reads its answers back on this device.">
         <div className="set-grid">
           <Setting label="System voice" hint="Voices come from the operating system; the list differs per machine.">
@@ -314,13 +408,11 @@ export const JarvisAiTab: React.FC = () => {
 
   const refresh = () => setProviders(getProviders());
 
-  /* Presence comes from the desktop backend; ask once on mount. */
+  /* Presence comes from the desktop backend (or the dev bridge); ask once on mount. */
   useEffect(() => {
     let alive = true;
     void loadJarvisKeyPresence().then(() => {
-      if (!alive) return;
-      refreshProviderKeys();
-      setProviders(getProviders());
+      if (alive) setProviders(getProviders());
     });
     return () => { alive = false; };
   }, []);

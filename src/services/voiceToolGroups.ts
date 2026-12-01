@@ -29,6 +29,19 @@ export const CORE_TOOLS = [
   'global_search',
   'help',
   'briefing',
+  'what_changed',
+  'ask_user',
+  'fill_form',
+  // Phase 3 guardrails: reverse the last change, and keep expensive proposals
+  // reachable after the operator moves on.
+  'undo_last',
+  'pending_approvals',
+  'approve_queued',
+  // Phase 2's proactive half: stored watch rules and today's anomaly notes.
+  'watch_add',
+  'watch_list',
+  'watch_remove',
+  'anomalies',
   'narrate',
   'patient_search',
   'case_search',

@@ -20,6 +20,21 @@ describe('voice context parsing', () => {
     expect('ambiguous' in result ? result.ambiguous : []).toContain('Iqbal Dental');
   });
 
+  it('does not treat a generic word as naming a clinic', () => {
+    expect(guessClinic(ctx as never, 'dental balance')).toBeNull();
+  });
+
+  it('asks when only a shared name word is given', () => {
+    const result = guessClinic(ctx as never, 'Iqbal') as { ambiguous: string[] } | { name: string };
+    expect('ambiguous' in result ? result.ambiguous : []).toEqual(
+      expect.arrayContaining(['Iqbal Dental', 'Mandir Iqbal Dental']),
+    );
+  });
+
+  it('resolves a distinctive word that only one clinic carries', () => {
+    expect((guessClinic(ctx as never, 'Mandir statement') as { name: string }).name).toBe('Mandir Iqbal Dental');
+  });
+
   it('parses All Time and this/last month windows', () => {
     expect(periodFromQuery('pain ledger all time').allTime).toBe(true);
     expect(periodFromQuery('ledger this month').from).toMatch(/^\d{4}-\d{2}-01$/);
