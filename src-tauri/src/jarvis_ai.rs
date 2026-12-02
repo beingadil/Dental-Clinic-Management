@@ -99,7 +99,17 @@ pub fn jarvis_ai_keys_present(app: AppHandle) -> Result<Vec<String>, String> {
     Ok(read_store(&app).keys.keys().cloned().collect())
 }
 
+/// The webview sends camelCase keys — `baseUrl`, `extraHeaders` — exactly as
+/// `JarvisProviderRef` is written in `src/services/jarvisAi.ts`. Tauri converts
+/// only the TOP-LEVEL command argument names; nested struct fields are plain
+/// serde, which is case-sensitive. Without `rename_all` the required `base_url`
+/// never matched, so every `jarvis_chat` invoke was rejected during
+/// deserialization, `jarvisChat` swallowed the rejection and returned null, and
+/// the assistant said "couldn't reach the AI" on every request while the key was
+/// perfectly valid. The browser preview masked it: the dev bridge calls the
+/// provider from the Vite process and never deserializes this struct.
 #[derive(Deserialize, Clone)]
+#[serde(rename_all = "camelCase")]
 pub struct ProviderRef {
     id: String,
     #[serde(default)]
@@ -112,6 +122,10 @@ pub struct ProviderRef {
     extra_headers: BTreeMap<String, String>,
 }
 
+/// Deliberately NOT `rename_all = "camelCase"`: the webview sends
+/// `tool_call_id` (snake) on tool-result messages, because that is the key the
+/// OpenAI-compatible wire format uses. Adding camelCase here would break the
+/// agentic loop's second round-trip.
 #[derive(Deserialize, Serialize, Clone)]
 pub struct ChatMessage {
     role: String,
@@ -371,4 +385,54 @@ pub async fn jarvis_transcribe(
     let text = response.text().await.map_err(|e| e.to_string())?;
     let trimmed = text.trim().to_string();
     Ok(if trimmed.is_empty() { None } else { Some(trimmed) })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Pins the payload the webview actually sends. A regression here is
+    /// invisible in the browser preview and in every TypeScript test, and shows
+    /// up only in the packaged app as a generic network failure.
+    #[test]
+    fn provider_ref_deserializes_the_webview_payload() {
+        let raw = r#"{
+            "id": "groq",
+            "name": "Groq",
+            "baseUrl": "https://api.groq.com/openai/v1",
+            "model": "openai/gpt-oss-120b",
+            "priority": 1,
+            "extraHeaders": { "X-Title": "Dental Solutions Jarvis" }
+        }"#;
+        let parsed: ProviderRef =
+            serde_json::from_str(raw).expect("the webview payload must deserialize");
+        assert_eq!(parsed.id, "groq");
+        assert_eq!(parsed.base_url, "https://api.groq.com/openai/v1");
+        assert_eq!(
+            parsed.extra_headers.get("X-Title").map(String::as_str),
+            Some("Dental Solutions Jarvis")
+        );
+    }
+
+    /// Optional provider fields may be omitted entirely by the webview.
+    #[test]
+    fn provider_ref_tolerates_omitted_optional_fields() {
+        let raw = r#"{
+            "id": "custom",
+            "baseUrl": "http://127.0.0.1:8080/v1",
+            "model": "local"
+        }"#;
+        let parsed: ProviderRef = serde_json::from_str(raw).expect("minimal provider must deserialize");
+        assert_eq!(parsed.name, "");
+        assert_eq!(parsed.priority, 0);
+        assert!(parsed.extra_headers.is_empty());
+    }
+
+    /// The tool-result round-trip keeps the wire-format key.
+    #[test]
+    fn chat_message_keeps_the_snake_case_tool_call_id() {
+        let raw = r#"{"role":"tool","content":"ok","tool_call_id":"call_1","name":"case_detail"}"#;
+        let parsed: ChatMessage = serde_json::from_str(raw).expect("tool message must deserialize");
+        assert_eq!(parsed.tool_call_id.as_deref(), Some("call_1"));
+    }
 }
