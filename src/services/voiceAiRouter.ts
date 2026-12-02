@@ -201,6 +201,26 @@ export const providerModelOptions = (id: AiProviderId): string[] => {
 };
 
 /**
+ * Drop a stored model id the provider no longer offers.
+ *
+ * `RETIRED_GROQ_MODELS` can only name ids that were already dead when the build
+ * shipped; the next retirement is by definition absent from it. The live list is
+ * the authority, so once it arrives a stored id missing from it is replaced with
+ * the provider's own default — instead of sitting in the picker failing every
+ * request until somebody notices a label.
+ */
+const reconcileModel = (id: AiProviderId, offered: string[]): { from: string; to: string } | null => {
+  const p = providers.find((x) => x.id === id);
+  const current = p?.model.trim() ?? '';
+  if (!p || !offered.length || !current || offered.includes(current)) return null;
+  const preferred = DEFAULT_PROVIDERS.find((x) => x.id === id)?.model ?? '';
+  const next = offered.includes(preferred) ? preferred : offered[0];
+  if (!next || next === current) return null;
+  setProviderModel(id, next);
+  return { from: current, to: next };
+};
+
+/**
  * Ask the provider which models the saved key can use.
  *
  * The shortlist in `GROQ_MODELS` is right on the day it is written and wrong
@@ -212,6 +232,8 @@ export const refreshProviderModels = async (id: AiProviderId): Promise<{
   models: string[];
   error: AiChatResult['error'];
   detail?: string | null;
+  /** Set when a stored id the provider no longer offers was replaced. */
+  swapped?: { from: string; to: string } | null;
 }> => {
   const p = providers.find((x) => x.id === id);
   if (!p || !hasJarvisKey(id)) return { ok: false, models: [], error: 'invalid_key' };
@@ -224,7 +246,9 @@ export const refreshProviderModels = async (id: AiProviderId): Promise<{
     return { ok: false, models: [], error: reply.error, detail: reply.detail ?? null };
   }
   liveModels[id] = reply.models;
-  return { ok: reply.models.length > 0, models: reply.models, error: null };
+  /* The list is now the authority: an id it does not mention cannot answer. */
+  const swapped = reconcileModel(id, reply.models);
+  return { ok: reply.models.length > 0, models: reply.models, error: null, swapped };
 };
 
 export const setProviderBaseUrl = (id: AiProviderId, baseUrl: string) => {

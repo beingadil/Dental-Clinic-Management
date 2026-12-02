@@ -420,7 +420,8 @@ export const JarvisAiTab: React.FC = () => {
      mount, then fill each picker from the provider itself. The list an operator
      chooses from has to be the list this key can call, not a shortlist baked in
      at build time — Groq retires ids every few months, and a stale entry fails
-     every turn. */
+     every turn. A stored id the provider no longer lists is replaced on the way
+     through, so the field cannot keep pointing at a model that answers 400. */
   useEffect(() => {
     let alive = true;
     void loadJarvisKeyPresence().then(async () => {
@@ -431,6 +432,8 @@ export const JarvisAiTab: React.FC = () => {
         if (!alive) return;
         if (found.models.length) setModelLists((m) => ({ ...m, [p.id]: found.models }));
       }
+      /* A swap made while reading the lists has to reach the fields. */
+      if (alive) setProviders(getProviders());
     });
     return () => { alive = false; };
   }, []);
@@ -439,10 +442,14 @@ export const JarvisAiTab: React.FC = () => {
     setRefreshing(id);
     const found = await refreshProviderModels(id);
     if (found.models.length) setModelLists((m) => ({ ...m, [id]: found.models }));
+    if (found.swapped) refresh();
+    const swapNote = found.swapped
+      ? ` “${found.swapped.from}” is retired — switched to “${found.swapped.to}”.`
+      : '';
     setModelNotes((n) => ({
       ...n,
       [id]: found.ok
-        ? { ok: true, text: `${found.models.length} models this key can use.` }
+        ? { ok: true, text: `${found.models.length} models this key can use.${swapNote}` }
         : {
           ok: false,
           text: found.error
