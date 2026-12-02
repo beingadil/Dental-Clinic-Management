@@ -1,6 +1,6 @@
 [package]
 name = "dental-solutions"
-version = "2.39.7"
+version = "2.39.8"
 edition = "2021"
 
 [lib]

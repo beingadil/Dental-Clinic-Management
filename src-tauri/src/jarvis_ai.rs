@@ -130,10 +130,13 @@ pub struct ProviderRef {
 pub struct ChatMessage {
     role: String,
     #[serde(default)]
+    #[serde(skip_serializing_if = "Option::is_none")]
     content: Option<String>,
     #[serde(default)]
+    #[serde(skip_serializing_if = "Option::is_none")]
     tool_call_id: Option<String>,
     #[serde(default)]
+    #[serde(skip_serializing_if = "Option::is_none")]
     name: Option<String>,
 }
 
@@ -719,5 +722,21 @@ mod tests {
         let raw = r#"{"role":"tool","content":"ok","tool_call_id":"call_1","name":"case_detail"}"#;
         let parsed: ChatMessage = serde_json::from_str(raw).expect("tool message must deserialize");
         assert_eq!(parsed.tool_call_id.as_deref(), Some("call_1"));
+    }
+
+    /// Groq rejects `"name": null` on a user message, so a missing name must be
+    /// omitted (not emitted as null) when the message is re-serialized to the
+    /// provider.
+    #[test]
+    fn chat_message_omits_null_name_on_serialization() {
+        let msg = ChatMessage {
+            role: "user".into(),
+            content: Some("Reply with the single word OK.".into()),
+            tool_call_id: None,
+            name: None,
+        };
+        let json = serde_json::to_string(&msg).expect("must serialize");
+        assert!(!json.contains("\"name\""), "name must be omitted, got: {json}");
+        assert!(!json.contains("null"), "no null fields, got: {json}");
     }
 }
