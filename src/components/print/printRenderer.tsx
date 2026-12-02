@@ -222,12 +222,17 @@ const AccountBalanceBlock: React.FC<{
             )}
           </tbody>
         </table>
-        {position.selectionLimited && (
+        {position.selectionScope ? (
+          <p className="mt-1 text-[8px] leading-snug text-slate-500">
+            Covers only the invoices ticked to print, and the payments, advance settlements
+            and notes applied to them.
+          </p>
+        ) : position.selectionLimited ? (
           <p className="mt-1 text-[8px] leading-snug text-slate-500">
             The invoice line covers only the invoices selected to print; opening, cash and
             closing balances still cover this period in full.
           </p>
-        )}
+        ) : null}
         {show('cashPaid') && position.advanceApplied > 0 && (
           <div className="mt-1 text-right text-[9px] text-slate-500">
             {money(position.advanceApplied)} {appliedNote || 'of this invoice was settled from the advance deposit.'}
@@ -867,7 +872,10 @@ export const PrintDocument: React.FC<PrintDocumentProps> = ({
           )}
           {/* Continued sheets restate which slice of the run this is. Without
               it, page 2 is indistinguishable from a separate statement. */}
-          {page && page.pageCount > 1 && page.page > 1 && (
+          {/* Gated on the same `period` section as the first sheet's line:
+              with the section switched off, a continued sheet must not print
+              it anyway — that was the checkbox that came back on page 2. */}
+          {on(sections, 'period') && page && page.pageCount > 1 && page.page > 1 && (
             <div className="mb-3 text-[11px]">
               <span className="font-bold">Period (continued): </span>
               {period

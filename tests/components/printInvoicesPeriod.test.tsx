@@ -106,7 +106,7 @@ const mkCase = () => ({
   history: [],
 });
 
-const mkInvoice = () => ({
+const mkInvoice = (over: Record<string, unknown> = {}) => ({
   id: 'inv-1',
   invoice_number: 'INV-0801',
   case_id: 'case-1',
@@ -126,6 +126,7 @@ const mkInvoice = () => ({
   due_date: TODAY,
   created_at: ENTERED,
   payments: [],
+  ...over,
 });
 
 /** The on-screen choose-list is the first table on the page. */
@@ -167,6 +168,52 @@ describe('Print Invoices period follows the booking day', () => {
     const row = within(table).getByText('INV-0801').closest('tr') as HTMLElement;
     expect(within(row).getByText(ENTERED)).toBeTruthy();
     expect(within(row).queryByText(TODAY)).toBeNull();
+  });
+
+  it('narrows the list by status without changing what prints', () => {
+    store.invoices = [
+      mkInvoice({ id: 'inv-unpaid', invoice_number: 'INV-0801' }),
+      mkInvoice({
+        id: 'inv-paid',
+        invoice_number: 'INV-0802',
+        amount_paid: 2000,
+        payment_status: 'paid',
+      }),
+    ];
+    store.cases = [mkCase()];
+    store.advances = [];
+    const { container } = render(<PrintInvoicesView />);
+    openPreset('Today');
+
+    const paidTab = Array.from(container.querySelectorAll('button')).find(
+      (b) => (b.textContent || '').trim() === 'Paid',
+    );
+    fireEvent.click(paidTab as HTMLElement);
+
+    // The tab is a reading aid for the list, not a statement filter: both
+    // ticked invoices still print, whichever status tab is open.
+    const preview = container.querySelector('#batch-print-preview') as HTMLElement;
+    expect(preview.textContent).toContain('INV-0802');
+    expect(preview.textContent).toContain('INV-0801');
+    expect(container.textContent).toContain('2 of 2 invoices');
+  });
+
+  it('says so on screen when the block covers only the ticked invoices', () => {
+    store.invoices = [
+      mkInvoice({ id: 'inv-unpaid', invoice_number: 'INV-0801' }),
+      mkInvoice({ id: 'inv-paid', invoice_number: 'INV-0802', amount_paid: 2000, payment_status: 'paid' }),
+    ];
+    store.cases = [mkCase()];
+    store.advances = [];
+    const { container } = render(<PrintInvoicesView />);
+    openPreset('Today');
+
+    // Unticking one invoice narrows the whole money block, not just the table.
+    const row = within(pickerTable(container)).getByText('INV-0801').closest('tr') as HTMLElement;
+    fireEvent.click(row);
+
+    expect(container.textContent).toContain('Only 1 ticked invoice is covered');
+    expect(container.textContent).toContain('differs from');
   });
 
   it('warns on screen when an unallocated advance is held', () => {

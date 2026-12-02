@@ -1,20 +1,24 @@
-import type { AccountAdjustment, Invoice } from '../types';
+import type { AccountAdjustment, CreditNoteAllocation, Invoice } from '../types';
+import { roundMoney } from './financeDomain';
 
 /**
- * Which adjustments belong on which invoice row.
+ * Which adjustments belong on which invoice row, and how much of each note has
+ * actually been applied.
  *
- * Payments already carry `invoice_id`; a clinic-level adjustment does not.
- * `recordAccountAdjustment` posts these documents to the ledger only — a
- * credit note does not settle an invoice — so a note recorded today is parked
- * on a row with `clinicLevel: true`, exactly like a surcharge or a refund.
- * That row is not a settlement claim: it is the one place the invoice module
- * can read, correct or delete the document instead of it vanishing into the
- * ledger.
+ * The answer is stored, not guessed: every application writes a
+ * `CreditNoteAllocation` on the note (adjustment → invoice, amount, when, by
+ * whom). That record is the truth the cap is enforced against. It exists
+ * because the old replay — inferring allocation from the invoices'
+ * `credit_notes_total` — could hand the same note's money to a second note:
+ * with two notes on one clinic, whichever the FIFO replay reached first
+ * "owned" the invoice credit, so the other note still looked unapplied and
+ * could be spent again.
  *
- * The replay below still matters for rows recorded by 2.30–2.31, which DID
- * apply credit notes FIFO across the clinic's open invoices. Those invoice
- * credits are real, so replaying them gives each old note a home on the rows
- * it paid down — no extra allocation table.
+ * The replay is kept for ONE job: notes written by 2.30–2.31, which applied
+ * credit FIFO before allocation records existed. Those invoices already carry
+ * the credit, so reconstructing where it landed is the only way to reverse or
+ * finish one of those old notes honestly. A note with any recorded allocation
+ * is never replayed.
  */
 
 export interface AttributedAdjustment {
@@ -42,6 +46,24 @@ const push = (
   else map.set(invoiceId, [entry]);
 };
 
+/**
+ * Has this note been through the allocation model at all?
+ *
+ * `undefined` is a legacy note: its application exists only in the invoice
+ * totals and must still be replayed. `[]` is a reviewed note with nothing
+ * applied — a real answer that must NOT fall back to inference.
+ */
+const hasAllocationRecord = (adjustment: AccountAdjustment): boolean =>
+  Array.isArray(adjustment.allocations);
+
+/** Value of a note its own records place on invoices. Zero for legacy notes. */
+export const recordedCreditTotal = (
+  adjustment: Pick<AccountAdjustment, 'allocations'>,
+): number =>
+  roundMoney(
+    (adjustment.allocations || []).reduce((sum, allocation) => sum + (allocation.amount || 0), 0),
+  );
+
 export const attributeAdjustmentsToInvoices = (
   invoices: Invoice[],
   adjustments: AccountAdjustment[],
@@ -56,23 +78,23 @@ export const attributeAdjustmentsToInvoices = (
   }
   for (const list of byClinic.values()) list.sort(oldestFirst);
 
-  const creditsByClinic = new Map<string, AccountAdjustment[]>();
+  const adjustmentsByClinic = new Map<string, AccountAdjustment[]>();
   for (const adj of adjustments) {
-    const list = creditsByClinic.get(adj.lab_id);
+    const list = adjustmentsByClinic.get(adj.lab_id);
     if (list) list.push(adj);
-    else creditsByClinic.set(adj.lab_id, [adj]);
+    else adjustmentsByClinic.set(adj.lab_id, [adj]);
   }
 
   for (const [clinicId, clinicInvoices] of byClinic.entries()) {
-    const clinicAdjustments = (creditsByClinic.get(clinicId) || []).slice().sort((a, b) => {
+    const clinicAdjustments = (adjustmentsByClinic.get(clinicId) || []).slice().sort((a, b) => {
       const da = a.date || a.created_at || '';
       const db = b.date || b.created_at || '';
       if (da !== db) return da < db ? -1 : 1;
       return (a.adjustment_number || '').localeCompare(b.adjustment_number || '');
     });
 
-    // Head-room before any credit note is replayed: what the clinic was billed
-    // and has not settled in cash. Credit notes are then layered on oldest-first.
+    // Head-room before any credit note lands: what the clinic was billed and
+    // has not settled in cash.
     const capacity = new Map<string, number>();
     for (const inv of clinicInvoices) {
       capacity.set(
@@ -83,17 +105,17 @@ export const attributeAdjustmentsToInvoices = (
       );
     }
 
-    // How much credit actually landed on invoices. A note can be larger than
-    // the open balance (nothing stops an operator typing 70,000 against a
-    // 50,000 clinic), and deleted notes in older versions could leave the two
-    // sides out of step. Replaying at most this much keeps the displayed
-    // allocation honest; any surplus is shown as an unapplied clinic document.
+    // The invoice credits still looking for a note. Recorded allocations are
+    // subtracted first so the legacy replay below can never re-attribute credit
+    // that a note has already claimed.
     let creditPool = clinicInvoices.reduce(
       (sum, inv) =>
         sum +
         (inv.status_v2 === 'voided' ? 0 : Math.max(0, inv.credit_notes_total || 0)),
       0,
     );
+
+    const legacyNotes: AccountAdjustment[] = [];
 
     for (const adj of clinicAdjustments) {
       const isCredit = adj.type === 'credit_note' || adj.type === 'write_off';
@@ -110,6 +132,36 @@ export const attributeAdjustmentsToInvoices = (
         continue;
       }
 
+      if (!hasAllocationRecord(adj)) {
+        legacyNotes.push(adj);
+        continue;
+      }
+
+      // Stored facts: show each application on the invoice it paid down.
+      let recorded = 0;
+      for (const allocation of adj.allocations || []) {
+        const invoice = clinicInvoices.find((inv) => inv.id === allocation.invoice_id);
+        if (!invoice) continue; // voided or deleted invoice — nothing to display on
+        push(result, invoice.id, { adjustment: adj, amount: allocation.amount, clinicLevel: false });
+        recorded += allocation.amount;
+        capacity.set(invoice.id, Math.max(0, (capacity.get(invoice.id) || 0) - allocation.amount));
+        creditPool = Math.max(0, creditPool - allocation.amount);
+      }
+
+      // The part of the note no invoice has taken yet is still a clinic-level
+      // document, shown on its own home row rather than hidden.
+      const remainder = roundMoney((adj.amount || 0) - recorded);
+      if (remainder > 0) {
+        const home = namedInvoice || clinicInvoices[clinicInvoices.length - 1];
+        if (home) push(result, home.id, { adjustment: adj, amount: remainder, clinicLevel: true });
+      }
+    }
+
+    // Legacy notes only: replay the FIFO application older builds performed.
+    for (const adj of legacyNotes) {
+      const namedInvoice = adj.invoice_id
+        ? clinicInvoices.find((inv) => inv.id === adj.invoice_id)
+        : undefined;
       const candidates = namedInvoice
         ? [namedInvoice, ...clinicInvoices.filter((inv) => inv.id !== namedInvoice.id)]
         : clinicInvoices;
@@ -123,26 +175,13 @@ export const attributeAdjustmentsToInvoices = (
           capacity.set(inv.id, (capacity.get(inv.id) || 0) - take);
           creditPool -= take;
           remaining -= take;
-          push(result, inv.id, {
-            adjustment: adj,
-            amount: take,
-            clinicLevel: false,
-          });
+          push(result, inv.id, { adjustment: adj, amount: take, clinicLevel: false });
         }
       }
 
-      // More credit than open invoices (payments arrived later, or the note was
-      // refunded manually). Keep the remainder visible on the named/newest row
-      // rather than hiding a money document.
       if (remaining > 0) {
         const home = namedInvoice || clinicInvoices[clinicInvoices.length - 1];
-        if (home) {
-          push(result, home.id, {
-            adjustment: adj,
-            amount: remaining,
-            clinicLevel: true,
-          });
-        }
+        if (home) push(result, home.id, { adjustment: adj, amount: remaining, clinicLevel: true });
       }
     }
   }
@@ -151,12 +190,12 @@ export const attributeAdjustmentsToInvoices = (
 };
 
 /**
- * How much of one adjustment is currently reflected in invoice credits.
+ * How much of one adjustment is already reflected in invoice credits.
  *
- * Notes recorded by the current build are never applied, so this is 0 for
- * them. Notes recorded by 2.30–2.31 were applied FIFO, and deleting or
- * re-amounting one still has to unwind exactly the portion that landed — the
- * whole amount would strip an unrelated note's credit off the invoices.
+ * Exact for any note this build touched — it sums the note's own allocation
+ * records. Only a note with no records at all (written by 2.30–2.31) falls
+ * back to the FIFO replay, which is the only surviving evidence of where its
+ * credit went.
  */
 export const attributedCreditTotal = (
   adjustmentId: string,
@@ -166,6 +205,8 @@ export const attributedCreditTotal = (
   const adjustment = adjustments.find((a) => a.id === adjustmentId);
   if (!adjustment) return 0;
   if (adjustment.type !== 'credit_note' && adjustment.type !== 'write_off') return 0;
+
+  if (hasAllocationRecord(adjustment)) return recordedCreditTotal(adjustment);
 
   const clinicInvoices = invoices.filter((inv) => inv.lab_id === adjustment.lab_id);
   const clinicAdjustments = adjustments.filter((a) => a.lab_id === adjustment.lab_id);
@@ -178,5 +219,46 @@ export const attributedCreditTotal = (
       if (row.adjustment.id === adjustmentId && !row.clinicLevel) total += row.amount;
     }
   }
-  return total;
+  return roundMoney(total);
+};
+
+/**
+ * The allocation records a legacy note's replay implies.
+ *
+ * Used once, the first time a 2.30–2.31 note is allocated through this build:
+ * the inferred rows are written to the note so every later cap and reversal
+ * reads a stored fact. Without this, a legacy note would keep its old invoice
+ * credit but report itself wholly unapplied — the very double-spend this model
+ * exists to stop.
+ */
+export const legacyAttributionRows = (
+  adjustmentId: string,
+  invoices: Invoice[],
+  adjustments: AccountAdjustment[],
+): CreditNoteAllocation[] => {
+  const adjustment = adjustments.find((a) => a.id === adjustmentId);
+  if (!adjustment || hasAllocationRecord(adjustment)) return [];
+
+  const rows = attributeAdjustmentsToInvoices(
+    invoices.filter((inv) => inv.lab_id === adjustment.lab_id),
+    adjustments.filter((a) => a.lab_id === adjustment.lab_id),
+  );
+
+  const allocations: CreditNoteAllocation[] = [];
+  for (const [invoiceId, list] of rows.entries()) {
+    for (const row of list) {
+      if (row.adjustment.id !== adjustmentId || row.clinicLevel) continue;
+      const invoice = invoices.find((inv) => inv.id === invoiceId);
+      allocations.push({
+        id: `cna-legacy-${adjustmentId}-${invoiceId}-${allocations.length}`,
+        invoice_id: invoiceId,
+        invoice_number: invoice?.invoice_number,
+        amount: roundMoney(row.amount),
+        allocated_at: adjustment.created_at || adjustment.date,
+        allocated_by: adjustment.recorded_by,
+        notes: 'Reconstructed from the pre-2.32 FIFO application',
+      });
+    }
+  }
+  return allocations;
 };

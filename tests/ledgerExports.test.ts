@@ -1,5 +1,4 @@
 import { describe, expect, it } from 'vitest';
-import { findLedgerIssues } from '../src/services/ledgerQuality';
 import { buildLedgerCsvRows } from '../src/services/ledgerCsv';
 import { buildLedgerReportPdf } from '../src/lib/ledgerPdf';
 import { buildLedgerReportPdfAsync } from '../src/lib/ledgerPdfAsync';
@@ -30,26 +29,6 @@ const summary: LedgerReportSummary = {
   closingBalance: 30000,
   transactionCount: 1,
 };
-
-describe('data-quality exceptions', () => {
-  it('finds procedure, missing-case, total and opening-balance issues', () => {
-    const issues = findLedgerIssues(
-      [
-        row({ clinicalMismatch: true, procedure: 'Zirconia Crown', caseProcedure: 'Night Guard' }),
-        row({ id: 'led-2', voucherNumber: 'INV-0043', caseNumber: undefined, debit: 20000, balance: 50000 }),
-      ],
-      [{ id: 'inv-1', invoice_number: 'INV-0042', final_amount: 28000 }],
-      [{ voucherNumber: 'DR-0003', typeLabel: 'Debit Adjustment', amount: 5000 }],
-    );
-    expect(issues.map((issue) => issue.code)).toEqual(
-      expect.arrayContaining(['procedure-mismatch', 'missing-case', 'invoice-total-mismatch', 'opening-balance-review']),
-    );
-  });
-
-  it('reports no exception for a consistent invoice', () => {
-    expect(findLedgerIssues([row()], [{ id: 'inv-1', invoice_number: 'INV-0042', final_amount: 30000 }])).toEqual([]);
-  });
-});
 
 describe('ledger CSV', () => {
   it('keeps money numeric and writes totals after the rows', () => {

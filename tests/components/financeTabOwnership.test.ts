@@ -144,7 +144,7 @@ void [EVERY_BILLING_ID_IS_DECLARED, EVERY_REPORTS_ID_IS_DECLARED];
 describe('finance tab ownership', () => {
   it('pins the finance surface to the tabs each view is supposed to own', () => {
     const expected: Record<string, string[]> = {
-      BillingView: ['invoices'],
+      BillingView: ['invoices', 'credit_debit'],
       ReportsView: ['general_ledger', 'insights', 'statements', 'payments', 'partner_commission'],
     };
 

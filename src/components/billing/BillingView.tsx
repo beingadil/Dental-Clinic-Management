@@ -4,7 +4,7 @@ import React, { useState, useMemo } from 'react';
 import { useApp } from '../../context/AppContext';
 import { Invoice, PaymentRecord, AccountAdjustment } from '../../types';
 import { downloadCSV } from '../../services/csvExport';
-import { canPost } from '../../services/permissions';
+import { can, canPost } from '../../services/permissions';
 import { ConfirmDialog } from '../common/ui';
 import { InvoiceStatementModal } from './InvoiceStatementModal';
 import { CaseJobSlipModal } from '../cases/CaseJobSlipModal';
@@ -18,19 +18,19 @@ import {
   transactionCsvRows,
   type UnifiedTransaction,
 } from '../../services/transactionRegister';
-import { receiptNumberOf } from '../../services/ledgerDomain';
+import { receiptNumberOf, planLegacyAdjustmentRenumbering } from '../../services/ledgerDomain';
 import { RecordTransactionModal } from './RecordTransactionModal';
 import { JournalEntryModal } from './JournalEntryModal';
 import { InvoiceDetailDrawer } from './InvoiceDetailDrawer';
 import EditPaymentModal from './EditPaymentModal';
 import { EditAdjustmentModal } from './EditAdjustmentModal';
 import { ClinicStatementModal } from './ClinicStatementModal';
-import { PageHeader, EmptyState, DataTable, FilterBar, usePagination } from '../common/ui';
-import { BILLING_TABS, labelOf } from '../common/financeTabs';
+import { PageHeader, EmptyState, DataTable, FilterBar, TabsNav, usePagination } from '../common/ui';
+import { BILLING_TABS, labelOf, type BillingTab } from '../common/financeTabs';
 import { getTodayStr } from '../../utils/dateUtils';
 import { formatDoctorName } from '../../utils/doctorName';
 import { findCaseForInvoice } from '../../services/ledgerCaseDetail';
-import { Wallet, Download, Trash2, Pencil, FileSpreadsheet, ArrowDownLeft } from 'lucide-react';
+import { Wallet, Download, Trash2, Pencil, FileSpreadsheet, ArrowDownLeft, RefreshCw } from 'lucide-react';
 
 
 /** One payment voucher = one receipt, even when it adjusted several invoices. */
@@ -53,6 +53,7 @@ export const BillingView: React.FC = () => {
     allPayments,
     advancePayments,
     accountAdjustments,
+    labs,
 
     deleteInvoice,
     getLabFinancialSummary,
@@ -60,6 +61,8 @@ export const BillingView: React.FC = () => {
     updatePaymentV2,
     deleteAccountAdjustment,
     updateAccountAdjustment,
+    renumberLegacyAdjustmentNumbers,
+    updateLab,
     user,
   } = useApp();
 
@@ -77,6 +80,9 @@ export const BillingView: React.FC = () => {
   // oldest first, like a ledger page.
   const [invFromDate, setInvFromDate] = useState<string>(getTodayStr());
   const [invToDate, setInvToDate] = useState<string>(getTodayStr());
+  /* Two surfaces of the same money-in module: the payment vouchers, and the
+     clinic-level credit/debit/opening documents that have no invoice row. */
+  const [activeTab, setActiveTab] = useState<BillingTab>('invoices');
 
   // Finance 2.0 Unified & Inspection Modals
   const [selectedDrawerInvoice, setSelectedDrawerInvoice] = useState<Invoice | null>(null);
@@ -93,6 +99,38 @@ export const BillingView: React.FC = () => {
      clinic-level (FIFO across invoices), so a single row cannot own them. */
   const [adjustmentToEdit, setAdjustmentToEdit] = useState<AccountAdjustment | null>(null);
   const [adjustmentToDelete, setAdjustmentToDelete] = useState<AccountAdjustment | null>(null);
+  /* Legacy-shaped voucher numbers (`CR-0001`) sitting beside year-formatted
+     ones. Planned, never applied, until the preview is confirmed. */
+  const [renumberPreviewOpen, setRenumberPreviewOpen] = useState(false);
+  /* Clearing an opening balance removes a voucher from the ledger, so it goes
+     through the same confirmation as any other money-document deletion. */
+  const [openingToClear, setOpeningToClear] = useState<{
+    labId: string;
+    labName: string;
+    voucher: string;
+    amount: number;
+  } | null>(null);
+
+  /* One set of permission checks for the ledger-entry actions, used by both the
+     new register and the invoice drawer. */
+  const canEditAdjustments =
+    canPost(user, 'credit:issue') || canPost(user, 'debit:issue') || canPost(user, 'refund:issue');
+  const canDeleteAdjustments = canPost(user, 'payment:edit');
+  const canEditClinic = can(user, 'clinic:edit');
+  const renumberPlan = useMemo(() => {
+    /* Preview exactly what the context command is allowed to change: the
+       per-type issue permission that governs correcting that document. */
+    const { changes } = planLegacyAdjustmentRenumbering(accountAdjustments || []);
+    return {
+      changes: changes.filter((c) =>
+        c.type === 'debit_adjustment'
+          ? canPost(user, 'debit:issue')
+          : c.type === 'refund'
+          ? canPost(user, 'refund:issue')
+          : canPost(user, 'credit:issue'),
+      ),
+    };
+  }, [accountAdjustments, user]);
   const [isUnifiedRecordModalOpen, setIsUnifiedRecordModalOpen] = useState<boolean>(false);
   /* Two things only: money against an invoice, or money held on account.
      Credit notes and refunds were removed from the recorder — see
@@ -258,10 +296,29 @@ export const BillingView: React.FC = () => {
    */
   const registerTransactions = useMemo<UnifiedTransaction[]>(() => {
     return filterUnifiedTransactions(
-      buildUnifiedTransactions({ allPayments, advancePayments, accountAdjustments, invoices }),
+      buildUnifiedTransactions({ allPayments, advancePayments, accountAdjustments, invoices, labs }),
       { search: searchTerm, fromDate: invFromDate, toDate: invToDate, clinicId: clinicFilter },
     );
-  }, [allPayments, advancePayments, accountAdjustments, invoices, searchTerm, invFromDate, invToDate, clinicFilter]);
+  }, [allPayments, advancePayments, accountAdjustments, invoices, labs, searchTerm, invFromDate, invToDate, clinicFilter]);
+
+  /* Payments have their own voucher table above. These are the other money
+     documents — credit notes, debit adjustments, refunds and opening balances —
+     which are clinic-level and so had no row here at all: a mistyped credit note
+     could not be corrected or deleted from this module. They are NOT a second
+     payments surface; no payment appears in this list. */
+  const ledgerEntryRows = useMemo<UnifiedTransaction[]>(() => {
+    return registerTransactions.filter(
+      (txn) => txn.sourceType === 'adjustment' || txn.sourceType === 'opening',
+    );
+  }, [registerTransactions]);
+
+  const {
+    pageItems: visibleLedgerEntries,
+    pagination: ledgerEntriesPagination,
+  } = usePagination(ledgerEntryRows, {
+    initialPageSize: 25,
+    resetKey: `${clinicFilter}|${searchTerm}|${invFromDate}|${invToDate}`,
+  });
 
   // B4/B10: both native confirm()s replaced by ConfirmDialog — a
   // ledger-reversing action needs room to explain consequences, and void
@@ -304,7 +361,7 @@ export const BillingView: React.FC = () => {
         breadcrumbs={[
           { label: 'Financial Hub' },
           {
-            label: labelOf(BILLING_TABS, 'invoices')
+            label: labelOf(BILLING_TABS, activeTab)
           }
         ]}
         actions={
@@ -356,8 +413,16 @@ export const BillingView: React.FC = () => {
         }
       />
 
-      {/* TAB 1: INVOICES & RECEIVABLES */}
       <div className="space-y-5">
+
+          {/* The two surfaces of the module. Both read the same filter band
+              below, so one search/date/clinic query answers both tabs. */}
+          <TabsNav
+            tabs={[...BILLING_TABS]}
+            activeTab={activeTab}
+            onChange={setActiveTab}
+            variant="contained"
+          />
 
           {/* Search, Clinic Dropdown & Filter Controls */}
           <FilterBar
@@ -376,13 +441,18 @@ export const BillingView: React.FC = () => {
             }}
             actions={
               <>
-                <button
-                  onClick={handleExportInvoicesCSV}
-                  className="px-3 py-1.5 ds-glass-pill text-xs font-semibold flex items-center gap-1.5 transition-all cursor-pointer"
-                >
-                  <Download className="w-3.5 h-3.5 text-slate-500" />
-                  <span>Export Invoices CSV</span>
-                </button>
+                {/* Invoices only exist on the first tab, so its export does not
+                    sit beside a table of adjustments. The vouchers CSV is the
+                    whole money-document feed and stays on both. */}
+                {activeTab === 'invoices' && (
+                  <button
+                    onClick={handleExportInvoicesCSV}
+                    className="px-3 py-1.5 ds-glass-pill text-xs font-semibold flex items-center gap-1.5 transition-all cursor-pointer"
+                  >
+                    <Download className="w-3.5 h-3.5 text-slate-500" />
+                    <span>Export Invoices CSV</span>
+                  </button>
+                )}
                 <button
                   onClick={handleExportTransactionsCSV}
                   className="px-3 py-1.5 ds-glass-pill text-xs font-semibold flex items-center gap-1.5 transition-all cursor-pointer"
@@ -402,6 +472,7 @@ export const BillingView: React.FC = () => {
               because every other table in the app already sits inside a card its
               view owns and adopting it card-in-card doubled the hairline, the shadow
               and fought the radius. The card stays here, where it always was. */}
+          {activeTab === 'invoices' && (
           <div className="bill-plate ds-glass-card overflow-hidden">
           <DataTable<BillingVoucher>
             data={visibleVouchers}
@@ -538,20 +609,163 @@ export const BillingView: React.FC = () => {
             ]}
           />
           </div>
+          )}
 
-          {/* Adjustments no longer get their own register. They show on the
-              invoice rows they affect — with their invoice number — exactly
-              like every other money document on this screen. */}
+          {/* Credit, debit, refund and opening-balance entries.
+
+              These are clinic-level documents, so they never belonged to an
+              invoice row: a credit note applied FIFO across invoices and an
+              opening balance has no invoice at all. Without a list of their own
+              they were invisible in this module and could not be deleted. The
+              table is deliberately NOT a second payments surface — payments stay
+              in the voucher table above; this one only carries the other money
+              documents, with the same voucher the General Ledger prints. */}
+          {activeTab === 'credit_debit' && (
+          <div className="bill-plate ds-glass-card overflow-hidden">
+            <div className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-100 px-4 py-3">
+              <p className="text-[11px] text-slate-500">
+                Same search, clinic and date range as Invoices &amp; Receivables — pick All Time to reach older entries.
+              </p>
+              <div className="flex items-center gap-2">
+                {canEditAdjustments && renumberPlan.changes.length > 0 && (
+                  <button
+                    type="button"
+                    onClick={() => setRenumberPreviewOpen(true)}
+                    className="ds-glass-pill flex items-center gap-1.5 px-2.5 py-1 text-[11px] font-semibold text-indigo-700 hover:text-indigo-800 cursor-pointer"
+                    title="Preview legacy voucher numbers that would be renumbered to the year format"
+                  >
+                    <RefreshCw className="w-3.5 h-3.5" />
+                    Fix {renumberPlan.changes.length} legacy voucher number
+                    {renumberPlan.changes.length === 1 ? '' : 's'}
+                  </button>
+                )}
+                <span className="ds-glass-pill px-2.5 py-1 text-[11px] font-semibold text-slate-600">
+                  {ledgerEntryRows.length} entr{ledgerEntryRows.length === 1 ? 'y' : 'ies'}
+                </span>
+              </div>
+            </div>
+            <DataTable<UnifiedTransaction>
+              data={visibleLedgerEntries}
+              rowKey={(txn) => `${txn.sourceType}-${txn.id}`}
+              emptyState={
+                <div className="px-6 py-10 text-center">
+                  <p className="text-xs font-bold text-slate-700">No credit, debit or opening entries in this view</p>
+                  <p className="mx-auto mt-1 max-w-sm text-[11px] leading-relaxed text-slate-500">
+                    Credit notes, debit adjustments, refunds and opening balances appear here so they can be corrected or deleted. Widen the date range to All Time to include older entries.
+                  </p>
+                </div>
+              }
+              footer={ledgerEntriesPagination ?? undefined}
+              columns={[
+                {
+                  header: 'Voucher #',
+                  className: 'font-mono font-bold text-slate-900 whitespace-nowrap',
+                  render: (txn: UnifiedTransaction) => (
+                    <span className="text-indigo-700">{txn.txnNumber || '—'}</span>
+                  ),
+                },
+                {
+                  header: 'Dental Clinic',
+                  className: 'font-semibold text-slate-900 whitespace-nowrap',
+                  render: (txn: UnifiedTransaction) => txn.labName || '-',
+                },
+                {
+                  header: 'Date',
+                  className: 'whitespace-nowrap tabular-nums',
+                  render: (txn: UnifiedTransaction) => txn.date || '-',
+                },
+                {
+                  header: 'Type',
+                  className: 'whitespace-nowrap text-[11px] text-slate-600',
+                  render: (txn: UnifiedTransaction) => txn.category,
+                },
+                {
+                  header: 'Reference',
+                  className: 'font-mono text-[11px] text-slate-600 whitespace-nowrap',
+                  render: (txn: UnifiedTransaction) => txn.referenceNumber || '—',
+                },
+                {
+                  header: 'Amount',
+                  align: 'right',
+                  className: 'font-mono font-bold text-slate-700 whitespace-nowrap tabular-nums',
+                  render: (txn: UnifiedTransaction) => (
+                    <span>
+                      {txn.direction === 'debit' ? '+' : '−'}
+                      {formatPKR(txn.amount)}
+                    </span>
+                  ),
+                },
+                {
+                  header: 'Actions',
+                  align: 'right',
+                  className: 'whitespace-nowrap',
+                  render: (txn: UnifiedTransaction) => {
+                    if (txn.rawAdjustment) {
+                      if (!canEditAdjustments && !canDeleteAdjustments) {
+                        return <span className="text-[11px] text-slate-400">Read only</span>;
+                      }
+                      return (
+                        <div className="flex items-center justify-end gap-1">
+                          {canEditAdjustments && (
+                            <button
+                              type="button"
+                              onClick={() => setAdjustmentToEdit(txn.rawAdjustment || null)}
+                              className="p-1.5 rounded-lg text-slate-400 hover:text-indigo-600 hover:bg-slate-100 active:scale-[0.96] transition-colors cursor-pointer"
+                              title={`Edit ${txn.txnNumber}`}
+                              aria-label={`Edit ${txn.txnNumber}`}
+                            >
+                              <Pencil className="w-4 h-4" />
+                            </button>
+                          )}
+                          {canDeleteAdjustments && (
+                            <button
+                              type="button"
+                              onClick={() => setAdjustmentToDelete(txn.rawAdjustment || null)}
+                              className="p-1.5 rounded-lg text-rose-600 hover:text-rose-700 hover:bg-rose-50 active:scale-[0.96] transition-colors cursor-pointer"
+                              title={`Delete ${txn.txnNumber}`}
+                              aria-label={`Delete ${txn.txnNumber}`}
+                            >
+                              <Trash2 className="w-4 h-4" />
+                            </button>
+                          )}
+                        </div>
+                      );
+                    }
+                    if (txn.sourceType === 'opening') {
+                      if (!canEditClinic) return <span className="text-[11px] text-slate-400">Read only</span>;
+                      return (
+                        <button
+                          type="button"
+                          onClick={() =>
+                            setOpeningToClear({
+                              labId: txn.labId,
+                              labName: txn.labName,
+                              voucher: txn.txnNumber,
+                              amount: txn.amount,
+                            })
+                          }
+                          className="p-1.5 rounded-lg text-rose-600 hover:text-rose-700 hover:bg-rose-50 active:scale-[0.96] transition-colors cursor-pointer"
+                          title={`Clear opening balance ${txn.txnNumber}`}
+                          aria-label={`Clear opening balance ${txn.txnNumber}`}
+                        >
+                          <Trash2 className="w-4 h-4" />
+                        </button>
+                      );
+                    }
+                    return null;
+                  },
+                },
+              ]}
+            />
+          </div>
+          )}
 
         </div>
 
-      {/* No payments register and no adjustments register. They used to sit
-          under the invoice table, repeating facts the rows already carry — two
-          surfaces for one fact, and the operator had to learn which one to edit
-          a mistyped amount in. Payments live on the row's Actions (read via the
-          receipt, correct, delete); adjustments live in the Adjustments column
-          with their serial and invoice number. `registerTransactions` still
-          feeds the vouchers CSV. */}
+      {/* Payments get one surface: the voucher table above. This register lists
+          only the other money documents, with the same voucher numbers the
+          General Ledger prints, so a mistyped entry has exactly one place to fix
+          it. `registerTransactions` also feeds the vouchers CSV. */}
 
       {/* Unified Transaction Recording Modal (Finance 2.0 Engine) */}
       {isUnifiedRecordModalOpen && (
@@ -607,8 +821,8 @@ export const BillingView: React.FC = () => {
         onDeleteAdjustment={(adj) => setAdjustmentToDelete(adj)}
         onVoidInvoice={(inv) => setVoidTarget(inv)}
         canVoid={canPost(user, 'invoice:void')}
-        canEditAdjustments={canPost(user, 'credit:issue') || canPost(user, 'debit:issue') || canPost(user, 'refund:issue')}
-        canDeleteAdjustments={canPost(user, 'payment:edit')}
+        canEditAdjustments={canEditAdjustments}
+        canDeleteAdjustments={canDeleteAdjustments}
       />
 
       {/* Correcting a voucher: amount, method, date and reference. Saving
@@ -733,6 +947,79 @@ export const BillingView: React.FC = () => {
           setPaymentGroupToDelete(null);
         }}
       />
+
+      {/* Clearing an opening balance is deleting a ledger voucher, so it gets
+          the same room to explain itself as any other money-document deletion.
+          The figure lives on the clinic, not in a row; clearing it zeroes the
+          field, and the derived opening entry disappears with it. */}
+      <ConfirmDialog
+        open={!!openingToClear}
+        title={`Clear opening balance ${openingToClear?.voucher || ''}`}
+        consequences={[
+          `${openingToClear?.labName || 'The clinic'}'s opening voucher ${openingToClear?.voucher || ''} (${formatPKR(openingToClear?.amount || 0)}) leaves the general ledger and the payments report.`,
+          'The opening balance saved on the clinic becomes 0 PKR. Invoices, payments and adjustments are untouched.',
+          'If the figure was wrong rather than absent, enter the corrected opening balance in the clinic record instead.',
+        ]}
+        confirmLabel="Clear Opening Balance"
+        onCancel={() => setOpeningToClear(null)}
+        onConfirm={() => {
+          if (openingToClear) updateLab(openingToClear.labId, { opening_balance: 0 });
+          setOpeningToClear(null);
+        }}
+      />
+
+      {/* Legacy voucher numbers get a preview, not an immediate write: every
+          old → new pair is listed before the amber confirmation, and only
+          numbers still on the CR-0001 shape are in it. Nothing here changes an
+          amount, an application or the posted journal. */}
+      <ConfirmDialog
+        open={renumberPreviewOpen}
+        title={`Renumber ${renumberPlan.changes.length} legacy voucher number${renumberPlan.changes.length === 1 ? '' : 's'}`}
+        consequences={[
+          'Only vouchers still on the old CR-0001 / DR-0001 / REF-0001 shape are changed; numbers already in the year format, and their amounts and applications, are untouched.',
+          'Each new number continues above the highest sequence in use for its type, so no existing voucher is displaced or duplicated.',
+          'An adjustment.renumbered audit entry records every old → new pair.',
+        ]}
+        confirmLabel="Renumber Vouchers"
+        tone="indigo"
+        onCancel={() => setRenumberPreviewOpen(false)}
+        onConfirm={() => {
+          renumberLegacyAdjustmentNumbers();
+          setRenumberPreviewOpen(false);
+        }}
+      >
+        <div className="max-h-56 overflow-auto rounded-lg border border-slate-200">
+          <table className="w-full text-[11px]">
+            <thead className="sticky top-0 bg-slate-50 text-left text-slate-500">
+              <tr>
+                <th className="px-2 py-1.5 font-semibold">Voucher</th>
+                <th className="px-2 py-1.5 font-semibold">Clinic</th>
+                <th className="px-2 py-1.5 font-semibold">Type</th>
+                <th className="px-2 py-1.5 font-semibold">Date</th>
+              </tr>
+            </thead>
+            <tbody>
+              {renumberPlan.changes.map((change) => (
+                <tr key={change.id} className="border-t border-slate-100 align-top">
+                  <td className="px-2 py-1.5 font-mono whitespace-nowrap">
+                    <span className="text-slate-400 line-through">{change.from}</span>
+                    <span className="mx-1 text-slate-400">→</span>
+                    <span className="font-bold text-indigo-700">{change.to}</span>
+                  </td>
+                  <td className="px-2 py-1.5 text-slate-700">{change.lab_name || '—'}</td>
+                  <td className="px-2 py-1.5 text-slate-600">
+                    {String(change.type || '').replace(/_/g, ' ')}
+                  </td>
+                  <td className="px-2 py-1.5 tabular-nums text-slate-600">{change.date || '—'}</td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </div>
+        <p className="text-[11px] text-slate-500">
+          Nothing is written until you confirm. If a genuine old voucher appears in this list, cancel and keep its historical number.
+        </p>
+      </ConfirmDialog>
 
       {/* Deleting an adjustment moves money. The ledger row is the whole
           effect — adjustments never settle invoices — so the consequences name

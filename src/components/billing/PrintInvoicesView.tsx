@@ -211,6 +211,11 @@ export const PrintInvoicesView: React.FC = () => {
     });
   }, [periodInvoices, listSearch, statusFilter]);
 
+  /* The status tabs narrow the LIST only; they are not a statement filter.
+     What prints is the ticks: `excluded` records every unticked invoice, and
+     the money block below follows it no matter which tab is open. Ticking and
+     unticking in All therefore still prints everything ticked; a tab never
+     silently changes opening, receipts, credit/debit notes or closing. */
   const selected = periodInvoices.filter((inv) => !excluded.includes(inv.id));
   const selectedTotal = selected.reduce((sum, inv) => sum + invoiceBalanceDue(inv), 0);
 
@@ -407,6 +412,17 @@ export const PrintInvoicesView: React.FC = () => {
             On screen it goes above the rows, where the operator chooses what
             to print — otherwise the invoices look unpaid for no stated reason
             even though the clinic's money is sitting in the advance wallet. */}
+        {/* A ticked subset narrows the whole money block, so its closing figure
+            is the selected invoices' balance — not the clinic's full account.
+            Saying so here stops the printout looking like a wrong balance. */}
+        {statementAccountPosition?.selectionScope && (
+          <p className="border-b border-ds-line bg-indigo-50 px-4 py-2 text-[11px] font-semibold text-indigo-800">
+            Only {selected.length} ticked invoice{selected.length === 1 ? ' is' : 's are'} covered: opening,
+            receipts and closing in the statement show the balance of those invoices and the money
+            applied to them, so the closing figure differs from {selectedClinic?.name || 'the clinic'}’s
+            full account balance.
+          </p>
+        )}
         {statementAccountPosition && statementAccountPosition.unallocatedAdvance > 0 && (
           <p className="border-b border-ds-line bg-amber-50 px-4 py-2 text-[11px] font-semibold text-amber-800">
             {formatPKR(statementAccountPosition.unallocatedAdvance)} is held on account and is not

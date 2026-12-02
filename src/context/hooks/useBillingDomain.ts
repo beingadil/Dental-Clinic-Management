@@ -6,6 +6,7 @@ import {
   journalRepo, vouchersRepo, auditRepo, notificationsRepo,
 } from '../../db/repos';
 import { dbMirror, dbRows } from './domainState';
+import { normaliseAdjustmentNumbers } from '../../services/ledgerDomain';
 
 /**
  * Billing domain state — invoices, advances, adjustments, journal, audit,
@@ -44,8 +45,14 @@ export function useBillingDomain() {
     return dbRows('advancePayments', () => advancePaymentsRepo.all() as AdvancePayment[]) || [];
   });
   const [accountAdjustments, setAccountAdjustments] = useState<AccountAdjustment[]>(() => {
-    if (dbMirror['accountAdjustments']) return dbMirror['accountAdjustments'] as AccountAdjustment[];
-    return dbRows('accountAdjustments', () => adjustmentsRepo.all() as AccountAdjustment[]) || [];
+    const rows = dbMirror['accountAdjustments']
+      ? (dbMirror['accountAdjustments'] as AccountAdjustment[])
+      : dbRows('accountAdjustments', () => adjustmentsRepo.all() as AccountAdjustment[]) || [];
+    /* Numbered before first paint, so a row that predates adjustment numbering
+       never renders with a blank voucher — in the ledger, the payments register
+       or the reports. Idempotent: rows that already carry a number are returned
+       untouched, and the normal sync writes any assigned number back. */
+    return normaliseAdjustmentNumbers(rows).adjustments;
   });
   const [journalEntries, setJournalEntries] = useState<JournalEntry[]>(() => {
     if (dbMirror['journalEntries']) return dbMirror['journalEntries'] as JournalEntry[];

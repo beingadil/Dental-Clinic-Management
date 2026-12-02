@@ -8,6 +8,7 @@ import type {
   PaymentAttachment,
   LedgerEntry,
   LedgerEntryType,
+  JournalEntry,
   LabFinancialSummary,
 } from '../types';
 import { getTodayStr } from '../utils/dateUtils';
@@ -114,17 +115,200 @@ export const nextAdvanceNumber = (advances: AdvancePayment[]): string => {
   return `ADV-${String(maxNum + 1).padStart(4, '0')}`;
 };
 
-/** Next adjustment number CR-0001 / DR-0001 / REF-0001, counted per type. */
+/**
+ * Next adjustment number, counted per type.
+ *
+ * Numbers exist in two shapes — legacy `CR-0001` and year-formatted
+ * `CR-2026-0001` (credit notes mint those). `maxDocumentSeq` reads both as
+ * their SEQUENCE; the old `/CR-(\d+)/` read the year as the sequence, so after
+ * CR-2026-0001 the next credit note was numbered CR-2027. Once a list uses the
+ * year shape, this keeps it, so a ledger never mixes formats for no reason.
+ */
 export const nextAdjustmentNumber = (
-  adjustments: AccountAdjustment[],
+  /* Only type and number are read, so the DB backfill can feed raw rows
+     straight in instead of duplicating the numbering rule with its own regex. */
+  adjustments: { type: string; adjustment_number?: string }[],
   type: 'credit_note' | 'debit_adjustment' | 'refund',
 ): string => {
   const prefix = type === 'credit_note' ? 'CR' : (type === 'debit_adjustment' ? 'DR' : 'REF');
-  const maxNum = maxMatch(
-    (adjustments || []).filter((a) => a.type === type).map((a) => a?.adjustment_number),
-    new RegExp(`${prefix}-(\\d+)`),
+  const numbers = (adjustments || [])
+    .filter((a) => a.type === type)
+    .map((a) => a?.adjustment_number);
+  const maxNum = maxDocumentSeq(numbers, prefix);
+  const yearForm = new RegExp(`^${prefix}-\\d{4}-\\d{4,}(?:-D?\\d+)?$`);
+  const next = String(maxNum + 1).padStart(4, '0');
+  return numbers.some((n) => yearForm.test((n || '').trim()))
+    ? `${prefix}-${new Date().getFullYear()}-${next}`
+    : `${prefix}-${next}`;
+};
+
+/**
+ * Give legacy adjustments the document number they never had.
+ *
+ * Rows created before numbering (or imported without one) printed a dash in
+ * the ledger and the payments register, and could not be referenced. Each one
+ * is numbered per type, continuing from the highest number already in use.
+ * Returns a NEW array and the count assigned, so callers can skip a state
+ * write when nothing changed.
+ */
+export const normaliseAdjustmentNumbers = (
+  adjustments: AccountAdjustment[],
+): { adjustments: AccountAdjustment[]; assigned: number } => {
+  const working = [...(adjustments || [])];
+  let assigned = 0;
+  const normalised = working.map((adj) => {
+    if ((adj.adjustment_number || '').trim()) return adj;
+    const type =
+      adj.type === 'debit_adjustment' ? 'debit_adjustment' : adj.type === 'refund' ? 'refund' : 'credit_note';
+    const number = nextAdjustmentNumber(working, type);
+    const filled: AccountAdjustment = {
+      ...adj,
+      adjustment_number: number,
+      ...(adj.type === 'credit_note' && !(adj.credit_note_number || '').trim()
+        ? { credit_note_number: number }
+        : {}),
+    };
+    working.push(filled);
+    assigned += 1;
+    return filled;
+  });
+  return { adjustments: normalised, assigned };
+};
+
+/** The document prefix each adjustment type carries. */
+const ADJUSTMENT_TYPES = ['credit_note', 'debit_adjustment', 'refund'] as const;
+const adjustmentPrefix = (type: string): string =>
+  type === 'debit_adjustment' ? 'DR' : type === 'refund' ? 'REF' : 'CR';
+
+/** One planned voucher-number correction. */
+export interface AdjustmentRenumberChange {
+  id: string;
+  lab_id: string;
+  lab_name: string;
+  type: AccountAdjustment['type'];
+  date: string;
+  amount: number;
+  from: string;
+  to: string;
+}
+
+/**
+ * Plan the repair of legacy-shaped voucher numbers in a year-formatted ledger.
+ *
+ * The first backfill only understood `CR-0001`, so rows it numbered while the
+ * clinic already printed `CR-2026-0001` restarted at `CR-0001`. This finds those
+ * rows and continues the year series instead. It is deliberately a PLAN, not a
+ * write: the caller shows every old → new pair and the user confirms before
+ * anything is stored.
+ *
+ * Safety rules:
+ * - Only a voucher type that ALREADY prints a year-formatted number is touched,
+ *   so a ledger that has never used the year shape keeps its legacy numbering.
+ * - Only `CR-0001`-shaped numbers are candidates; a number already in the year
+ *   shape — and every other adjustment string — is never renumbered.
+ * - New numbers continue above the highest sequence in use across BOTH shapes,
+ *   and skip any string already held anywhere in the table, so the UNIQUE
+ *   `adjustment_number` column cannot collide.
+ * - Oldest first, id as tie-break, so two runs cannot produce different plans.
+ */
+export const planLegacyAdjustmentRenumbering = (
+  adjustments: AccountAdjustment[],
+): { changes: AdjustmentRenumberChange[] } => {
+  const all = adjustments || [];
+  const used = new Set(
+    all.map((a) => (a.adjustment_number || '').trim()).filter(Boolean),
   );
-  return `${prefix}-${String(maxNum + 1).padStart(4, '0')}`;
+  const year = new Date().getFullYear();
+  const changes: AdjustmentRenumberChange[] = [];
+
+  for (const type of ADJUSTMENT_TYPES) {
+    const prefix = adjustmentPrefix(type);
+    const ofType = all.filter((a) => a.type === type);
+    const numbers = ofType.map((a) => (a.adjustment_number || '').trim());
+    const yearShape = new RegExp(`^${prefix}-\\d{4}-\\d{4,}$`);
+    const legacyShape = new RegExp(`^${prefix}-\\d{4}$`);
+
+    /* No year-formatted voucher of this type means no format to continue. */
+    if (!numbers.some((n) => yearShape.test(n))) continue;
+
+    const candidates = ofType
+      .filter((a) => legacyShape.test((a.adjustment_number || '').trim()))
+      .sort(
+        (a, b) =>
+          String(a.created_at || a.date || '').localeCompare(String(b.created_at || b.date || '')) ||
+          a.id.localeCompare(b.id),
+      );
+    if (!candidates.length) continue;
+
+    let seq = maxDocumentSeq(numbers, prefix);
+    for (const adj of candidates) {
+      let to: string;
+      do {
+        seq += 1;
+        to = `${prefix}-${year}-${String(seq).padStart(4, '0')}`;
+      } while (used.has(to));
+      used.add(to);
+      changes.push({
+        id: adj.id,
+        lab_id: adj.lab_id,
+        lab_name: adj.lab_name,
+        type: adj.type,
+        date: adj.date || adj.created_at || '',
+        amount: adj.amount || 0,
+        from: (adj.adjustment_number || '').trim(),
+        to,
+      });
+    }
+  }
+
+  return { changes };
+};
+
+/**
+ * Carry a voucher renumbering into the journals that print it.
+ *
+ * A posted adjustment journal stores the voucher in `reference_number`, so
+ * renumbering the adjustment alone leaves its journal (and anything reading the
+ * journal) showing the retired serial. Only adjustment journals are touched,
+ * and only their reference number: `journal_number` is the posting's own
+ * identifier (JRN-…), not the voucher, so it stays stable like it does when an
+ * adjustment's amount is corrected.
+ */
+export const applyAdjustmentRenumberingToJournals = (
+  journals: JournalEntry[],
+  changes: AdjustmentRenumberChange[],
+): JournalEntry[] => {
+  if (!changes.length) return journals;
+  const byId = new Map(changes.map((c) => [c.id, c]));
+  return (journals || []).map((journal) => {
+    if (journal.reference_type !== 'adjustment') return journal;
+    const change = byId.get(journal.reference_id);
+    if (!change || journal.reference_number === change.to) return journal;
+    return { ...journal, reference_number: change.to };
+  });
+};
+
+/**
+ * The voucher number of each clinic's opening balance, shared by every surface
+ * that prints it — the ledger, Payment Receive and the payments report.
+ *
+ * The opening entry is derived from the clinic's `opening_balance` field, so
+ * it never had a document number: the ledger printed the literal word
+ * OPENING. Numbering clinics by creation order (id breaks ties) gives each a
+ * stable OB-0001 … that all three surfaces print identically. Clinics with no
+ * opening balance still consume their number, so later adding one never
+ * renumbers an existing voucher.
+ */
+export const openingBalanceVouchers = (
+  labs: Pick<DentalLab, 'id' | 'created_at'>[],
+): Map<string, string> => {
+  const ordered = [...(labs || [])].sort(
+    (a, b) =>
+      String(a.created_at || '').localeCompare(String(b.created_at || '')) || a.id.localeCompare(b.id),
+  );
+  const map = new Map<string, string>();
+  ordered.forEach((lab, idx) => map.set(lab.id, `OB-${String(idx + 1).padStart(4, '0')}`));
+  return map;
 };
 
 // ────────────────────────────────────────────────────── payment collection
@@ -275,6 +459,11 @@ export const buildLedgerEntries = (input: {
     const targetAdvances = filterLabId ? (advancePayments || []).filter((a) => a.lab_id === filterLabId) : (advancePayments || []);
     const targetAdjustments = filterLabId ? (accountAdjustments || []).filter((a) => a.lab_id === filterLabId) : (accountAdjustments || []);
 
+    /* Voucher numbers for opening entries, computed from the full clinic list
+       even when one clinic is requested, so a clinic's OB number is the same
+       in its own ledger and in the all-clinics register. */
+    const openingVouchers = openingBalanceVouchers(labs || []);
+
     /* 0. Opening balance -> Debit.
 
        Dated at the clinic's own creation so it sorts ahead of every invoice,
@@ -296,7 +485,7 @@ export const buildLedgerEntries = (input: {
         lab_name: lab.name || 'Clinic',
         entry_type: 'opening_balance',
         reference_id: `opening-${lab.id}`,
-        reference_number: 'OPENING',
+        reference_number: openingVouchers.get(lab.id) || 'OPENING',
         description: isCredit ? 'Opening credit balance' : 'Opening balance',
         debit: isCredit ? 0 : opening,
         credit: isCredit ? opening : 0,
@@ -364,7 +553,10 @@ export const buildLedgerEntries = (input: {
           payment_method: p.payment_method,
           attachments_count: (p.attachments || []).length,
           attachments: p.attachments || [],
-          notes: p.notes || (p.reference_number ? `Ref: ${p.reference_number}` : undefined),
+          /* The reference the cashier typed is kept BESIDE their note, not
+             instead of it: both used to compete for `notes`, so a receipt with
+             a note lost its reference on the way to the ledger. */
+          notes: [p.notes, p.reference_number ? `Ref: ${p.reference_number}` : ''].filter(Boolean).join(' | ') || undefined,
           recorded_by: p.recorded_by,
           /* Stash the invoice context for narration merging. */
           _invNum: invNum,
@@ -479,7 +671,7 @@ export const buildLedgerEntries = (input: {
         payment_method: adv.payment_method,
         attachments_count: (adv.attachments || []).length,
         attachments: adv.attachments || [],
-        notes: adv.notes || (adv.reference_number ? `Ref: ${adv.reference_number}` : undefined),
+        notes: [adv.notes, adv.reference_number ? `Ref: ${adv.reference_number}` : ''].filter(Boolean).join(' | ') || undefined,
         recorded_by: adv.recorded_by
       });
     });

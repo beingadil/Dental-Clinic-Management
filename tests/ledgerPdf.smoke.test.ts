@@ -66,7 +66,6 @@ describe('buildLedgerReportPdf', () => {
     const { pdf, pageCount } = buildLedgerReportPdf(rows, {
       openingBalance: 0, totalDebits: 17000, totalCredits: 32000, closingBalance: -15000,
       transactionCount: 49,
-      openingBalanceReview: [{ voucherNumber: 'DR-0003', typeLabel: 'Debit Adjustment', amount: 40000 }],
     }, meta);
     expect(pageCount).toBe(2);
     expect(pdf.match(/\/MediaBox \[0 0 595 842\]/g)).toHaveLength(2);

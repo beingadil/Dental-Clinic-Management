@@ -107,8 +107,8 @@ export const EditAdjustmentModal: React.FC<EditAdjustmentModalProps> = ({
 
         {isCredit && (
           <p className="text-[11px] leading-relaxed text-amber-800 bg-amber-50 border border-amber-200 rounded-lg px-3 py-2">
-            Changing the amount reverses the old credit and re-applies the corrected one across this
-            clinic&apos;s open invoices, oldest first.
+            Changing the amount reverses the invoices this note paid down. The corrected note is
+            left unapplied — allocate it again from the ledger&apos;s credit reconciliation wizard.
           </p>
         )}
 

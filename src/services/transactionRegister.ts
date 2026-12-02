@@ -1,5 +1,6 @@
-import type { AccountAdjustment, AdvancePayment, Invoice, PaymentRecord } from '../types';
+import type { AccountAdjustment, AdvancePayment, DentalLab, Invoice, PaymentRecord } from '../types';
 import { formatDoctorName } from '../utils/doctorName';
+import { openingBalanceVouchers } from './ledgerDomain';
 
 /**
  * The payments register's rows, and the rules that decide which of them the
@@ -15,7 +16,7 @@ import { formatDoctorName } from '../utils/doctorName';
  * clinic filter and the CSV export be exercised without a DOM.
  */
 
-export type UnifiedTransactionType = 'payment' | 'advance' | 'adjustment';
+export type UnifiedTransactionType = 'payment' | 'advance' | 'adjustment' | 'opening';
 
 export interface UnifiedTransaction {
   id: string;
@@ -80,8 +81,10 @@ export const buildUnifiedTransactions = (input: {
   advancePayments: AdvancePayment[];
   accountAdjustments: AccountAdjustment[];
   invoices: Invoice[];
+  /** Clinics, for the opening-balance entries brought forward on each account. */
+  labs?: Pick<DentalLab, 'id' | 'name' | 'opening_balance' | 'opening_balance_type' | 'created_at'>[];
 }): UnifiedTransaction[] => {
-  const { allPayments, advancePayments, accountAdjustments, invoices } = input;
+  const { allPayments, advancePayments, accountAdjustments, invoices, labs } = input;
   const list: UnifiedTransaction[] = [];
 
   const invoiceOf = (invoiceId?: string, invoiceNumber?: string): Invoice | undefined =>
@@ -217,6 +220,35 @@ export const buildUnifiedTransactions = (input: {
         formatDoctorName(matchedInv?.doctor_name, ''),
         matchedInv?.case_type_name,
       ]),
+    });
+  });
+
+  // 4. Opening balances — brought forward on the clinic account, not cash.
+  // They are money-shaped ledger entries with their own OB voucher, so they
+  // belong on the same feed as every other document that moves the balance.
+  const openingVouchers = openingBalanceVouchers(labs || []);
+  (labs || []).forEach((lab) => {
+    const amount = lab.opening_balance || 0;
+    if (amount <= 0) return;
+    const isCredit = lab.opening_balance_type === 'credit';
+    const voucher = openingVouchers.get(lab.id) || 'OB-0001';
+    const day = String(lab.created_at || '').slice(0, 10);
+    list.push({
+      id: `opening-${lab.id}`,
+      sourceType: 'opening',
+      txnNumber: voucher,
+      date: lab.created_at || '',
+      labId: lab.id,
+      labName: lab.name || 'Dental Clinic',
+      category: isCredit ? 'Opening Credit Balance' : 'Opening Balance',
+      detail: day ? `Brought forward on ${day}` : 'Brought forward',
+      method: 'Opening',
+      amount,
+      direction: isCredit ? 'credit' : 'debit',
+      recordedBy: 'System',
+      hasAttachments: false,
+      attachmentsCount: 0,
+      searchText: haystack([lab.name, voucher, 'opening balance', 'brought forward', lab.created_at]),
     });
   });
 

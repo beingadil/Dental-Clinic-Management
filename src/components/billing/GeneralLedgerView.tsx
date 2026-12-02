@@ -13,16 +13,12 @@ import {
   FileDown,
   FileSpreadsheet,
   Building2,
-  ChevronDown,
-  ChevronUp,
-  ShieldAlert,
-  ShieldCheck,
+  Scale,
 } from 'lucide-react';
 import { downloadPdf } from '../../lib/pdf';
 import { buildLedgerReportPdfAsync } from '../../lib/ledgerPdfAsync';
 import { attributeAdjustmentsToInvoices } from '../../services/adjustmentAttribution';
 import { buildLedgerReport, type LedgerReportRow } from '../../services/ledgerReport';
-import { findLedgerIssues } from '../../services/ledgerQuality';
 import { buildLedgerCsvRows } from '../../services/ledgerCsv';
 import { saveCSV } from '../../services/csvExport';
 import { buildLedgerXlsx, saveLedgerXlsx } from '../../services/ledgerXlsx';
@@ -35,6 +31,8 @@ import { EditAdjustmentModal } from './EditAdjustmentModal';
 import { RecordTransactionModal } from './RecordTransactionModal';
 import EditPaymentModal from './EditPaymentModal';
 import { PaymentReceiptModal } from './PaymentReceiptModal';
+import { CreditReconciliationWizard } from './CreditReconciliationWizard';
+import { collectUnlinkedCredits } from '../../services/creditReconciliation';
 import { ConfirmDialog, DataTable } from '../common/ui';
 import { ScopeBar } from '../reports/ReportShell';
 import { DentalCase, PaymentRecord, Invoice, AccountAdjustment } from '../../types';
@@ -68,7 +66,7 @@ const NEEDS_CLINIC: ExportNotice = {
 
 
 export const GeneralLedgerView: React.FC<GeneralLedgerViewProps> = ({ lockedClinicId }) => {
-  const { labs, getLedgerEntries, brandingSettings, cases, invoices, user, accountAdjustments, updatePaymentV2, deletePaymentV2, deleteInvoice, updateAccountAdjustment, deleteAccountAdjustment } = useApp();
+  const { labs, getLedgerEntries, brandingSettings, cases, invoices, user, accountAdjustments, advancePayments, updatePaymentV2, deletePaymentV2, deleteInvoice, updateAccountAdjustment, deleteAccountAdjustment } = useApp();
 
   // Case drill-down state: which case's record is open from a ledger row.
   const [selectedCaseForModal, setSelectedCaseForModalLocal] = useState<DentalCase | null>(null);
@@ -90,6 +88,11 @@ export const GeneralLedgerView: React.FC<GeneralLedgerViewProps> = ({ lockedClin
   const [voidTarget, setVoidTarget] = useState<Invoice | null>(null);
   const [adjustmentToEdit, setAdjustmentToEdit] = useState<AccountAdjustment | null>(null);
   const [adjustmentToDelete, setAdjustmentToDelete] = useState<AccountAdjustment | null>(null);
+  /* Credit the invoice module cannot see: unapplied advances and credit-note
+     surplus. The wizard behind this flag lists the documents and applies or
+     re-dates them; the button carries the count so the gap is visible before
+     anyone opens a statement. */
+  const [isReconcileOpen, setIsReconcileOpen] = useState<boolean>(false);
   const [isUnifiedRecordModalOpen, setIsUnifiedRecordModalOpen] = useState<boolean>(false);
   const [unifiedModalInvoiceId, setUnifiedModalInvoiceId] = useState<string | undefined>(undefined);
   const [unifiedModalLabId, setUnifiedModalLabId] = useState<string | undefined>(undefined);
@@ -184,8 +187,6 @@ export const GeneralLedgerView: React.FC<GeneralLedgerViewProps> = ({ lockedClin
   const [isExportingPdf, setIsExportingPdf] = useState(false);
   const [isExportingCsv, setIsExportingCsv] = useState(false);
   const [isExportingXlsx, setIsExportingXlsx] = useState(false);
-  const [qualityOpen, setQualityOpen] = useState(true);
-  const [onlyIssues, setOnlyIssues] = useState(false);
 
   /* Outcome of the last Export/Print press, shown on the page. */
   const [exportNotice, setExportNotice] = useState<ExportNotice | null>(null);
@@ -201,6 +202,17 @@ export const GeneralLedgerView: React.FC<GeneralLedgerViewProps> = ({ lockedClin
     if (selectedClinicId === 'all') return null;
     return labs.find((l) => l.id === selectedClinicId) || null;
   }, [labs, selectedClinicId]);
+
+  /** How many receipts/credits for the chosen clinic no invoice is claiming. */
+  const unlinkedCreditCount = useMemo(() => {
+    if (!selectedClinicId) return 0;
+    return collectUnlinkedCredits({
+      labId: selectedClinicId,
+      advancePayments,
+      accountAdjustments,
+      invoices,
+    }).length;
+  }, [selectedClinicId, advancePayments, accountAdjustments, invoices]);
 
   /* Payment voucher → its per-invoice allocations, so one receipt covering
      several cases shows each case with only its allocated amount (never the
@@ -280,29 +292,10 @@ export const GeneralLedgerView: React.FC<GeneralLedgerViewProps> = ({ lockedClin
     });
   }, [rawLedgerEntries, caseLookup, invoices, paymentAllocations, startDate, endDate, selectedClinicId, caseFilter]);
 
-  /* Data-quality exceptions are derived from the same rows the statement
-     prints, so an issue cannot exist on screen but disappear from the PDF. */
-  const qualityIssues = useMemo(
-    () => findLedgerIssues(
-      reportRows,
-      invoices || [],
-      summary.openingBalanceReview || [],
-    ),
-    [reportRows, invoices, summary.openingBalanceReview],
-  );
-  const issueRowIds = useMemo(
-    () => new Set(qualityIssues.flatMap((issue) => (issue.rowId ? [issue.rowId] : []))),
-    [qualityIssues],
-  );
-
   /* Long ledgers stay fully available (so totals and exports never truncate),
      while `ledger-row-virtual` lets the browser skip layout/paint for rows
      outside the viewport. This is the browser-native form of row virtualization
      and keeps the real <table> semantics screen readers rely on. */
-  const visibleLedgerItems = useMemo(
-    () => (onlyIssues ? reportRows.filter((row) => issueRowIds.has(row.id)) : reportRows),
-    [reportRows, onlyIssues, issueRowIds],
-  );
 
   // Helper to format narration and determine entry category
   /**
@@ -359,10 +352,47 @@ export const GeneralLedgerView: React.FC<GeneralLedgerViewProps> = ({ lockedClin
   };
 
   /** Case facts shown in the compact detail box under an invoice row. */
+  /* The receipt that settled (or last paid) the invoice, for the "Paid as"
+     fact in its box: method and the reference typed on that receipt. */
+  const latestPaymentFor = (inv: Invoice) =>
+    [...(inv.payments || [])]
+      .sort(
+        (a, b) =>
+          String(a.payment_date || '').localeCompare(String(b.payment_date || '')) ||
+          String(a.payment_number || '').localeCompare(String(b.payment_number || '')),
+      )
+      .pop();
+
+  /** How the invoice was settled: status/date, then method and typed reference. */
+  const paidAsFor = (entry: LedgerReportRow): string | undefined => {
+    if (entry.type !== 'invoice') return undefined;
+    const inv = invoiceForRow(entry);
+    if (!inv) return undefined;
+    const settlement = settlementOf(inv);
+    const receipt = latestPaymentFor(inv);
+    const state =
+      settlement.status === 'paid'
+        ? settlement.paidOn
+          ? `Paid on ${formatDate(settlement.paidOn)}`
+          : 'Paid'
+        : settlement.status === 'partial'
+          ? `Partial — ${formatPKR(settlement.balance)} outstanding`
+          : 'Unpaid';
+    const methodRaw = receipt?.payment_method;
+    const method = methodRaw
+      ? methodRaw === 'advance'
+        ? 'Advance credit'
+        : methodRaw[0].toUpperCase() + methodRaw.slice(1)
+      : '';
+    const reference = receipt?.reference_number ? `Ref: ${receipt.reference_number}` : '';
+    return [state, method, reference].filter(Boolean).join(' · ');
+  };
+
   const caseDetailsFor = (entry: LedgerReportRow): { label: string; value: string }[] => {
     if (entry.type !== 'invoice') return [];
     const teeth = entry.teeth ? entry.teeth.split(',').map((t) => t.trim()).filter(Boolean) : [];
     const units = teeth.length || entry.units;
+    const paidAs = paidAsFor(entry);
     return [
       entry.patientName ? { label: 'Patient', value: entry.patientName } : null,
       entry.procedure ? { label: 'Procedure', value: entry.procedure } : null,
@@ -370,6 +400,7 @@ export const GeneralLedgerView: React.FC<GeneralLedgerViewProps> = ({ lockedClin
       entry.shade ? { label: 'Shade', value: entry.shade } : null,
       entry.receivedDate ? { label: 'Received', value: formatDate(entry.receivedDate) } : null,
       entry.deliveryDate ? { label: 'Delivery', value: formatDate(entry.deliveryDate) } : null,
+      paidAs ? { label: 'Paid as', value: paidAs } : null,
       units ? { label: 'Units', value: `${units} unit${units === 1 ? '' : 's'}` } : null,
     ].filter((v): v is { label: string; value: string } => !!v);
   };
@@ -714,6 +745,32 @@ export const GeneralLedgerView: React.FC<GeneralLedgerViewProps> = ({ lockedClin
             </div>
           )}
 
+          {/* Credit reconciliation — opens the wizard listing every receipt or
+              credit the invoice module is not claiming. Always responds: with
+              no clinic picked it says so, like the export buttons, rather than
+              sitting disabled and unexplained. */}
+          <button
+            type="button"
+            onClick={() => {
+              if (!selectedClinic) {
+                setExportNotice(NEEDS_CLINIC);
+                return;
+              }
+              setIsReconcileOpen(true);
+            }}
+            title="List receipts and credits not tied to an invoice, then allocate or re-date them"
+            aria-label="Open credit reconciliation wizard"
+            className="shrink-0 py-2.5 px-4 ds-glass-pill font-bold text-xs flex items-center justify-center gap-2 transition-all cursor-pointer"
+          >
+            <Scale className="w-4 h-4" />
+            <span>Reconcile credit</span>
+            {unlinkedCreditCount > 0 && (
+              <span className="rounded-full bg-amber-500 px-1.5 py-0.5 text-[10px] font-bold text-white">
+                {unlinkedCreditCount}
+              </span>
+            )}
+          </button>
+
           {/* Preview Button */}
           <button
             type="button"
@@ -781,59 +838,11 @@ export const GeneralLedgerView: React.FC<GeneralLedgerViewProps> = ({ lockedClin
               </div>
             </div>
 
-            <div className="border-b border-slate-200">
-              <button
-                type="button"
-                onClick={() => setQualityOpen((open) => !open)}
-                aria-expanded={qualityOpen}
-                className="flex w-full items-center gap-2 bg-slate-50/70 px-4 py-3 text-left hover:bg-slate-100/70 transition-colors cursor-pointer"
-              >
-                {qualityIssues.length > 0 ? (
-                  <ShieldAlert className="h-4 w-4 shrink-0 text-amber-600" />
-                ) : (
-                  <ShieldCheck className="h-4 w-4 shrink-0 text-emerald-600" />
-                )}
-                <span className="text-[11px] font-bold uppercase tracking-wider text-slate-700">Data quality</span>
-                <span className={`rounded-full px-2 py-0.5 text-[10px] font-bold ${qualityIssues.length ? 'bg-amber-100 text-amber-800' : 'bg-emerald-100 text-emerald-800'}`}>
-                  {qualityIssues.length ? `${qualityIssues.length} exception${qualityIssues.length === 1 ? '' : 's'}` : 'No exceptions'}
-                </span>
-                {qualityOpen ? <ChevronUp className="ml-auto h-4 w-4 text-slate-500" /> : <ChevronDown className="ml-auto h-4 w-4 text-slate-500" />}
-              </button>
-              {qualityOpen && qualityIssues.length > 0 && (
-                <div className="ledger-inset border-t border-ds-line px-4 py-3">
-                  <ul className="space-y-2">
-                    {qualityIssues.slice(0, 8).map((issue) => (
-                      <li key={issue.id} className="flex items-start gap-2 text-[11px] leading-5">
-                        <span className={`mt-0.5 rounded px-1.5 py-0.5 text-[9px] font-bold uppercase ${issue.severity === 'error' ? 'bg-rose-50 text-rose-700' : 'bg-amber-50 text-amber-800'}`}>
-                          {issue.severity === 'error' ? 'Error' : 'Check'}
-                        </span>
-                        <span className="min-w-0">
-                          <span className="font-bold text-slate-800">{issue.title}</span>
-                          <span className="text-slate-500"> · {issue.voucherNumber}{issue.date ? ` · ${issue.date}` : ''}</span>
-                          <span className="block text-slate-600">{issue.detail}</span>
-                        </span>
-                      </li>
-                    ))}
-                  </ul>
-                  {qualityIssues.length > 8 && (
-                    <p className="mt-2 text-[10px] text-slate-500">+ {qualityIssues.length - 8} more exceptions — the CSV export lists every row.</p>
-                  )}
-                  <button
-                    type="button"
-                    onClick={() => setOnlyIssues((on) => !on)}
-                    className="mt-3 rounded-lg border border-slate-300 bg-white px-3 py-1.5 text-[10px] font-bold text-slate-700 hover:bg-slate-50 cursor-pointer"
-                  >
-                    {onlyIssues ? 'Show every entry' : 'Show only exception rows'}
-                  </button>
-                </div>
-              )}
-            </div>
-
             {/* DataTable owns the <thead>, the ds-th header row and the scroll
                 wrapper; the card above stays put. The <tfoot> totals stay inside
                 the real table so their cells line up with the columns above. */}
             <DataTable<LedgerReportRow>
-              data={visibleLedgerItems}
+              data={reportRows}
               virtualize={{ rowHeight: 96, overscan: 6, maxHeight: '70vh' }}
               rowKey={(row) => row.id}
               onRowClick={(row) => {
@@ -853,11 +862,9 @@ export const GeneralLedgerView: React.FC<GeneralLedgerViewProps> = ({ lockedClin
                   <div className="w-12 h-12 mx-auto rounded-full bg-slate-100 text-ink-body flex items-center justify-center mb-3">
                     <FileSpreadsheet className="w-6 h-6" />
                   </div>
-                  <p className="text-sm font-bold text-slate-800">{onlyIssues ? 'No row-level exceptions' : 'No ledger entries found'}</p>
+                  <p className="text-sm font-bold text-slate-800">No ledger entries found</p>
                   <p className="text-xs text-slate-500 mt-1 max-w-sm mx-auto">
-                    {onlyIssues
-                      ? 'The remaining exceptions are statement-level; clear the exception filter to see every entry.'
-                      : "There are no recorded case invoices or payments for the selected clinic and date filter. Try selecting 'All Time' or choosing another clinic."}
+                    There are no recorded case invoices or payments for the selected clinic and date filter. Try selecting 'All Time' or choosing another clinic.
                   </p>
                 </div>
               }
@@ -884,13 +891,6 @@ export const GeneralLedgerView: React.FC<GeneralLedgerViewProps> = ({ lockedClin
                     </td>
                     <td className="py-3.5 px-4 text-right text-ink-muted whitespace-nowrap">—</td>
                   </tr>
-                ) : null
-              }
-              footer={
-                onlyIssues ? (
-                  <div className="border-t border-slate-100 bg-amber-50/60 px-4 py-3 text-center text-xs text-amber-900">
-                    Showing {visibleLedgerItems.length} exception row{visibleLedgerItems.length === 1 ? '' : 's'} of {reportRows.length} — totals still cover the full period.
-                  </div>
                 ) : null
               }
               columns={[
@@ -1076,6 +1076,16 @@ export const GeneralLedgerView: React.FC<GeneralLedgerViewProps> = ({ lockedClin
         </>
           )}
         </div>
+      )}
+
+      {/* Reconciliation wizard: credit held outside any invoice, with the two
+          honest corrections — allocate it, or move it to its real date. */}
+      {isReconcileOpen && selectedClinic && (
+        <CreditReconciliationWizard
+          labId={selectedClinic.id}
+          clinicName={selectedClinic.name}
+          onClose={() => setIsReconcileOpen(false)}
+        />
       )}
 
       {/* Case drill-down: ledger badge → real case record (same pattern as LabDetailModal) */}

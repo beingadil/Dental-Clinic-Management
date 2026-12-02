@@ -66,14 +66,16 @@ const PAGE_PADDING_PX = 24;
  * statement-for grid, the period line, the table head, the table's bottom
  * margin, the footer — the padding above is counted separately.
  *
- * MEASURED at the real PRINT geometry (671px content width at A4/12mm):
- * a full first sheet renders 1014px with 24px of padding and 689px of rows,
- * so its chrome is 301px. This constant carried 297 after adding the footer,
- * which left only 4px of slack on a continued sheet — enough for one wrapped
- * date to push the footer onto its own page. 310 keeps ~9px of headroom
- * without costing a row (see the sheet-count assertions in the tests).
+ * MEASURED on the live preview at A4/12mm (671px content width): the first
+ * sheet's document is 849px with 601px of invoice rows, so its chrome is
+ * 248px; a continued sheet is 845px with 568px of rows (277px, the extra
+ * being the "Period (continued)" line). 250 keeps a couple of px of headroom.
+ *
+ * It used to be 310, measured against an older statement layout. That priced
+ * every sheet ~60px short of the paper — roughly two rows of white space at
+ * the bottom of every page, the operator's "there is so much space left".
  */
-const SHEET_CHROME_PX = 310;
+const SHEET_CHROME_PX = 250;
 
 /** The extra "Period (continued)" line that sheets after the first carry. */
 const CONTINUED_LINE_PX = 27;
@@ -149,11 +151,12 @@ export const balanceBlockPx = (
 /**
  * A row with no detail line and a single-line date: one text line + padding.
  *
- * MEASURED at the print content width with the statement's `py-0.5` cells:
- * 25.5px, rounded up. It was 21, which underpriced every bare row on a
- * statement whose Date column had to wrap.
+ * MEASURED on the live preview: an 11px line at its 16.5px line-height plus
+ * the cell's 2px top/bottom padding and the row border = 22px. It carried 26
+ * (measured when the statement's cells were roomier), which overpriced every
+ * row and left a page's worth of gaps across a long batch.
  */
-export const ROW_PX_BARE = 26;
+export const ROW_PX_BARE = 22;
 
 /**
  * The detail line under the case number, per printed line of it.

@@ -2,11 +2,13 @@ import {
   formatPKR,
   roundMoney,
   invoiceBalanceDue,
+  deriveInvoiceStatus,
   buildPaymentJournal,
   buildAdvanceDepositJournal,
   buildApplyAdvanceJournal,
   buildAdjustmentJournal,
 } from '../../services/financeDomain';
+import { legacyAttributionRows } from '../../services/adjustmentAttribution';
 import type {
   Invoice,
   AdvancePayment,
@@ -17,6 +19,7 @@ import type {
   PaymentAttachment,
   ReconciliationItem,
   UserProfile,
+  CreditNoteAllocation,
 } from '../../types';
 import { getNowStamp } from '../../utils/dateUtils';
 import type { PaymentMethod } from '../../types';
@@ -402,6 +405,194 @@ export function useTransactionCommands(deps: {
     return true;
   };
 
+  /**
+   * Apply a clinic-level credit note to one invoice.
+   *
+   * The note posted its credit to the ledger when it was issued; tying it to an
+   * invoice is a 0/0 memo, exactly like applying advance credit. That is why the
+   * invoice's `credit_notes_total` moves and no new journal is written — posting
+   * a second credit here would take the clinic's balance down twice for one
+   * document.
+   *
+   * The amount is capped twice: by what the note has left (its value minus the
+   * portion the attribution replay already placed on invoices) and by what the
+   * target invoice still owes. Over-applying either would flip an invoice to
+   * Paid with credit it never received.
+   */
+  const applyCreditNoteToInvoiceV2 = (command: {
+    clinicId: string;
+    adjustmentId: string;
+    invoiceId: string;
+    amount: number;
+  }): boolean => {
+    if (user && !canPost(user, 'credit:issue')) {
+      denyPermission('credit:issue', command.adjustmentId);
+      return false;
+    }
+
+    const adjustment = accountAdjustments.find((a) => a.id === command.adjustmentId);
+    if (!adjustment || adjustment.lab_id !== command.clinicId) return false;
+    if (adjustment.type !== 'credit_note') return false;
+
+    const invoice = invoices.find((i) => i.id === command.invoiceId);
+    if (!invoice || invoice.lab_id !== command.clinicId) return false;
+    if (invoice.status_v2 === 'voided') return false;
+
+    /* The cap is the note's value minus what its own records say it already
+       paid. A legacy note (2.30–2.31, no records) seeds those records from the
+       FIFO replay on this first application, so its existing invoice credit is
+       claimed once and never again. */
+    const seededAllocations = Array.isArray(adjustment.allocations)
+      ? adjustment.allocations
+      : legacyAttributionRows(adjustment.id, invoices, accountAdjustments);
+    const alreadyApplied = roundMoney(
+      seededAllocations.reduce((sum, allocation) => sum + (allocation.amount || 0), 0),
+    );
+    const available = roundMoney(Math.max(0, (adjustment.amount || 0) - alreadyApplied));
+    const toApply = roundMoney(
+      Math.min(command.amount, available, invoiceBalanceDue(invoice)),
+    );
+    if (!(toApply > 0)) return false;
+
+    const actor = actorName || 'Manager';
+    const nowStr = getNowStamp();
+
+    setInvoices((prev) =>
+      prev.map((item) => {
+        if (item.id !== invoice.id) return item;
+        const nextCredits = roundMoney((item.credit_notes_total || 0) + toApply);
+        const settled = (item.amount_paid || 0) >= (item.final_amount || 0) - nextCredits;
+        return {
+          ...item,
+          credit_notes_total: nextCredits,
+          status_v2: deriveInvoiceStatus(
+            item.final_amount,
+            item.amount_paid || 0,
+            item.due_date,
+            nextCredits,
+          ),
+          payment_status: settled ? 'paid' : item.amount_paid || nextCredits > 0 ? 'partial' : 'unpaid',
+        };
+      }),
+    );
+
+    /* Persist the application on the note. This record — not the invoice's
+       credit total — is what a later allocation and a reversal read. */
+    const allocation: CreditNoteAllocation = {
+      id: `cna-${Date.now()}-${Math.random().toString(36).substring(2, 6)}`,
+      invoice_id: invoice.id,
+      invoice_number: invoice.invoice_number,
+      amount: toApply,
+      allocated_at: nowStr,
+      allocated_by: actor,
+    };
+    setAccountAdjustments((prev) =>
+      prev.map((a) =>
+        a.id === adjustment.id
+          ? {
+              ...a,
+              invoice_id: a.invoice_id ?? invoice.id,
+              invoice_number: a.invoice_number ?? invoice.invoice_number,
+              case_id: a.case_id ?? invoice.case_id,
+              case_number: a.case_number ?? invoice.case_number,
+              allocations: [...seededAllocations, allocation],
+            }
+          : a,
+      ),
+    );
+
+    setAuditEvents((prev) => [
+      {
+        id: `aud-${Date.now()}`,
+        timestamp: nowStr,
+        actor,
+        action: 'CREDIT_NOTE_ALLOCATED',
+        entity_type: 'adjustment',
+        entity_id: adjustment.id,
+        entity_ref: adjustment.adjustment_number,
+        notes: `Applied ${formatPKR(toApply)} of credit note ${adjustment.adjustment_number} to invoice ${invoice.invoice_number}. The ledger closing balance is unchanged: the note already posted its credit.`,
+      },
+      ...prev,
+    ]);
+
+    return true;
+  };
+
+  /**
+   * Correct an advance deposit's business date (or reference/note).
+   *
+   * The deposit's journal is rebuilt in place so the ledger moves it to the
+   * corrected day: a receipt re-dated to the month it was actually banked must
+   * not keep posting in the month it was typed in. No money changes.
+   */
+  const updateAdvancePaymentV2 = (
+    id: string,
+    patch: { payment_date?: string; reference_number?: string; notes?: string },
+  ): boolean => {
+    if (user && !canPost(user, 'advance:deposit')) {
+      denyPermission('advance:deposit', id);
+      return false;
+    }
+    const advance = advancePayments.find((a) => a.id === id);
+    if (!advance) return false;
+
+    const nextDate =
+      patch.payment_date === undefined ? advance.payment_date : patch.payment_date.trim();
+    if (!/^\d{4}-\d{2}-\d{2}$/.test(nextDate)) return false;
+
+    const nextReference =
+      patch.reference_number === undefined ? advance.reference_number : patch.reference_number;
+    const nextNotes = patch.notes === undefined ? advance.notes : patch.notes;
+    const unchanged =
+      nextDate === advance.payment_date &&
+      nextReference === advance.reference_number &&
+      nextNotes === advance.notes;
+    if (unchanged) return true;
+
+    const updated: AdvancePayment = {
+      ...advance,
+      payment_date: nextDate,
+      reference_number: nextReference,
+      notes: nextNotes,
+    };
+    setAdvancePayments((prev) => prev.map((a) => (a.id === id ? updated : a)));
+
+    const journal = advance.journal_id
+      ? journalEntries.find((j) => j.id === advance.journal_id)
+      : undefined;
+    if (journal) {
+      const rebuilt = buildAdvanceDepositJournal(updated, actorName || 'Cashier');
+      setJournalEntries((prev) =>
+        prev.map((j) =>
+          j.id === journal.id
+            ? { ...rebuilt, id: j.id, journal_number: j.journal_number, created_at: j.created_at }
+            : j,
+        ),
+      );
+    }
+
+    setAuditEvents((prev) => [
+      {
+        id: `aud-${Date.now()}`,
+        timestamp: getNowStamp(),
+        actor: actorName || 'Cashier',
+        action: 'ADVANCE_CORRECTED',
+        entity_type: 'advance_payment',
+        entity_id: advance.id,
+        entity_ref: advance.payment_number,
+        old_state: {
+          payment_date: advance.payment_date,
+          reference_number: advance.reference_number,
+        },
+        new_state: { payment_date: nextDate, reference_number: nextReference },
+        notes: `Advance deposit ${advance.payment_number} re-dated from ${advance.payment_date} to ${nextDate}. Its journal moved with it.`,
+      },
+      ...prev,
+    ]);
+
+    return true;
+  };
+
   const issueCreditNoteV2 = (command: {
     clinicId: string;
     invoiceId: string;
@@ -449,6 +640,22 @@ export function useTransactionCommands(deps: {
       actor: actorName || 'Manager',
       adjustmentId,
     });
+
+    /* The note was issued against this invoice, so the application is recorded
+       with it. `credit_notes_total` stays the invoice-side cache of these
+       records; the record is what a later edit or reversal reads. */
+    if (inv) {
+      prepared.adjustment.allocations = [
+        {
+          id: `cna-${adjustmentId}`,
+          invoice_id: inv.id,
+          invoice_number: inv.invoice_number,
+          amount,
+          allocated_at: prepared.adjustment.created_at || getNowStamp(),
+          allocated_by: actorName || 'Manager',
+        },
+      ];
+    }
 
     // Update target invoice
     if (inv) {
@@ -828,6 +1035,8 @@ export function useTransactionCommands(deps: {
     recordTransactionV2,
     recordAdvanceDepositV2,
     applyAdvanceCreditV2,
+    applyCreditNoteToInvoiceV2,
+    updateAdvancePaymentV2,
     issueCreditNoteV2,
     deletePaymentV2,
     updatePaymentAmountV2,

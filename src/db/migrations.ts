@@ -1816,6 +1816,33 @@ export const MIGRATION_033_COMMISSION_PAYOUTS: Migration = {
   ],
 };
 
+/**
+ * 034 — where a credit note's value landed.
+ *
+ * A credit note used to record its application only as a bump to the
+ * invoice's `credit_notes_total`, so the note and the invoice had no link. With
+ * two notes on one clinic the FIFO replay could attribute the invoice credit to
+ * whichever note it reached first, leaving the other note looking unapplied —
+ * and able to spend the same money again.
+ *
+ * Each application is now a record on the note itself: invoice, amount, when
+ * and by whom. It lives in one JSON column rather than a child table because
+ * the records belong to the document and never have an independent lifecycle;
+ * keeping them in the `account_adjustments` row means export, wipe and reset
+ * already carry them.
+ *
+ * NULL means a legacy note that has never been touched (its application only
+ * survives through the replay); an empty array means reviewed, nothing applied.
+ */
+export const MIGRATION_034_CREDIT_NOTE_ALLOCATIONS: Migration = {
+  version: 34,
+  name: 'credit_note_allocations',
+  statements: [
+    `ALTER TABLE account_adjustments ADD COLUMN allocations TEXT`,
+    `INSERT OR REPLACE INTO app_meta (key, value) VALUES ('schema_version', '34')`,
+  ],
+};
+
 export const MIGRATIONS: Migration[] = [
   MIGRATION_001_INITIAL_SCHEMA,
   MIGRATION_002_PRAGMAS_AND_FTS,
@@ -1850,6 +1877,7 @@ export const MIGRATIONS: Migration[] = [
   MIGRATION_031_CLEAR_ALIGNERS,
   MIGRATION_032_PERSONS,
   MIGRATION_033_COMMISSION_PAYOUTS,
+  MIGRATION_034_CREDIT_NOTE_ALLOCATIONS,
 ];
 
 /**

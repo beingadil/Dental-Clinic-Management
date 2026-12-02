@@ -90,12 +90,6 @@ export interface LedgerReportSummary {
   totalCredits: number;
   closingBalance: number;
   transactionCount: number;
-  /**
-   * Adjustments posted with an "opening balance" reason. They are shown as
-   * period transactions (never silently reinterpreted); this lets the screen
-   * and PDF tell the reader to review them against the brought-forward field.
-   */
-  openingBalanceReview?: { voucherNumber: string; typeLabel: string; amount: number }[];
 }
 
 /* ---------- stable money: integer cents ---------- */
@@ -269,7 +263,6 @@ export function buildLedgerReport(input: BuildLedgerReportInput): { rows: Ledger
   /* 3. build rows + running balance */
   let runningCents = openingCents;
   const rows: LedgerReportRow[] = [];
-  const openingBalanceReview: NonNullable<LedgerReportSummary['openingBalanceReview']> = [];
   for (const e of active) {
     const type = e.entry_type || e.type || '';
     const c = findCase(e);
@@ -299,7 +292,14 @@ export function buildLedgerReport(input: BuildLedgerReportInput): { rows: Ledger
 
     /* payment allocation */
     const allocations = input.paymentAllocations?.get(voucherNumber) || undefined;
-    let paymentNote: string | undefined;
+    /* The note and reference the cashier typed on the receipt. This field was
+       declared and never assigned, so a reference entered at Receive Payment
+       could not reach the ledger narration at all — the one place the operator
+       looks for it. */
+    const paymentNote =
+      type === 'payment' || type === 'advance_allocation'
+        ? cleanNarration(e.notes || '') || undefined
+        : undefined;
 
     const caseNumber = e.case_number || c?.case_number || invoice?.case_number || '';
     const patientName = c?.patient_name || invoice?.patient_name;
@@ -380,15 +380,6 @@ export function buildLedgerReport(input: BuildLedgerReportInput): { rows: Ledger
       narration = [voucher, casePart, bodyNarration].filter(Boolean).join(' | ');
     }
 
-    /* These are real postings, not the statement's brought-forward figure. Flag
-       them for review; never silently move historical money. */
-    if (['opening_balance', 'debit_adjustment', 'credit_note'].includes(type)) {
-      const evidence = `${e.description || ''} ${e.notes || ''}`;
-      if (/opening\s*balance/i.test(evidence)) {
-        openingBalanceReview.push({ voucherNumber: voucher, typeLabel, amount: fromCents(drC || crC) });
-      }
-    }
-
     rows.push({
       id: e.id,
       date: isoDate(e.date),
@@ -439,7 +430,6 @@ export function buildLedgerReport(input: BuildLedgerReportInput): { rows: Ledger
       totalCredits: fromCents(totalCreditCents),
       closingBalance: fromCents(closingCents),
       transactionCount: rows.length,
-      openingBalanceReview: openingBalanceReview.length ? openingBalanceReview : undefined,
     },
   };
 }

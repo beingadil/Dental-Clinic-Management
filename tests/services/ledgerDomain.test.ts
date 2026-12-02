@@ -5,11 +5,22 @@ import {
   nextPaymentNumber,
   nextAdvanceNumber,
   nextAdjustmentNumber,
+  normaliseAdjustmentNumbers,
+  planLegacyAdjustmentRenumbering,
+  applyAdjustmentRenumberingToJournals,
+  openingBalanceVouchers,
   collectAllPayments,
   buildLabFinancialSummary,
   buildLedgerEntries,
 } from '../../src/services/ledgerDomain';
-import type { DentalCase, Invoice, AdvancePayment, AccountAdjustment, PaymentRecord } from '../../src/types';
+import type {
+  DentalCase,
+  Invoice,
+  AdvancePayment,
+  AccountAdjustment,
+  PaymentRecord,
+  JournalEntry,
+} from '../../src/types';
 
 const caseWith = (id: string, num?: string) =>
   ({ id, case_number: num, status: 'received' }) as unknown as DentalCase;
@@ -96,6 +107,116 @@ describe('document number generators', () => {
     expect(nextAdjustmentNumber(adjs, 'credit_note')).toBe('CR-0003');
     expect(nextAdjustmentNumber(adjs, 'debit_adjustment')).toBe('DR-0006');
     expect(nextAdjustmentNumber(adjs, 'refund')).toBe('REF-0001');
+  });
+});
+
+describe('planLegacyAdjustmentRenumbering', () => {
+  const YEAR = new Date().getFullYear();
+
+  it('continues the year format for legacy-shaped vouchers only', () => {
+    const adjs = [
+      adjWith({ id: 'adj-year', adjustment_number: `CR-${YEAR}-0007` }),
+      adjWith({ id: 'adj-legacy', adjustment_number: 'CR-0001' }),
+      adjWith({ id: 'adj-year-old', adjustment_number: 'CR-2025-0003' }),
+      // A type with no year-formatted voucher keeps its legacy number.
+      adjWith({ id: 'adj-dr', type: 'debit_adjustment', adjustment_number: 'DR-0001' }),
+    ];
+
+    const { changes } = planLegacyAdjustmentRenumbering(adjs);
+
+    expect(changes).toHaveLength(1);
+    expect(changes[0]).toMatchObject({
+      id: 'adj-legacy',
+      from: 'CR-0001',
+      to: `CR-${YEAR}-0008`,
+    });
+  });
+
+  it('numbers several legacy rows oldest first, without repeating a number', () => {
+    const adjs = [
+      adjWith({ id: 'adj-newer', adjustment_number: 'CR-0002', created_at: '2025-12-02 10:00' }),
+      adjWith({ id: 'adj-older', adjustment_number: 'CR-0001', created_at: '2025-12-01 10:00' }),
+      adjWith({ id: 'adj-year', adjustment_number: `CR-${YEAR}-0007` }),
+    ];
+
+    const { changes } = planLegacyAdjustmentRenumbering(adjs);
+    expect(changes.map((c) => [c.id, c.to])).toEqual([
+      ['adj-older', `CR-${YEAR}-0008`],
+      ['adj-newer', `CR-${YEAR}-0009`],
+    ]);
+
+    // The applied result carries no duplicate number and the plan is then empty.
+    const applied = adjs.map((adj) => {
+      const change = changes.find((c) => c.id === adj.id);
+      return change ? { ...adj, adjustment_number: change.to } : adj;
+    });
+    const numbers = applied.map((adj) => adj.adjustment_number);
+    expect(new Set(numbers).size).toBe(numbers.length);
+    expect(planLegacyAdjustmentRenumbering(applied).changes).toEqual([]);
+  });
+
+  it('leaves a ledger that has never used the year format alone', () => {
+    const { changes } = planLegacyAdjustmentRenumbering([
+      adjWith({ adjustment_number: 'CR-0001' }),
+      adjWith({ id: 'adj-2', adjustment_number: 'CR-0002' }),
+    ]);
+    expect(changes).toEqual([]);
+  });
+
+  it('allocates above every sequence in use, in either shape', () => {
+    const { changes } = planLegacyAdjustmentRenumbering([
+      adjWith({ id: 'adj-legacy', adjustment_number: 'CR-0001' }),
+      adjWith({ id: 'adj-year', adjustment_number: `CR-${YEAR}-0009` }),
+    ]);
+    expect(changes[0].to).toBe(`CR-${YEAR}-0010`);
+  });
+});
+
+describe('applyAdjustmentRenumberingToJournals', () => {
+  const journal = (over: Partial<JournalEntry> = {}): JournalEntry => ({
+    id: 'jrn-1',
+    journal_number: 'JRN-ADJ-0001',
+    date: '2026-01-01',
+    event_type: 'credit_note',
+    reference_type: 'adjustment',
+    reference_id: 'adj-legacy',
+    reference_number: 'CR-0001',
+    lab_id: 'lab-1',
+    lab_name: 'Clinic One',
+    description: 'CREDIT NOTE: goodwill',
+    lines: [],
+    created_at: '2026-01-01 10:00',
+    created_by: 'Manager',
+    ...over,
+  });
+  const change = {
+    id: 'adj-legacy',
+    lab_id: 'lab-1',
+    lab_name: 'Clinic One',
+    type: 'credit_note' as const,
+    date: '2025-12-01',
+    amount: 20,
+    from: 'CR-0001',
+    to: 'CR-2026-0008',
+  };
+
+  it('updates the adjustment journal reference and keeps its journal number', () => {
+    const [out] = applyAdjustmentRenumberingToJournals([journal()], [change]);
+    expect(out.reference_number).toBe('CR-2026-0008');
+    expect(out.journal_number).toBe('JRN-ADJ-0001');
+    expect(out.id).toBe('jrn-1');
+  });
+
+  it('leaves journals for other documents alone', () => {
+    const payment = journal({
+      id: 'jrn-pay',
+      journal_number: 'JRN-PAY-0004',
+      reference_type: 'payment',
+      reference_id: 'adj-legacy',
+      reference_number: 'PAY-0004',
+    });
+    const [out] = applyAdjustmentRenumberingToJournals([payment], [change]);
+    expect(out).toBe(payment);
   });
 });
 
@@ -328,5 +449,69 @@ describe('buildLedgerEntries', () => {
     });
     expect(ledger).toHaveLength(1);
     expect(ledger[0].lab_id).toBe('lab-2');
+  });
+
+  it('mints an OB voucher for an opening balance instead of the word OPENING', () => {
+    const ledger = buildLedgerEntries({
+      invoices: [],
+      advancePayments: [],
+      accountAdjustments: [],
+      labs: [
+        { id: 'lab-1', name: 'Clinic One', opening_balance: 500, opening_balance_type: 'debit', created_at: '2026-01-01' },
+      ],
+    });
+
+    const opening = ledger.find((e) => e.entry_type === 'opening_balance')!;
+    expect(opening.reference_number).toBe('OB-0001');
+    expect(opening.debit).toBe(500);
+  });
+
+  it('keeps a payment note and its typed reference together', () => {
+    const ledger = buildLedgerEntries({
+      invoices: [invWith({ payments: [payWith({ notes: 'Cheque drop', reference_number: 'TX-9911' })] })],
+      advancePayments: [],
+      accountAdjustments: [],
+    });
+
+    const payment = ledger.find((e) => e.entry_type === 'payment')!;
+    expect(payment.notes).toContain('Cheque drop');
+    expect(payment.notes).toContain('Ref: TX-9911');
+  });
+});
+
+describe('adjustment numbers and opening vouchers', () => {
+  it('counts the sequence of a year-formatted number, not its year', () => {
+    const adjs = [adjWith({ adjustment_number: 'CR-2026-0004' })];
+    expect(nextAdjustmentNumber(adjs, 'credit_note')).toBe(
+      `CR-${new Date().getFullYear()}-0005`,
+    );
+  });
+
+  it('numbers adjustments that arrived without a voucher number', () => {
+    const { adjustments, assigned } = normaliseAdjustmentNumbers([
+      adjWith({ adjustment_number: '' }),
+      adjWith({ id: 'adj-2', adjustment_number: 'CR-0007' }),
+    ]);
+
+    expect(assigned).toBe(1);
+    expect(adjustments[0].adjustment_number).toBe('CR-0008');
+  });
+
+  it('leaves numbered adjustments untouched', () => {
+    const { adjustments, assigned } = normaliseAdjustmentNumbers([
+      adjWith({ adjustment_number: 'CR-2026-0001' }),
+    ]);
+    expect(assigned).toBe(0);
+    expect(adjustments[0].adjustment_number).toBe('CR-2026-0001');
+  });
+
+  it('gives each clinic a stable opening-balance voucher', () => {
+    const vouchers = openingBalanceVouchers([
+      { id: 'lab-b', created_at: '2026-02-01' },
+      { id: 'lab-a', created_at: '2026-01-01' },
+    ]);
+
+    expect(vouchers.get('lab-a')).toBe('OB-0001');
+    expect(vouchers.get('lab-b')).toBe('OB-0002');
   });
 });

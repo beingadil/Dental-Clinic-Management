@@ -33,6 +33,21 @@ export interface PaymentAllocation {
   notes?: string;
 }
 
+/**
+ * Where one credit note's value landed. Kept on the note itself so an
+ * application is a stored fact the cap and the reversal can read — never a
+ * FIFO guess reconstructed from the invoices' credit totals.
+ */
+export interface CreditNoteAllocation {
+  id: string;
+  invoice_id: string;
+  invoice_number?: string;
+  amount: number;
+  allocated_at: string;
+  allocated_by?: string;
+  notes?: string;
+}
+
 export interface JournalLine {
   id: string;
   account_code: string;
@@ -374,6 +389,12 @@ export interface AccountAdjustment {
   attachments?: PaymentAttachment[];
   status?: 'draft' | 'pending_approval' | 'posted';
   journal_id?: string;
+  /**
+   * Explicit invoice applications. `undefined` means a legacy note whose
+   * application only survives through the FIFO replay; `[]` means it has been
+   * reviewed and has none outstanding.
+   */
+  allocations?: CreditNoteAllocation[];
 }
 
 export interface Invoice {

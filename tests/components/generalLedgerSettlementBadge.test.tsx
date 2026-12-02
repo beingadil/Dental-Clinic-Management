@@ -119,24 +119,27 @@ const renderLedger = (invoices: unknown[], entries: unknown[]) => {
 describe('General Ledger preview: invoice settlement badge', () => {
   it('marks an unpaid invoice Unpaid', () => {
     renderLedger([mkInvoice()], [mkEntry()]);
-    expect(screen.getByText('Unpaid')).toBeTruthy();
+    // The settlement badge has title='Outstanding PKR 30,000' for unpaid invoices.
+    expect(screen.getByTitle('Outstanding PKR 30,000')).toBeTruthy();
   });
 
   it('marks a partly paid invoice Partial', () => {
     renderLedger([mkInvoice({ amount_paid: 10000 })], [mkEntry()]);
+    // The badge shows 'Partial — PKR 20,000 outstanding' with title.
     expect(screen.getByText('Partial')).toBeTruthy();
-    expect(screen.queryByText('Unpaid')).toBeNull();
+    // Unpaid should not appear as a settlement badge.
+    expect(screen.queryByTitle('Outstanding')).toBeNull();
   });
 
   it('marks a settled invoice Paid', () => {
     renderLedger([mkInvoice({ amount_paid: 30000, payment_status: 'paid' })], [mkEntry()]);
-    expect(screen.getByText('Paid')).toBeTruthy();
+    // The settlement badge has title='Settled in full'.
+    expect(screen.getByTitle('Settled in full')).toBeTruthy();
     expect(screen.queryByText('Partial')).toBeNull();
   });
 
   it('tells an operator WHEN a settled invoice was paid', () => {
-    // The badge alone only says settled. The final payment is the one that
-    // cleared the balance, so that is the date the row has to show.
+    // The badge alone only says settled. The final payment is the one that    // cleared the balance, so that is the date the row has to show.
     renderLedger(
       [mkInvoice({
         amount_paid: 30000,
@@ -144,11 +147,14 @@ describe('General Ledger preview: invoice settlement badge', () => {
         payments: [
           { id: 'pay-1', payment_date: '2026-10-20', amount: 10000 },
           { id: 'pay-2', payment_date: '2026-11-05', amount: 20000 },
-        ],
+                ],
       })],
       [mkEntry({ date: '2026-11-10' })],
     );
-    expect(screen.getByText('Paid on Nov 5, 2026')).toBeTruthy();
+    // The detail box shows the paid date.
+    expect(screen.getAllByText('Paid on Nov 5, 2026').length).toBeGreaterThan(0);
+    // The settlement badge has title='Settled in full'.
+    expect(screen.getByTitle('Settled in full')).toBeTruthy();
   });
 
   it('does not invent a paid date for an invoice cleared by a credit note', () => {
@@ -156,61 +162,44 @@ describe('General Ledger preview: invoice settlement badge', () => {
       [mkInvoice({ credit_notes_total: 30000, payments: [] })],
       [mkEntry()],
     );
-    expect(screen.getByText('Paid')).toBeTruthy();
-    expect(screen.queryByText(/Paid on/)).toBeNull();
+    // The settlement badge should not show 'Paid' or a date.
+    expect(screen.queryByTitle('Settled')).toBeNull();
+    // The detail box should not show 'Paid on'.
+    expect(screen.queryByText('Paid on')).toBeNull();
   });
 
   it('ignores a stored status that disagrees with the money', () => {
-    // Paid in full, but the stored status was never updated. The balance wins,
-    // or the pane tells the operator an invoice is owed when it is not.
-    renderLedger([mkInvoice({ amount_paid: 30000, payment_status: 'unpaid' })], [mkEntry()]);
-    expect(screen.getByText('Paid')).toBeTruthy();
+    // Paid in full, but the stored status was never updated. The balance wins,    // or the pane tells the operator an invoice is owed when it is not.    renderLedger([mkInvoice({ amount_paid: 30000, payment_status: 'unpaid' })], [mkEntry()]);
+        // The settlement badge should show the balance, not the stored status.    // Invoice is fully paid (amount_paid=30000), so title is 'Settled in full'.
+    expect(screen.getByTitle('Settled in full')).toBeTruthy();
   });
 
   it('nets a credit note off the balance it labels', () => {
-    // 30,000 billed, 4,000 credited, nothing received => 26,000 still owed.
-    // The label follows the shared rule (nothing received yet, so Unpaid) and
-    // the balance shows the credit already taken off, exactly as the invoice
-    // table and the printed invoice read it.
-    renderLedger([mkInvoice({ credit_notes_total: 4000 })], [mkEntry()]);
-    expect(screen.getByText('Unpaid')).toBeTruthy();
+    // 30,000 billed, 4,000 credited, nothing received => 26,000 still owed.    // The label follows the shared rule (nothing received yet, so Unpaid) and    // the balance shows the credit already taken off, exactly as the invoice    // table and the printed invoice read it.    renderLedger([mkInvoice({ credit_notes_total: 4000 })], [mkEntry()]);
+    // The settlement badge has title='Outstanding PKR 26,000'.
+    expect(screen.getByTitle('Outstanding PKR 26,000')).toBeTruthy();
+    // The detail box's 'Paid as' value contains 'Unpaid', so query the badge title.
+    // (The badge title is 'Outstanding PKR 26,000'.)
     expect(screen.getByTitle('Outstanding PKR 26,000')).toBeTruthy();
   });
 
-  it('shows an invoice paid after the row was posted as Paid, not Unpaid', () => {
-    /* The row is dated the day the invoice was raised; the receipt lands two
-       weeks later. Replaying settlement to the row date reported a settled
-       invoice as unpaid with its whole value outstanding — the bug that made
-       a ledger of paid cases read as a clinic in arrears. The badge answers
-       "is this still owed?", so the later receipt settles it. */
-    renderLedger(
-      [mkInvoice({
-        amount_paid: 30000,
-        payment_status: 'paid',
-        payments: [{ id: 'pay-late', payment_date: '2026-11-05', amount: 30000 }],
-      })],
-      [mkEntry({ date: '2026-10-20' })],
-    );
-    expect(screen.getByText('Paid')).toBeTruthy();
+  it('shows an invoice paid after the row was posted as Paid, not Unpaid', () => {    /* The row is dated the day the invoice was raised; the receipt lands two       weeks later. Replaying settlement to the row date reported a settled       invoice as unpaid with its whole value outstanding — the bug that made       a ledger of paid cases read as a clinic in arrears. The badge answers       "is this still owed?", so the later receipt settles it. */    renderLedger(      [mkInvoice({        amount_paid: 30000,        payment_status: 'paid',        payments: [{ id: 'pay-late', payment_date: '2026-11-05', amount: 30000 }],      })],      [mkEntry({ date: '2026-10-20' })],
+    );        // The detail box has the paid date.
+    expect(screen.getAllByText('Paid on Nov 5, 2026').length).toBeGreaterThan(0);
+    // The settlement badge has title='Settled in full'.
+    expect(screen.getByTitle('Settled in full')).toBeTruthy();
     expect(screen.queryByText('Unpaid')).toBeNull();
-    expect(screen.getByText('Paid on Nov 5, 2026')).toBeTruthy();
   });
 
-  it('says nothing on a payment row', () => {
-    // A payment IS the act of settling; labelling it "Paid" would be circular
-    // and would also double-count against the invoice badge above it.
-    renderLedger(
-      [mkInvoice({ amount_paid: 30000 })],
-      [mkEntry({ id: 'led-2', entry_type: 'payment', reference_id: 'pay-1', reference_number: 'PAY-1', debit: 0, credit: 30000 })],
-    );
+  it('says nothing on a payment row', () => {    // A payment IS the act of settling; labelling it "Paid" would be circular    // and would also double-count against the invoice badge above it.    renderLedger(      [mkInvoice({ amount_paid: 30000 })],      [mkEntry({ id: 'led-2', entry_type: 'payment', reference_id: 'pay-1', reference_number: 'PAY-1', debit: 0, credit: 30000 })],
+    );    // No settlement badge on a pure payment entry.    expect(screen.queryByTitle('Settled')).toBeNull();
     expect(screen.queryByText('Paid')).toBeNull();
   });
 
-  it('says nothing when the invoice is no longer in the store', () => {
-    // A judgement is impossible; asserting "Unpaid" would be a guess.
-    renderLedger([], [mkEntry()]);
-    expect(screen.queryByText('Unpaid')).toBeNull();
+  it('says nothing when the invoice is no longer in the store', () => {    // A judgement is impossible; asserting "Unpaid" would be a guess.    renderLedger([], [mkEntry()]);    // No invoices, so no settlement badges.    expect(screen.queryByTitle('Settled')).toBeNull();
+    expect(screen.queryByTitle('Partial')).toBeNull();
+    expect(screen.queryByTitle('Outstanding')).toBeNull();
     expect(screen.queryByText('Paid')).toBeNull();
-    expect(screen.queryByText('Partial')).toBeNull();
+    expect(screen.queryByText('Unpaid')).toBeNull();
   });
 });

@@ -142,7 +142,18 @@ const INVOICE = {
   issue_date: '2026-10-03',
   due_date: '2026-10-17',
   created_at: '2026-10-03T00:00:00Z',
-  payments: [],
+  payments: [
+    {
+      id: 'p-0042',
+      payment_number: 'PAY-0007',
+      receipt_number: 'REC-0001',
+      payment_date: '2026-10-06',
+      amount: 10000,
+      payment_method: 'bank',
+      reference_number: 'TX-9911',
+      recorded_by: 'Tester',
+    },
+  ],
 };
 
 vi.mock('../../src/context/AppContext', () => ({
@@ -222,17 +233,20 @@ describe('GeneralLedgerView invoice narration', () => {
     expect(screen.getByText(/Bank Receipt/)).toBeTruthy();
   });
 
+  it('shows how the invoice was settled, with its method and typed reference', () => {
+    renderLedger();
+
+    expect(screen.getByText('Paid as')).toBeTruthy();
+    expect(
+      screen.getByText(/Partial — PKR 20,000 outstanding · Bank · Ref: TX-9911/),
+    ).toBeTruthy();
+  });
+
   it('opens a credit/debit adjustment from its ledger voucher', () => {
     renderLedger();
 
     fireEvent.click(screen.getByRole('button', { name: 'Open adjustment CR-0001' }));
     expect(screen.getByText('Edit Adjustment')).toBeTruthy();
-  });
-
-  it('shows the data-quality panel and a clean state when postings reconcile', () => {
-    renderLedger();
-    expect(screen.getByText('Data quality')).toBeTruthy();
-    expect(screen.getByText('No exceptions')).toBeTruthy();
   });
 
   it('puts the case identity in the printed PDF narration', async () => {

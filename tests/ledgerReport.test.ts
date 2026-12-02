@@ -133,6 +133,21 @@ describe('buildLedgerReport — accounting correctness', () => {
     expect(inv.narration).not.toContain('…');
   });
 
+  it('shows the note and reference typed on a receipt in the payment narration', () => {
+    const { rows } = buildLedgerReport({
+      cases: [],
+      invoices: [],
+      entries: [
+        { id: 'p1', date: '2026-01-02', posted_at: '2026-01-02T09:00:00Z', entry_type: 'payment', reference_id: 'pay1', reference_number: 'PAY-2026-0064', description: 'Payment received for INV-0092', debit: 0, credit: 500, notes: 'Cheque drop | Ref: TXN-9911' },
+      ],
+    });
+    const pay = rows.find((r) => r.type === 'payment')!;
+
+    expect(pay.narration).toContain('Ref: TXN-9911');
+    expect(pay.bodyNarration).toContain('Cheque drop');
+  });
+
+
   it('labels receipts from the account holder perspective, by method', () => {
     const { rows } = buildLedgerReport({
       cases: [],
@@ -172,7 +187,7 @@ describe('buildLedgerReport — accounting correctness', () => {
     expect(wording.narration).not.toContain('Case record:');
   });
 
-  it('flags posted opening-balance adjustments without moving them into opening', () => {
+  it('keeps posted opening-balance adjustments as period transactions', () => {
     const { summary } = buildLedgerReport({
       cases: [],
       invoices: [],
@@ -183,7 +198,6 @@ describe('buildLedgerReport — accounting correctness', () => {
       ],
     });
     expect(summary.openingBalance).toBe(0);
-    expect(summary.openingBalanceReview?.map((r) => r.voucherNumber)).toEqual(['DR-0003', 'DR-0001', 'CR-0001']);
     expect(summary.totalDebits).toBe(68000);
     expect(summary.totalCredits).toBe(40000);
     expect(summary.closingBalance).toBe(28000);

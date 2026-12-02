@@ -405,6 +405,150 @@ describe('statement account position — period dated opening and closing', () =
     expect(position.unallocatedAdvance).toBe(50000);
   });
 
+  it('All Time: opening is the clinic opening balance, never the whole ledger', () => {
+    const position = buildPeriod({
+      period: { from: '', to: '' },
+      invoices: [
+        invoiceWith({
+          id: 'all-inv',
+          invoice_number: 'INV-0001',
+          final_amount: 10000,
+          amount_paid: 5000,
+          payment_status: 'partial',
+          created_at: '2026-10-05',
+          payments: [
+            paymentWith({
+              id: 'all-pay',
+              invoice_id: 'all-inv',
+              amount: 5000,
+              payment_date: '2026-10-06',
+            }),
+          ],
+        }),
+      ],
+      advances: [],
+      labs: [labWith({ id: 'lab-1', name: 'Mir Dental', opening_balance: 15000 })],
+    });
+
+    // Nothing is brought forward except the pre-system opening balance; the
+    // invoices and the receipt are this period's movement, counted once.
+    expect(position.openingBalance).toBe(15000);
+    expect(position.invoiceAmount).toBe(10000);
+    expect(position.cashPaid).toBe(5000);
+    expect(position.closingBalance).toBe(20000);
+    // The reported bug: an unbounded start made these the same figure.
+    expect(position.openingBalance).not.toBe(position.closingBalance);
+    expect(
+      position.openingBalance + position.invoiceAmount - position.cashPaid,
+    ).toBe(position.closingBalance);
+  });
+
+  it('ticked subset: the whole block follows those invoices and the money applied to them', () => {
+    const kept = invoiceWith({
+      id: 'keep',
+      invoice_number: 'INV-0001',
+      final_amount: 10000,
+      amount_paid: 6000,
+      payment_status: 'partial',
+      created_at: '2026-09-05',
+      payments: [
+        paymentWith({
+          id: 'p-cash',
+          invoice_id: 'keep',
+          amount: 4000,
+          payment_method: 'cash',
+          payment_date: '2026-09-06',
+        }),
+        paymentWith({
+          id: 'p-advance',
+          invoice_id: 'keep',
+          amount: 2000,
+          payment_method: 'advance',
+          payment_type: 'advance_allocation',
+          payment_date: '2026-09-07',
+        }),
+      ],
+    });
+    const dropped = invoiceWith({
+      id: 'drop',
+      invoice_number: 'INV-0002',
+      final_amount: 9000,
+      amount_paid: 9000,
+      payment_status: 'paid',
+      created_at: '2026-09-08',
+      payments: [
+        paymentWith({
+          id: 'p-drop',
+          invoice_id: 'drop',
+          amount: 9000,
+          payment_method: 'bank',
+          payment_date: '2026-09-09',
+        }),
+      ],
+    });
+
+    const position = buildStatementAccountPosition({
+      labId: 'lab-1',
+      invoices: [kept, dropped],
+      selectedInvoiceIds: ['keep'],
+      advancePayments: [],
+      accountAdjustments: [],
+      // A clinic-level opening balance is not tied to a ticked invoice.
+      labs: [labWith({ id: 'lab-1', opening_balance: 5000 })],
+      period: { from: '2026-09-01', to: '2026-09-30' },
+    });
+
+    expect(position.selectionScope).toBe(true);
+    expect(position.openingBalance).toBe(0);
+    expect(position.invoiceAmount).toBe(10000);
+    expect(position.cashPaid).toBe(4000);
+    // The deposit slice that settled the ticked invoice is money on it.
+    expect(position.advanceApplied).toBe(2000);
+    expect(position.closingBalance).toBe(4000);
+    // The unticked invoice's 9,000 receipt is nowhere in the block.
+    expect(position.closingBalance).not.toBe(11000);
+  });
+
+  it('every clinic invoice ticked keeps the clinic period position', () => {
+    const kept = invoiceWith({
+      id: 'keep',
+      final_amount: 10000,
+      amount_paid: 4000,
+      payment_status: 'partial',
+      created_at: '2026-09-05',
+      payments: [
+        paymentWith({ id: 'p-cash', invoice_id: 'keep', amount: 4000, payment_date: '2026-09-06' }),
+      ],
+    });
+    const second = invoiceWith({
+      id: 'second',
+      invoice_number: 'INV-0002',
+      final_amount: 9000,
+      amount_paid: 9000,
+      payment_status: 'paid',
+      created_at: '2026-09-08',
+      payments: [
+        paymentWith({ id: 'p-second', invoice_id: 'second', amount: 9000, payment_date: '2026-09-09' }),
+      ],
+    });
+
+    const position = buildStatementAccountPosition({
+      labId: 'lab-1',
+      invoices: [kept, second],
+      selectedInvoiceIds: ['keep', 'second'],
+      advancePayments: [],
+      accountAdjustments: [],
+      labs: [labWith({ id: 'lab-1', opening_balance: 5000 })],
+      period: { from: '2026-09-01', to: '2026-09-30' },
+    });
+
+    expect(position.selectionScope).toBeUndefined();
+    expect(position.openingBalance).toBe(5000);
+    expect(position.invoiceAmount).toBe(19000);
+    expect(position.cashPaid).toBe(13000);
+    expect(position.closingBalance).toBe(11000);
+  });
+
   it('never counts another clinic’s advance applications against this one', () => {
     const mine = mirInvoices().map((inv) =>
       inv.id === 'mir-inv-1'

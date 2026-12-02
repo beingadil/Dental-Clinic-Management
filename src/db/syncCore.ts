@@ -610,13 +610,18 @@ function syncNow(c: SyncCollections): void {
       tx.run(
         `INSERT INTO account_adjustments (id, adjustment_number, credit_note_number, lab_id, lab_name, type, amount, reason, date,
                                           reference_number, invoice_id, invoice_number, notes, recorded_by, approved_by, status,
-                                          journal_id, created_at)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+                                          journal_id, created_at, allocations)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
         [adj.id, adj.adjustment_number, adj.credit_note_number || null, adj.lab_id, adj.lab_name,
          adj.type, adj.amount, adj.reason, adj.date, adj.reference_number || null,
          adj.invoice_id || null, adj.invoice_number || null, adj.notes || null, adj.recorded_by,
          adj.approved_by ?? null, adj.status ?? 'posted',
-         adj.journal_id ?? null, adj.created_at ?? now]
+         adj.journal_id ?? null, adj.created_at ?? now,
+         // The whole table is rebuilt here, so an application not written back
+         // would vanish on the next autosave and the note would look unapplied.
+         // `[]` persists too: it is the difference between "reviewed, nothing
+         // applied" and a legacy note whose application must be replayed.
+         Array.isArray(adj.allocations) ? JSON.stringify(adj.allocations) : null]
       );
       for (const a of adj.attachments || []) {
         tx.run(

@@ -1,6 +1,6 @@
 import React, { useMemo, useState } from 'react';
 import { useApp } from '../../context/AppContext';
-import { collectAllPayments } from '../../services/ledgerDomain';
+import { collectAllPayments, openingBalanceVouchers } from '../../services/ledgerDomain';
 import { DatePickerRange } from '../common/DatePickerRange';
 import { ClinicPicker } from '../common/ui/ClinicPicker';
 import { formatPKR } from '../../services/financeDomain';
@@ -43,7 +43,7 @@ import { getTodayStr } from '../../utils/dateUtils';
  * Invoices themselves are not payments and are deliberately absent.
  */
 
-type PaymentKind = 'direct' | 'advance_deposit' | 'advance_applied' | 'refund' | 'adjustment';
+type PaymentKind = 'direct' | 'advance_deposit' | 'advance_applied' | 'refund' | 'adjustment' | 'opening';
 
 interface PaymentRow {
   id: string;
@@ -83,6 +83,7 @@ const KIND_META: Record<PaymentKind, { label: string; chip: string }> = {
   advance_applied: { label: 'Advance applied', chip: 'bg-slate-100 text-slate-600 border-slate-200' },
   refund: { label: 'Refund', chip: 'bg-rose-50 text-rose-700 border-rose-200' },
   adjustment: { label: 'Adjustment', chip: 'bg-amber-50 text-amber-800 border-amber-200' },
+  opening: { label: 'Opening balance', chip: 'bg-sky-50 text-sky-700 border-sky-200' },
 };
 
 const ADJUSTMENT_LABEL: Record<string, string> = {
@@ -213,8 +214,37 @@ export const ClinicPaymentsView: React.FC = () => {
       });
     });
 
+    /* Opening balances: the brought-forward figure the ledger prints. No cash
+       moved, but it is a money-shaped account entry with its own OB voucher, so
+       it is shown exactly like the other non-cash entries — same columns, same
+       voucher, same sign convention. */
+    const openingVouchers = openingBalanceVouchers(labs || []);
+    (labs || []).forEach((lab) => {
+      const amount = lab.opening_balance || 0;
+      if (amount <= 0) return;
+      const isCredit = lab.opening_balance_type === 'credit';
+      out.push({
+        id: `open-${lab.id}`,
+        date: dayOf(lab.created_at),
+        typeLabel: KIND_META.opening.label,
+        kind: 'opening',
+        voucher: openingVouchers.get(lab.id) || 'OB-0001',
+        clinicId: lab.id,
+        clinicName: lab.name || 'Clinic',
+        caseNumber: '',
+        invoiceNumber: '',
+        method: 'Opening',
+        reference: '',
+        amount,
+        direction: 'memo',
+        memoSign: isCredit ? '−' : '+',
+        recordedBy: 'System',
+        notes: isCredit ? 'Opening credit balance brought forward' : 'Opening balance brought forward',
+      });
+    });
+
     return out;
-  }, [invoices, advancePayments, accountAdjustments, caseById]);
+  }, [invoices, advancePayments, accountAdjustments, caseById, labs]);
 
   const filtered = useMemo(() => {
     const q = deferredQuery.trim().toLowerCase();
@@ -270,6 +300,7 @@ export const ClinicPaymentsView: React.FC = () => {
     { id: 'advance_applied', label: 'Advance applied' },
     { id: 'refund', label: 'Refunds' },
     { id: 'adjustment', label: 'Adjustments' },
+    { id: 'opening', label: 'Opening balances' },
   ];
 
   /* ---- the printed documents ----------------------------------------------

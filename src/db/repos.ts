@@ -4,6 +4,7 @@ import { QcInspection, CatalogCategory } from '../types';
 import { stripDoctorHonorific } from '../utils/doctorName';
 import { fromStoredNeedsTeeth, toStoredNeedsTeeth } from '../utils/catalogToothRequirement';
 import { decodeAuditState, encodeAuditState } from './auditState';
+import { nextAdjustmentNumber } from '../services/ledgerDomain';
 
 /**
  * Typed repository layer. Each repository maps an app domain type to SQLite
@@ -1557,11 +1558,25 @@ export interface AdjustmentRow {
   status: string;
   journal_id?: string | null;
   created_at: string;
+  /** JSON array of credit-note applications; NULL for a legacy note. */
+  allocations?: string | null;
+}
+
+/** Parse the stored applications, treating anything unreadable as legacy. */
+function parseCreditAllocations(raw?: string | null): any[] | undefined {
+  if (!raw) return undefined;
+  try {
+    const parsed = JSON.parse(raw);
+    return Array.isArray(parsed) ? parsed : undefined;
+  } catch {
+    return undefined;
+  }
 }
 
 function adjustmentToDomain(row: AdjustmentRow, db: Db): any {
   return {
     ...row,
+    allocations: parseCreditAllocations(row.allocations),
     attachments: db.all(
       'SELECT * FROM payment_attachments WHERE payment_id = ? ORDER BY uploaded_at',
       [row.id]
@@ -1583,16 +1598,20 @@ export const adjustmentsRepo = {
         const existing = db.all<{ adjustment_number: string; type: string }>(
           "SELECT adjustment_number, type FROM account_adjustments"
         );
-        const byType: Record<string, number> = {};
-        for (const r of existing) {
-          const m = String(r.adjustment_number || '').match(/^(CR|DR|REF)-(\d+)$/);
-          if (m) byType[r.type] = Math.max(byType[r.type] || 0, Number(m[2]));
-        }
+        /* Number through the SAME generator the ledger uses, instead of a local
+           regex. The old regex only understood CR-0001, so a legacy row sitting
+           beside CR-2026-0007 restarted the series at CR-0001 and the ledger
+           mixed the two shapes. The generator counts year-formatted numbers and
+           keeps their shape once any exist for that voucher type. */
+        const numbering: { type: string; adjustment_number?: string }[] = existing.map((r) => ({
+          type: r.type,
+          adjustment_number: r.adjustment_number,
+        }));
         for (const r of missing) {
-          const prefix = r.type === 'credit_note' ? 'CR' : r.type === 'debit_adjustment' ? 'DR' : 'REF';
-          const next = (byType[r.type] || 0) + 1;
-          byType[r.type] = next;
-          const num = `${prefix}-${String(next).padStart(4, '0')}`;
+          const kind =
+            r.type === 'debit_adjustment' ? 'debit_adjustment' : r.type === 'refund' ? 'refund' : 'credit_note';
+          const num = nextAdjustmentNumber(numbering, kind);
+          numbering.push({ type: r.type, adjustment_number: num });
           db.run('UPDATE account_adjustments SET adjustment_number = ? WHERE id = ?', [num, r.id]);
         }
       }
@@ -1612,11 +1631,14 @@ export const adjustmentsRepo = {
       const id = a.id || genId('adj');
       tx.run(
         `INSERT INTO account_adjustments (id, adjustment_number, credit_note_number, lab_id, lab_name, type, amount, reason, date,
-                                          reference_number, invoice_id, invoice_number, notes, recorded_by, approved_by, status, journal_id, created_at)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+                                          reference_number, invoice_id, invoice_number, notes, recorded_by, approved_by, status, journal_id, created_at, allocations)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
         [id, a.adjustment_number, a.credit_note_number ?? null, a.lab_id, a.lab_name, a.type, a.amount, a.reason, a.date,
          a.reference_number ?? null, a.invoice_id ?? null, a.invoice_number ?? null, a.notes ?? null, a.recorded_by,
-         a.approved_by ?? null, a.status ?? 'posted', a.journal_id ?? null, a.created_at ?? now()]
+         a.approved_by ?? null, a.status ?? 'posted', a.journal_id ?? null, a.created_at ?? now(),
+         // `[]` is a real answer (reviewed, nothing applied) and must persist;
+         // only `undefined` is the legacy note that still needs the replay.
+         Array.isArray(a.allocations) ? JSON.stringify(a.allocations) : null]
       );
       for (const att of a.attachments || []) {
         tx.run(
@@ -1631,12 +1653,18 @@ export const adjustmentsRepo = {
   update(id: string, updates: any): any | null {
     const db = requireEngine();
     return db.withTransaction((tx) => {
-      const allowed = ['status', 'journal_id', 'approved_by'] as const;
+      const allowed = ['status', 'journal_id', 'approved_by', 'allocations'] as const;
       const sets: string[] = [];
       const params: any[] = [];
       for (const key of allowed) {
         if (key in updates) {
           sets.push(`${key} = ?`);
+          if (key === 'allocations') {
+            params.push(
+              Array.isArray(updates.allocations) ? JSON.stringify(updates.allocations) : null,
+            );
+            continue;
+          }
           params.push(typeof updates[key] === 'boolean' ? (updates[key] ? 1 : 0) : updates[key] ?? null);
         }
       }

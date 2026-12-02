@@ -66,11 +66,18 @@ export interface InvoiceAccountPosition {
   /** The window this position was measured over; null for a single invoice. */
   period?: { from: string; to: string } | null;
   /**
-   * True when the invoiceAmount/advanceApplied figures were restricted to the
-   * caller's selected invoices. The print renderer uses it to footnote the
-   * block honestly (opening, cash and closing still cover the whole period).
+   * True when the caller supplied a selection. On its own it means only the
+   * invoice/advance lines are restricted while opening, cash and closing still
+   * cover the whole period; when `selectionScope` is also set, EVERY line
+   * follows the selected invoices.
    */
   selectionLimited?: boolean;
+  /**
+   * True when the whole block — not just the invoice line — covers only the
+   * ticked invoices: their amounts, payments, advance allocations and notes.
+   * Clinic-level money that cannot be tied to a ticked invoice is excluded.
+   */
+  selectionScope?: boolean;
 }
 
 export interface InvoiceAccountInput {
@@ -85,15 +92,18 @@ export interface StatementAccountInput {
   /** The clinic the statement is for. */
   labId: string;
   /**
-   * Every invoice the clinic has, not only the rows printed. The statement's
-   * movement lines cover the whole period; the table is the detail the
-   * operator chose to print.
+   * Every invoice the clinic has. Tick a SUBSET and the statement narrows to
+   * those documents (see `selectedInvoiceIds`); tick them all and the block is
+   * the clinic's period position.
    */
   invoices?: Invoice[] | null;
   /**
-   * When set, only these invoices count toward the printed "bill" (invoice
-   * amount) line; the rest of the account position still covers the whole
-   * period. Omit to count every invoice in the period.
+   * The invoices ticked to print. When this is every invoice the clinic has
+   * (or omitted), the block is the clinic's period position: opening before
+   * `from`, cash and closing across the whole period. When it is a subset, the
+   * block switches to `selectionScope` — only those invoices, their payments,
+   * advance allocations and notes — so the closing figure is the selected
+   * documents' balance, not the clinic's full ledger balance.
    */
   selectedInvoiceIds?: string[] | null;
   advancePayments?: AdvancePayment[] | null;
@@ -416,13 +426,24 @@ export const buildInvoiceAccountPosition = ({
 // ───────────────────────────────────────────────────── statement period
 
 /**
- * The clinic's account position for a statement period.
+ * The account position printed above a statement's totals.
  *
- * `openingBalance` is the ledger balance strictly before `from`; every movement
- * line is a posting inside `[from, to]`; `closingBalance` is their sum, which is
- * the same balance the General Ledger shows at `to`. Selecting or omitting rows
- * from the printed table never changes these figures — a statement is a
- * position, and the rows are the detail the operator chose to show.
+ * Two readings, decided by the ticked invoices:
+ *
+ * 1. Every clinic invoice ticked (or no selection given). This is the clinic's
+ *    period position: `openingBalance` is the ledger balance strictly before
+ *    `from`, every movement line is a posting inside `[from, to]`, and
+ *    `closingBalance` is the ledger at `to` — the same balance the General
+ *    Ledger shows.
+ *
+ * 2. A strict subset ticked. The block is a statement of those documents: their
+ *    brought-forward balance in `openingBalance`, their amounts, the payments
+ *    applied to them (cash and advance allocations) and the notes applied to
+ *    them. Clinic-level money that cannot be tied to a ticked invoice — the
+ *    clinic opening balance, unallocated deposits, unapplied notes — is left
+ *    out, so the closing figure is deliberately NOT the clinic's full balance.
+ *    `selectionScope` marks this reading; the screen and the print footnote say
+ *    so explicitly.
  */
 export const buildStatementAccountPosition = ({
   labId,
@@ -441,6 +462,92 @@ export const buildStatementAccountPosition = ({
       ? new Set(selectedInvoiceIds)
       : null;
 
+  /*
+   * A statement of a SUBSET of the clinic's invoices is a statement of those
+   * documents, so every line follows them: their amounts, the payments applied
+   * to them (cash and advance allocations) and the notes applied to them.
+   * Clinic-level money that cannot be tied to a ticked invoice — the opening
+   * balance, unallocated deposits, unapplied notes — stays out; that is what
+   * the operator asked for by unticking rows. When every clinic invoice is
+   * ticked (the usual All Time batch) the clinic's period position is unchanged.
+   */
+  const clinicInvoiceIds = (invoices || [])
+    .filter((inv) => inv.lab_id === labId)
+    .map((inv) => inv.id);
+  const selectionIsSubset =
+    selectedSet !== null && clinicInvoiceIds.some((id) => !selectedSet.has(id));
+
+  if (selectionIsSubset && selectedSet) {
+    const selectedInvoices = (invoices || []).filter(
+      (inv) => inv.lab_id === labId && selectedSet.has(inv.id),
+    );
+    const inPeriodDay = (day: string) => (!from || day >= from) && (!to || day <= to);
+
+    let openingBalance = 0;
+    let invoiceAmount = 0;
+    let cashPaid = 0;
+    let advanceApplied = 0;
+    let creditNotes = 0;
+    let debitNotes = 0;
+
+    for (const inv of selectedInvoices) {
+      const day = invoiceDayOf(inv);
+      if (from && day < from) openingBalance += inv.final_amount || 0;
+      if (inPeriodDay(day)) invoiceAmount += inv.final_amount || 0;
+
+      for (const payment of inv.payments || []) {
+        const payDay = paymentDayOf(payment, inv);
+        if (from && payDay < from) openingBalance -= payment.amount || 0;
+        if (!inPeriodDay(payDay)) continue;
+        /* An allocation is deposit money already posted on the clinic, but it
+           settled THIS invoice; in a selected-invoice block it is money on the
+           document, so it reduces the closing balance. */
+        if (isAllocation(payment)) advanceApplied += payment.amount || 0;
+        else cashPaid += payment.amount || 0;
+      }
+    }
+
+    (accountAdjustments || []).forEach((adjustment) => {
+      if (adjustment.lab_id !== labId) return;
+      /* Only the part of a note that landed on a ticked invoice counts. */
+      let share = 0;
+      if (adjustment.allocations && adjustment.allocations.length > 0) {
+        share = adjustment.allocations
+          .filter((allocation) => selectedSet.has(allocation.invoice_id))
+          .reduce((sum, allocation) => sum + (allocation.amount || 0), 0);
+      } else if (adjustment.invoice_id && selectedSet.has(adjustment.invoice_id)) {
+        share = adjustment.amount || 0;
+      }
+      if (share <= 0) return;
+
+      const day = adjustmentDayOf(adjustment);
+      const before = Boolean(from) && day < from;
+      if (!before && !inPeriodDay(day)) return;
+      const isCredit = adjustment.type === 'credit_note';
+      if (before) openingBalance += isCredit ? -share : share;
+      else if (isCredit) creditNotes += share;
+      else debitNotes += share;
+    });
+
+    return {
+      openingBalance: roundMoney(openingBalance),
+      advanceDeposit: 0,
+      advanceApplied: roundMoney(advanceApplied),
+      invoiceAmount: roundMoney(invoiceAmount),
+      cashPaid: roundMoney(cashPaid),
+      advanceReceived: 0,
+      creditNotes: roundMoney(creditNotes),
+      debitNotes: roundMoney(debitNotes),
+      closingBalance: roundMoney(
+        openingBalance + invoiceAmount - cashPaid - advanceApplied - creditNotes + debitNotes,
+      ),
+      unallocatedAdvance: 0,
+      period: { from, to },
+      selectionLimited: true,
+      selectionScope: true,
+    };
+  }
+
   const postings = buildPostings({
     labId,
     invoices,
@@ -452,7 +559,15 @@ export const buildStatementAccountPosition = ({
   const inPeriod = (posting: Posting) =>
     (!from || posting.day >= from) && (!to || posting.day <= to);
 
-  const openingBalance = sumPostings(postings, (posting) => !from || posting.day < from);
+  /* An unbounded start means "the whole account history": nothing is brought
+     forward from before the beginning EXCEPT the clinic's pre-system opening
+     balance, which is dated 0000-01-01 for exactly this reason. Treating every
+     posting as opening as well (the old `!from || …` test) made the opening
+     equal the closing and then counted the period's invoices a second time in
+     the movement lines. */
+  const openingBalance = from
+    ? sumPostings(postings, (posting) => posting.day < from)
+    : sumPostings(postings, (posting) => posting.type === 'opening');
   const closingBalance = sumPostings(postings, (posting) => !to || posting.day <= to);
 
   const invoiceAmount = sumType(

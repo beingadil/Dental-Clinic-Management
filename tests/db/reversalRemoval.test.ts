@@ -63,6 +63,7 @@ describe('reversal columns are gone from the schema', () => {
       'id', 'adjustment_number', 'credit_note_number', 'lab_id', 'lab_name', 'type',
       'amount', 'reason', 'date', 'reference_number', 'invoice_id', 'invoice_number',
       'notes', 'recorded_by', 'approved_by', 'status', 'journal_id', 'created_at',
+      'allocations',
     ]);
   });
 

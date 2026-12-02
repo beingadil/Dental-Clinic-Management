@@ -125,6 +125,20 @@ describe('building the register feed', () => {
     expect(row.rawPayment?.id).toBe('pay-slice-1');
   });
 
+  it('carries an opening balance on the same feed, with its ledger voucher', () => {
+    const rows = build({
+      labs: [
+        { id: 'lab-1', name: 'Ahmad Dental', opening_balance: 4000, opening_balance_type: 'debit', created_at: '2025-01-01' },
+      ],
+    });
+    const opening = rows.find((r) => r.sourceType === 'opening')!;
+
+    expect(opening.txnNumber).toBe('OB-0001');
+    expect(opening.amount).toBe(4000);
+    expect(opening.direction).toBe('debit');
+    expect(opening.category).toBe('Opening Balance');
+  });
+
   it('labels a credit note, a surcharge and a refund distinctly', () => {
     expect(build().find((r) => r.id === 'adj-1')!.category).toBe('Credit Note');
 

@@ -37,23 +37,25 @@ import {
   FileText,
   HandCoins,
   Users,
+  Wallet,
 } from 'lucide-react';
 import type { TabItem } from './ui';
 
 /**
- * Money in: the operational register.
+ * Money in: the operational register, in two surfaces.
  *
- * One tab. There used to be two — Invoices & Receivables, and Payments &
- * Transactions — and the second was removed because a solo operator running a
- * month-end statement does not think "now I am on the payments tab"; they think
- * "what does this clinic owe me, and what have they paid". Both answers live on
- * one surface now: the invoice table above, the payment register below.
+ * `invoices` is the vouchers table — what each clinic paid, and which invoices a
+ * receipt adjusted. `credit_debit` is the other money documents: credit notes,
+ * debit adjustments, refunds and opening balances. They are clinic-level, so
+ * they have no invoice row to live on, and as a second table under the vouchers
+ * a lone credit note read like a footnote to the payments. The operator asked
+ * for them as their own tab, which is what this is.
  *
  * The union is written out by hand and pinned against the array by
  * tests/components/financeTabOwnership.test.ts, so an id the array does not
  * declare cannot be added back quietly.
  */
-export type BillingTab = 'invoices';
+export type BillingTab = 'invoices' | 'credit_debit';
 
 /** Money out, looked back on: business intelligence and the read-only books. */
 /**
@@ -97,6 +99,7 @@ export const REPORTS_ENTRY_ID = 'analytics';
  */
 export const BILLING_TABS = [
   { id: 'invoices', label: 'Invoices & Receivables', icon: FileText },
+  { id: 'credit_debit', label: 'Credit, debit & opening entries', icon: Wallet },
 ] as const satisfies readonly TabItem<BillingTab>[];
 
 export const REPORTS_TABS = [

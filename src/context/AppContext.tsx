@@ -59,6 +59,8 @@ import {
   nextInvoiceNumber,
   nextPaymentNumber,
   nextAdjustmentNumber,
+  planLegacyAdjustmentRenumbering,
+  applyAdjustmentRenumberingToJournals,
   collectAllPayments,
   buildLabFinancialSummary,
   buildLedgerEntries,
@@ -266,6 +268,12 @@ interface AppContextType {
       reference_number?: string;
     }
   ) => boolean;
+  /**
+   * Renumber legacy-shaped adjustment vouchers (`CR-0001`) to continue the
+   * year format already in use (`CR-2026-0008`). Returns how many changed.
+   * Never touches a voucher that already carries a year-formatted number.
+   */
+  renumberLegacyAdjustmentNumbers: () => number;
 
   // Payments & Receivables 2.0 Core Financial Engine
   recordTransactionV2: (command: {
@@ -296,6 +304,21 @@ interface AppContextType {
     amount: number;
     notes?: string;
   }) => boolean;
+  /**
+   * Tie an existing clinic-level credit note to one invoice. A 0/0 memo in the
+   * ledger: the note already posted its credit when it was issued.
+   */
+  applyCreditNoteToInvoiceV2: (command: {
+    clinicId: string;
+    adjustmentId: string;
+    invoiceId: string;
+    amount: number;
+  }) => boolean;
+  /** Correct an advance deposit's business date / reference / note. */
+  updateAdvancePaymentV2: (
+    id: string,
+    patch: { payment_date?: string; reference_number?: string; notes?: string }
+  ) => boolean;
   issueCreditNoteV2: (command: {
     clinicId: string;
     invoiceId: string;
@@ -1915,51 +1938,6 @@ const deleteLab = (id: string) => {
     };
   };
 
-  /** Apply a credit across this clinic's open invoices, oldest first (FIFO). */
-  const applyClinicCredit = (labId: string, amount: number, preferredInvoiceId?: string) => {
-    if (!(amount > 0)) return;
-    setInvoices((prev) => {
-      const openInvs = prev
-        .filter(
-          (inv) =>
-            inv.lab_id === labId &&
-            inv.status_v2 !== 'voided' &&
-            (inv.final_amount || 0) > (inv.amount_paid || 0) + (inv.credit_notes_total || 0)
-        )
-        .sort((a, b) => {
-          if (preferredInvoiceId) {
-            if (a.id === preferredInvoiceId) return -1;
-            if (b.id === preferredInvoiceId) return 1;
-          }
-          const da = a.issue_date || a.created_at || '';
-          const db = b.issue_date || b.created_at || '';
-          if (da !== db) return da < db ? -1 : 1;
-          return (a.invoice_number || '').localeCompare(b.invoice_number || '');
-        });
-
-      let remaining = amount;
-      const updates = new Map<string, number>();
-      for (const inv of openInvs) {
-        if (remaining <= 0) break;
-        const ceiling = Math.max(
-          0,
-          (inv.final_amount || 0) - (inv.amount_paid || 0) - (inv.credit_notes_total || 0)
-        );
-        const take = Math.min(ceiling, remaining);
-        if (take > 0) {
-          updates.set(inv.id, (inv.credit_notes_total || 0) + take);
-          remaining -= take;
-        }
-      }
-
-      if (updates.size === 0) return prev;
-      return prev.map((inv) => {
-        const nextCredits = updates.get(inv.id);
-        return nextCredits === undefined ? inv : creditAdjustedInvoice(inv, nextCredits);
-      });
-    });
-  };
-
   /**
    * Reverse a credit. The invoice named on the adjustment (older invoice-issued
    * notes) goes first; otherwise the newest credited invoices are unwound first,
@@ -2001,6 +1979,36 @@ const deleteLab = (id: string) => {
     });
   };
 
+  /**
+   * Undo recorded credit-note applications on the exact invoices they paid.
+   *
+   * The records carry the invoice ids, so this never has to guess which
+   * invoice's credit belonged to which note — the failure mode that let two
+   * notes spend the same money.
+   */
+  const reverseCreditAllocations = (
+    allocations: { invoice_id: string; amount: number }[],
+  ) => {
+    if (!allocations.length) return;
+    setInvoices((prev) => {
+      const byInvoice = new Map<string, number>();
+      for (const allocation of allocations) {
+        byInvoice.set(
+          allocation.invoice_id,
+          (byInvoice.get(allocation.invoice_id) || 0) + (allocation.amount || 0),
+        );
+      }
+      return prev.map((inv) => {
+        const amount = byInvoice.get(inv.id);
+        if (!amount) return inv;
+        return creditAdjustedInvoice(
+          inv,
+          Math.max(0, (inv.credit_notes_total || 0) - amount),
+        );
+      });
+    });
+  };
+
   const recordAccountAdjustment = (
     labId: string,
     type: 'credit_note' | 'debit_adjustment' | 'refund',
@@ -2034,7 +2042,11 @@ const deleteLab = (id: string) => {
       reference_number: referenceNumber,
       recorded_by: user ? user.name : 'Staff',
       created_at: nowStr,
-      attachments: attachments || []
+      attachments: attachments || [],
+      /* Explicitly unapplied. Without the empty record this note would read as
+         legacy and the FIFO replay could hand it another note's invoice credit,
+         which is the inference the allocation records exist to end. */
+      allocations: [],
     };
 
     /* Ledger only. A Record Adjustment entry is a journal line on the clinic's
@@ -2084,9 +2096,15 @@ const deleteLab = (id: string) => {
     }
     const adj = accountAdjustments.find((a) => a.id === id);
     if (!adj) return false;
-    const applied = attributedCreditTotal(id, invoices, accountAdjustments);
-    if (applied > 0) {
-      reverseClinicCredit(adj.lab_id, applied, adj.invoice_id);
+    /* Reverse exactly what this note credited. A note with recorded
+       applications names its invoices; a legacy note falls back to the replay
+       the old build left behind. */
+    const recorded = adj.allocations || [];
+    if (recorded.length > 0) {
+      reverseCreditAllocations(recorded);
+    } else {
+      const applied = attributedCreditTotal(id, invoices, accountAdjustments);
+      if (applied > 0) reverseClinicCredit(adj.lab_id, applied, adj.invoice_id);
     }
     setAccountAdjustments((prev) => prev.filter((a) => a.id !== id));
     if (adj.journal_id) {
@@ -2100,10 +2118,11 @@ const deleteLab = (id: string) => {
    * editable; the document type stays fixed because the number prefix (CR/DR/
    * REF) and the posted journal both derive from it.
    *
-   * Changing the amount of a legacy note — one recorded when credit notes were
-   * still applied to invoices — reverses the portion that actually landed and
-   * applies the new amount, so the invoice module and the ledger move together.
-   * Notes recorded now were never applied, so editing one is ledger-only.
+   * Changing the amount reverses exactly what the note had applied: recorded
+   * applications on their own invoices, a legacy note through the replay. The
+   * corrected note is left UNAPPLIED — automatically re-spending it (the old
+   * FIFO behaviour) is the inference this model removed. The reconciliation
+   * wizard lists it so the application is an operator decision.
    */
   const updateAccountAdjustment = (
     id: string,
@@ -2137,10 +2156,14 @@ const deleteLab = (id: string) => {
     const nextAmount = patch.amount === undefined ? adj.amount : patch.amount;
     if (!Number.isFinite(nextAmount) || nextAmount <= 0) return false;
 
-    const applied = attributedCreditTotal(id, invoices, accountAdjustments);
-    if (applied > 0 && nextAmount !== adj.amount) {
-      reverseClinicCredit(adj.lab_id, applied, adj.invoice_id);
-      applyClinicCredit(adj.lab_id, nextAmount, adj.invoice_id);
+    if (nextAmount !== adj.amount) {
+      const recorded = adj.allocations || [];
+      if (recorded.length > 0) {
+        reverseCreditAllocations(recorded);
+      } else {
+        const applied = attributedCreditTotal(id, invoices, accountAdjustments);
+        if (applied > 0) reverseClinicCredit(adj.lab_id, applied, adj.invoice_id);
+      }
     }
 
     const updated: AccountAdjustment = {
@@ -2150,6 +2173,9 @@ const deleteLab = (id: string) => {
       date: patch.date === undefined ? adj.date : patch.date,
       reference_number:
         patch.reference_number === undefined ? adj.reference_number : patch.reference_number,
+      /* A corrected value releases its old applications above, so the stored
+         records must go with them. */
+      allocations: nextAmount === adj.amount ? adj.allocations : [],
     };
     setAccountAdjustments((prev) => prev.map((a) => (a.id === id ? updated : a)));
 
@@ -2166,6 +2192,85 @@ const deleteLab = (id: string) => {
       );
     }
     return true;
+  };
+
+  /**
+   * Align legacy-shaped voucher numbers with the year format a type already
+   * prints. The plan is computed from the CURRENT rows and the same permission
+   * that governs issuing/correcting that type, so a read-only role cannot move
+   * a voucher number. Only the number changes — amount, applications and the
+   * posted journal are untouched — and every old → new pair is audited.
+   */
+  const renumberLegacyAdjustmentNumbers = (): number => {
+    const { changes } = planLegacyAdjustmentRenumbering(accountAdjustments);
+    if (!changes.length) return 0;
+
+    const permitted = changes.filter((c) => {
+      const action =
+        c.type === 'debit_adjustment' ? 'debit:issue' : c.type === 'refund' ? 'refund:issue' : 'credit:issue';
+      return !user || canPost(user, action);
+    });
+    if (!permitted.length) {
+      showToast(deniedTooltip, 'error');
+      return 0;
+    }
+
+    const byId = new Map(permitted.map((c) => [c.id, c]));
+    /* The posted journal prints the voucher, so it follows the new number. */
+    setJournalEntries((prev) => applyAdjustmentRenumberingToJournals(prev, permitted));
+    setAccountAdjustments((prev) =>
+      prev.map((adj) => {
+        const change = byId.get(adj.id);
+        if (!change) return adj;
+        return {
+          ...adj,
+          adjustment_number: change.to,
+          /* A credit note that printed the old serial as its credit-note number
+             follows the renumbering; one without it stays without it. */
+          ...(adj.credit_note_number === change.from ? { credit_note_number: change.to } : {}),
+        };
+      }),
+    );
+
+    const actor = user ? user.name : 'System';
+    const stamp = new Date().toISOString();
+    try {
+      for (const c of permitted) {
+        auditRepo.log({
+          actor,
+          action: 'adjustment.renumbered',
+          entity_type: 'account_adjustment',
+          entity_id: c.id,
+          entity_ref: c.to,
+          old_state: { adjustment_number: c.from },
+          new_state: { adjustment_number: c.to },
+          notes: `Legacy voucher ${c.from} renumbered to ${c.to} to continue the year format.`,
+        });
+      }
+      setAuditEvents((prev) => [
+        ...permitted.map((c, i) => ({
+          id: `aud-${Date.now()}-${i}`,
+          timestamp: stamp,
+          actor,
+          action: 'adjustment.renumbered',
+          entity_type: 'account_adjustment',
+          entity_id: c.id,
+          entity_ref: c.to,
+          old_state: { adjustment_number: c.from },
+          new_state: { adjustment_number: c.to },
+          notes: `Legacy voucher ${c.from} renumbered to ${c.to} to continue the year format.`,
+        })),
+        ...prev,
+      ]);
+    } catch {
+      /* numbering must not hinge on the audit write */
+    }
+
+    showToast(
+      `${permitted.length} legacy voucher number${permitted.length === 1 ? '' : 's'} aligned to the year format.`,
+      'success',
+    );
+    return permitted.length;
   };
 
   // ==========================================
@@ -2185,6 +2290,8 @@ const deleteLab = (id: string) => {
     reconcileItemV2,
     flagReconciliationExceptionV2,
     applyAdvanceCreditV2,
+    applyCreditNoteToInvoiceV2,
+    updateAdvancePaymentV2,
     issueCreditNoteV2,
     deletePaymentV2,
     updatePaymentAmountV2,
@@ -2350,11 +2457,14 @@ const deleteLab = (id: string) => {
         recordAccountAdjustment,
         deleteAccountAdjustment,
         updateAccountAdjustment,
+        renumberLegacyAdjustmentNumbers,
 
         // Payments & Receivables 2.0
         recordTransactionV2,
         recordAdvanceDepositV2,
         applyAdvanceCreditV2,
+        applyCreditNoteToInvoiceV2,
+        updateAdvancePaymentV2,
         issueCreditNoteV2,
         deletePaymentV2,
         updatePaymentAmountV2,
