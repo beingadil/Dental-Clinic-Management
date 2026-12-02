@@ -65,6 +65,13 @@ export interface JarvisChatReply {
   detail?: string | null;
 }
 
+export interface JarvisModelList {
+  models: string[];
+  error: JarvisChatError | null;
+  /** The provider's own words when it refused, for Settings to show. */
+  detail?: string | null;
+}
+
 /** True only inside the Tauri shell — the webview has no IPC elsewhere. */
 export const isDesktop = (): boolean =>
   typeof window !== 'undefined' && '__TAURI_INTERNALS__' in (window as unknown as Record<string, unknown>);
@@ -166,6 +173,34 @@ export const jarvisChat = async (request: JarvisChatRequest): Promise<JarvisChat
     });
   } catch {
     return null;
+  }
+};
+
+/**
+ * Which models the saved key can use, straight from the provider's `/models`.
+ *
+ * Asked of Rust for the same reason every other provider call is: the request
+ * carries the key, so it cannot happen in the page. Only the id list comes back.
+ * Outside the desktop shell there is no answer, and Settings keeps its shortlist.
+ */
+export const listJarvisModels = async (request: {
+  providerId: string;
+  baseUrl: string;
+  extraHeaders?: Record<string, string>;
+}): Promise<JarvisModelList> => {
+  const empty: JarvisModelList = { models: [], error: null };
+  if (!isDesktop()) {
+    if (!devBridge()) return empty;
+    return (await devRequest<JarvisModelList>('/models', { method: 'POST', body: request })) ?? empty;
+  }
+  try {
+    return await invoke<JarvisModelList>('jarvis_ai_list_models', {
+      providerId: request.providerId,
+      baseUrl: request.baseUrl,
+      extraHeaders: request.extraHeaders ?? {},
+    });
+  } catch {
+    return { models: [], error: 'network_error' };
   }
 };
 

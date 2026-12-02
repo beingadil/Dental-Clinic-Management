@@ -10,7 +10,7 @@
  * A key never enters the page — `hasKey` is presence reported by the backend.
  */
 import type { JarvisChatError, JarvisChatMessage, JarvisProviderRef, JarvisToolCall } from './jarvisAi';
-import { hasJarvisKey, jarvisChat } from './jarvisAi';
+import { hasJarvisKey, jarvisChat, listJarvisModels } from './jarvisAi';
 
 export type AiProviderId = 'groq' | 'openrouter' | 'custom';
 
@@ -182,6 +182,49 @@ export const setProviderModel = (id: AiProviderId, model: string) => {
   if (!p) return;
   p.model = model;
   if (typeof localStorage !== 'undefined') localStorage.setItem(settingsKey(id, 'model'), model);
+};
+
+/**
+ * Model ids the provider itself reported for this key, per provider, this
+ * session. Deliberately not persisted: a saved list is exactly how a retired id
+ * survives a restart in a dropdown that claims it is supported.
+ */
+const liveModels: Partial<Record<AiProviderId, string[]>> = {};
+
+/** The picker's list: what the provider said, else the built-in shortlist. */
+export const providerModelOptions = (id: AiProviderId): string[] => {
+  const live = liveModels[id];
+  if (live?.length) return live;
+  if (id === 'groq') return GROQ_MODELS;
+  const fallback = DEFAULT_PROVIDERS.find((p) => p.id === id);
+  return fallback?.model ? [fallback.model] : [];
+};
+
+/**
+ * Ask the provider which models the saved key can use.
+ *
+ * The shortlist in `GROQ_MODELS` is right on the day it is written and wrong
+ * within months — Groq retires ids on its own schedule, and a retired id fails
+ * every request. `/models` is the only answer that tracks that.
+ */
+export const refreshProviderModels = async (id: AiProviderId): Promise<{
+  ok: boolean;
+  models: string[];
+  error: AiChatResult['error'];
+  detail?: string | null;
+}> => {
+  const p = providers.find((x) => x.id === id);
+  if (!p || !hasJarvisKey(id)) return { ok: false, models: [], error: 'invalid_key' };
+  const reply = await listJarvisModels({
+    providerId: p.id,
+    baseUrl: p.baseUrl,
+    extraHeaders: p.extraHeaders,
+  });
+  if (reply.error) {
+    return { ok: false, models: [], error: reply.error, detail: reply.detail ?? null };
+  }
+  liveModels[id] = reply.models;
+  return { ok: reply.models.length > 0, models: reply.models, error: null };
 };
 
 export const setProviderBaseUrl = (id: AiProviderId, baseUrl: string) => {

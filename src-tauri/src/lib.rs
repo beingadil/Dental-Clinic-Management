@@ -1355,6 +1355,7 @@ pub fn run() {
             jarvis_ai::jarvis_ai_set_key,
             jarvis_ai::jarvis_ai_clear_key,
             jarvis_ai::jarvis_ai_keys_present,
+            jarvis_ai::jarvis_ai_list_models,
             jarvis_ai::jarvis_chat,
             jarvis_ai::jarvis_transcribe,
             pdf_save::save_webview_as_pdf,

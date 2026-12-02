@@ -171,37 +171,88 @@ pub struct UiAction {
     data: serde_json::Value,
 }
 
-/// Status alone is not enough to say what went wrong: Groq answers a retired
-/// model id with 400 `model_not_found`, but it also uses 400 for a bad tool
-/// schema, and 413 for "request too large for model … on tokens per minute" —
-/// which is a rate limit wearing a model's name. Reading the body keeps the
-/// advice honest instead of sending everyone hunting for a model name.
-fn classify_failure(status: u16, body: &str) -> &'static str {
-    match status {
-        429 => "rate_limited",
-        401 | 403 => "invalid_key",
-        402 => "insufficient_credit",
-        // Not a model problem: the request is bigger than this tier's TPM.
-        413 => "rate_limited",
-        500..=599 => "server_error",
-        _ => {
-            let lower = body.to_ascii_lowercase();
-            let mentions = |needle: &str| lower.contains(needle);
-            if lower.contains("model")
-                && (mentions("does not exist")
-                    || mentions("not found")
-                    || mentions("decommission")
-                    || mentions("invalid model")
-                    || mentions("no access")
-                    || mentions("not supported"))
-            {
-                "invalid_model"
-            } else if mentions("rate limit") || mentions("tokens per minute") {
-                "rate_limited"
-            } else {
-                "bad_request"
+/// The machine-readable reason a provider sent, if it sent one.
+///
+/// OpenAI-compatible APIs answer a rejection with
+/// `{"error":{"message":"…","type":"invalid_request_error","code":"model_not_found"}}`.
+/// The code is exact and stable; the message is prose a provider rewords
+/// whenever it likes. Matching words was always a guess, so the code is read
+/// first and the message only speaks when there is no code at all.
+fn provider_error_code(body: &str) -> Option<String> {
+    let parsed = serde_json::from_str::<serde_json::Value>(body).ok()?;
+    for pointer in ["/error/code", "/error/type", "/code", "/type"] {
+        if let Some(code) = parsed.pointer(pointer).and_then(|v| v.as_str()) {
+            let trimmed = code.trim().to_ascii_lowercase();
+            if !trimmed.is_empty() {
+                return Some(trimmed);
             }
         }
+    }
+    None
+}
+
+/// Codes this app can act on: the ids Groq and OpenAI use, plus the variants
+/// common OpenAI-compatible gateways emit. Anything unrecognised falls through
+/// to the status line and then to the message.
+fn classify_code(code: &str) -> Option<&'static str> {
+    Some(match code {
+        "model_not_found" | "model_not_available" | "model_decommissioned" | "invalid_model" => {
+            "invalid_model"
+        }
+        "rate_limit_exceeded" | "rate_limit_error" | "rate_limited" | "too_many_requests" => {
+            "rate_limited"
+        }
+        "invalid_api_key" | "invalid_authentication" | "authentication_error" | "unauthorized"
+        | "permission_denied" => "invalid_key",
+        "insufficient_quota" | "insufficient_credit" | "payment_required"
+        | "billing_hard_limit_reached" => "insufficient_credit",
+        "invalid_request_error" | "invalid_request" | "bad_request" | "context_length_exceeded" => {
+            "bad_request"
+        }
+        _ => return None,
+    })
+}
+
+/// Why a request failed, in three passes from most to least trustworthy: the
+/// provider's structured code, then the HTTP status, then — only when neither
+/// says anything — the wording of its message.
+///
+/// Status alone was never enough: Groq answers a retired model id with 400
+/// `model_not_found`, but it uses 400 for a bad tool schema too, and 413 for
+/// "request too large for model … on tokens per minute", which is a rate limit
+/// wearing a model's name.
+fn classify_failure(status: u16, body: &str) -> &'static str {
+    if let Some(code) = provider_error_code(body) {
+        if let Some(known) = classify_code(&code) {
+            return known;
+        }
+    }
+    match status {
+        429 => return "rate_limited",
+        401 | 403 => return "invalid_key",
+        402 => return "insufficient_credit",
+        // Not a model problem: the request is bigger than this tier's TPM.
+        413 => return "rate_limited",
+        500..=599 => return "server_error",
+        _ => {}
+    }
+    // No code and an unremarkable status: the message is all that is left.
+    let lower = body.to_ascii_lowercase();
+    let mentions = |needle: &str| lower.contains(needle);
+    if lower.contains("model")
+        && (mentions("does not exist")
+            || mentions("not found")
+            || mentions("decommission")
+            || mentions("invalid model")
+            || mentions("no access")
+            || mentions("not supported"))
+    {
+        "invalid_model"
+    } else if mentions("rate limit") || mentions("tokens per minute") || mentions("too many requests")
+    {
+        "rate_limited"
+    } else {
+        "bad_request"
     }
 }
 
@@ -389,6 +440,112 @@ pub async fn jarvis_chat(
     })
 }
 
+#[derive(Serialize)]
+pub struct ModelList {
+    /// Chat model ids the saved key can use, sorted. Empty when the provider
+    /// would not say why it refused — `error` and `detail` carry the reason.
+    models: Vec<String>,
+    error: Option<String>,
+    detail: Option<String>,
+}
+
+/// Ids that are on the account but cannot answer a chat request. The picker is
+/// for chat, and offering `whisper-large-v3` there only sends the operator into
+/// a 400 the moment they pick it.
+fn is_chat_model(id: &str) -> bool {
+    let lower = id.to_ascii_lowercase();
+    const NOT_CHAT: [&str; 5] = ["whisper", "tts", "guard", "embed", "rerank"];
+    !NOT_CHAT.iter().any(|needle| lower.contains(needle))
+}
+
+fn parse_model_list(body: &str) -> Vec<String> {
+    let parsed: serde_json::Value = match serde_json::from_str(body) {
+        Ok(v) => v,
+        Err(_) => return Vec::new(),
+    };
+    let rows = parsed["data"]
+        .as_array()
+        .or_else(|| parsed["models"].as_array());
+    let mut ids: Vec<String> = rows
+        .map(|rows| {
+            rows.iter()
+                .filter_map(|row| row["id"].as_str().or_else(|| row.as_str()))
+                .map(str::trim)
+                .filter(|id| !id.is_empty() && is_chat_model(id))
+                .map(str::to_string)
+                .collect()
+        })
+        .unwrap_or_default();
+    ids.sort();
+    ids.dedup();
+    ids
+}
+
+/// Which models the saved key can use, asked of the provider itself.
+///
+/// A hardcoded list is right on the day it is written and wrong within months:
+/// Groq retires ids on its own schedule, and a retired id fails every single
+/// request. `GET /models` is the only answer that tracks that, and it has to run
+/// here because the request carries the key.
+#[tauri::command]
+pub async fn jarvis_ai_list_models(
+    app: AppHandle,
+    provider_id: String,
+    base_url: String,
+    extra_headers: Option<BTreeMap<String, String>>,
+) -> Result<ModelList, String> {
+    let id = normalize_provider_id(&provider_id)?;
+    let base = base_url.trim().trim_end_matches('/').to_string();
+    if !(base.starts_with("https://") || base.starts_with("http://")) || base.len() > 512 {
+        return Err("invalid base url".into());
+    }
+    let store = read_store(&app);
+    let key = match store.keys.get(&id) {
+        Some(k) => k.clone(),
+        None => {
+            return Ok(ModelList {
+                models: Vec::new(),
+                error: Some("invalid_key".into()),
+                detail: None,
+            })
+        }
+    };
+    let client = reqwest::Client::builder()
+        .timeout(Duration::from_secs(15))
+        .build()
+        .map_err(|e| e.to_string())?;
+    let mut request = client
+        .get(format!("{base}/models"))
+        .header("Authorization", format!("Bearer {key}"));
+    for (name, value) in extra_headers.unwrap_or_default() {
+        request = request.header(name.as_str(), value.as_str());
+    }
+    let response = match request.send().await {
+        Ok(r) => r,
+        Err(e) => {
+            return Ok(ModelList {
+                models: Vec::new(),
+                error: Some("network_error".into()),
+                detail: Some(summarize_provider_error(&e.to_string())),
+            })
+        }
+    };
+    let status = response.status().as_u16();
+    let body = response.text().await.unwrap_or_default();
+    if !(200..300).contains(&status) {
+        return Ok(ModelList {
+            models: Vec::new(),
+            error: Some(classify_failure(status, &body).into()),
+            detail: Some(summarize_provider_error(&body)).filter(|s| !s.is_empty()),
+        });
+    }
+    Ok(ModelList {
+        models: parse_model_list(&body),
+        error: None,
+        detail: None,
+    })
+}
+
 /// Whisper transcription, also Rust-side: the key must never reach the page,
 /// and audio uploads are a plain provider call like any other.
 #[tauri::command]
@@ -512,6 +669,48 @@ mod tests {
             "not json",
             "a non-JSON body is still worth showing"
         );
+    }
+
+    /// The structured code decides, even when the prose says something else.
+    /// Providers reuse wording; one reworded message must not turn a rate limit
+    /// into "pick another model".
+    #[test]
+    fn the_structured_code_wins_over_the_message_text() {
+        let body = r#"{"error":{"message":"The model is not found in your plan — retry later.","type":"rate_limit_error","code":"rate_limit_exceeded"}}"#;
+        assert_eq!(classify_failure(400, body), "rate_limited");
+        let body = r#"{"error":{"message":"Bad request","type":"invalid_request_error","code":"model_not_found"}}"#;
+        assert_eq!(classify_failure(400, body), "invalid_model");
+    }
+
+    /// `invalid_request_error` on its own is a bad request, never a model
+    /// problem — that is the code Groq sends for a malformed tool schema.
+    #[test]
+    fn a_typed_invalid_request_is_a_bad_request() {
+        let body = r#"{"error":{"message":"tools.0.function.name: string does not match pattern","type":"invalid_request_error"}}"#;
+        assert_eq!(classify_failure(400, body), "bad_request");
+    }
+
+    /// With no code at all the message is still the only evidence there is.
+    #[test]
+    fn without_a_code_the_message_still_names_a_retired_model() {
+        let body = r#"{"error":{"message":"The model `llama-3.1-8b-instant` does not exist."}}"#;
+        assert_eq!(classify_failure(400, body), "invalid_model");
+    }
+
+    /// `/models` lists audio and moderation models too; the picker is for chat.
+    #[test]
+    fn the_model_list_keeps_chat_ids_only() {
+        let body = r#"{"data":[
+            {"id":"openai/gpt-oss-20b","object":"model"},
+            {"id":"whisper-large-v3"},
+            {"id":"playai-tts"},
+            {"id":"openai/gpt-oss-120b"}
+        ]}"#;
+        assert_eq!(
+            parse_model_list(body),
+            vec!["openai/gpt-oss-120b", "openai/gpt-oss-20b"]
+        );
+        assert!(parse_model_list("not json").is_empty());
     }
 
     /// The tool-result round-trip keeps the wire-format key.

@@ -26,7 +26,7 @@ import { useApp } from '../../context/AppContext';
 import {
   getProviders, setProviderKey, setProviderEnabled, setProviderModel,
   setProviderBaseUrl, testProvider, getLastErrorDetail, resetLastError,
-  GROQ_MODELS,
+  providerModelOptions, refreshProviderModels,
   type AiProviderId, type AiChatResult,
 } from '../../services/voiceAiRouter';
 import { hasJarvisKey, loadJarvisKeyPresence, subscribeJarvisAi } from '../../services/jarvisAi';
@@ -38,7 +38,7 @@ import { inverseOf, lastAppliedWrite, useUndoVersion } from '../../services/voic
 const META: Record<AiProviderId, { tagline: string; hint: string; accent: string }> = {
   groq: {
     tagline: 'Fastest tool-calling — recommended primary',
-    hint: 'Free tier is rate-limited (≈8,000 tokens/min). Add OpenRouter below as a fallback. Groq retires model ids — the current ones are listed under the Model field.',
+    hint: 'Free tier is rate-limited (≈8,000 tokens/min). Add OpenRouter below as a fallback. The model list is read from Groq with your saved key — press Refresh after an update, because ids are retired every few months.',
     accent: 'from-orange-500/10 to-amber-500/5 border-orange-200',
   },
   openrouter: {
@@ -401,6 +401,12 @@ export const JarvisAiTab: React.FC = () => {
   const [drafts, setDrafts] = useState<Record<string, string>>({});
   const [reveal, setReveal] = useState<Record<string, boolean>>({});
   const [testing, setTesting] = useState<AiProviderId | null>(null);
+  /* Model ids the provider itself reported for the saved key. Session-only on
+     purpose: a cached list is exactly how a retired id survives a restart in a
+     dropdown that calls it supported. */
+  const [modelLists, setModelLists] = useState<Partial<Record<AiProviderId, string[]>>>({});
+  const [modelNotes, setModelNotes] = useState<Partial<Record<AiProviderId, { ok: boolean; text: string }>>>({});
+  const [refreshing, setRefreshing] = useState<AiProviderId | null>(null);
   const [results, setResults] = useState<Partial<Record<AiProviderId, { ok: boolean; error: AiChatResult['error'] }>>>({});
 
   const active = useMemo(
@@ -410,14 +416,42 @@ export const JarvisAiTab: React.FC = () => {
 
   const refresh = () => setProviders(getProviders());
 
-  /* Presence comes from the desktop backend (or the dev bridge); ask once on mount. */
+  /* Presence comes from the desktop backend (or the dev bridge); ask once on
+     mount, then fill each picker from the provider itself. The list an operator
+     chooses from has to be the list this key can call, not a shortlist baked in
+     at build time — Groq retires ids every few months, and a stale entry fails
+     every turn. */
   useEffect(() => {
     let alive = true;
-    void loadJarvisKeyPresence().then(() => {
-      if (alive) setProviders(getProviders());
+    void loadJarvisKeyPresence().then(async () => {
+      if (!alive) return;
+      setProviders(getProviders());
+      for (const p of getProviders().filter((x) => x.hasKey)) {
+        const found = await refreshProviderModels(p.id);
+        if (!alive) return;
+        if (found.models.length) setModelLists((m) => ({ ...m, [p.id]: found.models }));
+      }
     });
     return () => { alive = false; };
   }, []);
+
+  const refreshModels = async (id: AiProviderId) => {
+    setRefreshing(id);
+    const found = await refreshProviderModels(id);
+    if (found.models.length) setModelLists((m) => ({ ...m, [id]: found.models }));
+    setModelNotes((n) => ({
+      ...n,
+      [id]: found.ok
+        ? { ok: true, text: `${found.models.length} models this key can use.` }
+        : {
+          ok: false,
+          text: found.error
+            ? `${ERROR_TEXT[found.error]}${found.detail ? ` ${found.detail}` : ''}`
+            : 'The provider returned no chat models for this key.',
+        },
+    }));
+    setRefreshing(null);
+  };
 
   const saveKey = async (id: AiProviderId) => {
     const key = (drafts[id] ?? '').trim();
@@ -508,6 +542,14 @@ export const JarvisAiTab: React.FC = () => {
             const meta = META[p.id];
             const configured = p.hasKey;
             const result = results[p.id];
+            /* The provider's list, with the saved id kept selectable even if it
+               is no longer offered — a blank trigger would hide which id is
+               actually in use. */
+            const listed = modelLists[p.id]?.length ? modelLists[p.id]! : providerModelOptions(p.id);
+            const modelOptions = (p.model && !listed.includes(p.model) ? [...listed, p.model] : listed).map((m) => ({
+              value: m,
+              label: listed.includes(m) ? m : `${m} — not in the provider’s list`,
+            }));
             return (
               <section key={p.id} className={`bg-white rounded-2xl border shadow-2xs overflow-hidden ${p.enabled && configured ? 'border-emerald-200' : 'border-slate-200'}`}>
                 <div className={`bg-gradient-to-r ${meta.accent} px-5 py-4 border-b border-inherit`}>
@@ -590,35 +632,43 @@ export const JarvisAiTab: React.FC = () => {
                       <label className="block text-[11px] font-bold uppercase tracking-widest text-slate-500 mb-1.5" htmlFor={`model-${p.id}`}>
                         Model
                       </label>
-                      <input
-                        id={`model-${p.id}`}
-                        type="text"
-                        value={p.model}
-                        onChange={(e) => { setProviderModel(p.id, e.target.value); refresh(); }}
-                        placeholder="model id"
-                        spellCheck={false}
-                        className="w-full h-10 px-3 rounded-xl border border-slate-300 bg-white text-xs font-mono text-slate-900 placeholder:text-slate-400 focus:outline-none focus:ring-2 focus:ring-indigo-500/30 focus:border-indigo-400"
-                      />
-                      {p.id === 'groq' && (
-                        <div className="mt-2 flex flex-wrap items-center gap-1.5">
-                          <span className="text-[10px] font-bold uppercase tracking-widest text-slate-400">Supported</span>
-                          {GROQ_MODELS.map((m) => (
-                            <button
-                              key={m}
-                              type="button"
-                              onClick={() => { setProviderModel(p.id, m); refresh(); }}
-                              aria-pressed={p.model === m}
-                              className={`rounded-full border px-2 py-0.5 font-mono text-[10px] cursor-pointer ${
-                                p.model === m
-                                  ? 'border-emerald-300 bg-emerald-50 text-emerald-800'
-                                  : 'border-slate-200 bg-white text-slate-600 hover:bg-slate-50'
-                              }`}
-                            >
-                              {m}
-                            </button>
-                          ))}
-                        </div>
-                      )}
+                      <div className="flex items-center gap-2">
+                        {p.id === 'custom' ? (
+                          <input
+                            id={`model-${p.id}`}
+                            type="text"
+                            value={p.model}
+                            onChange={(e) => { setProviderModel(p.id, e.target.value); refresh(); }}
+                            placeholder="model id"
+                            spellCheck={false}
+                            className="w-full h-10 px-3 rounded-xl border border-slate-300 bg-white text-xs font-mono text-slate-900 placeholder:text-slate-400 focus:outline-none focus:ring-2 focus:ring-indigo-500/30 focus:border-indigo-400"
+                          />
+                        ) : (
+                          <GlassSelect
+                            value={p.model}
+                            onChange={(v) => { setProviderModel(p.id, v); refresh(); }}
+                            ariaLabel={`${p.name} model`}
+                            triggerId={`model-${p.id}`}
+                            className="min-w-0 flex-1 h-10 px-3 text-xs font-bold"
+                            options={modelOptions}
+                          />
+                        )}
+                        <button
+                          type="button"
+                          onClick={() => void refreshModels(p.id)}
+                          disabled={!configured || refreshing === p.id}
+                          title="Ask the provider which models this key can use"
+                          className="h-10 px-3 rounded-xl border border-slate-300 text-slate-600 text-xs font-semibold hover:bg-slate-50 disabled:opacity-40 disabled:cursor-not-allowed cursor-pointer inline-flex items-center gap-1.5 shrink-0"
+                        >
+                          {refreshing === p.id ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <RotateCcw className="w-3.5 h-3.5" />}
+                          Refresh
+                        </button>
+                      </div>
+                      <p className={`mt-1.5 text-[10.5px] ${modelNotes[p.id]?.ok === false ? 'text-amber-700 font-semibold' : 'text-slate-500'}`}>
+                        {modelNotes[p.id]?.text ?? (configured
+                          ? 'Read from the provider — Refresh asks it which models this key can use.'
+                          : 'Save a key and Refresh to load the models it can use.')}
+                      </p>
                     </div>
                     {p.id === 'custom' && (
                       <div>

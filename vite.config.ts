@@ -80,6 +80,40 @@ const sendJson = (res: import('node:http').ServerResponse, status: number, body:
   res.end(JSON.stringify(body));
 };
 
+/**
+ * Structured code first, then the HTTP status, then the message — the same
+ * order `classify_failure` uses in src-tauri/src/jarvis_ai.rs. A 400 is only a
+ * model problem when the provider's own code says so; prose changes, codes do
+ * not.
+ */
+const providerErrorFrom = (status: number, raw: string): { error: string; detail: string | null } => {
+  let parsed: any = null;
+  try { parsed = JSON.parse(raw); } catch { parsed = null; }
+  const code = String(parsed?.error?.code || parsed?.error?.type || parsed?.code || parsed?.type || '').toLowerCase();
+  const BY_CODE: Record<string, string> = {
+    model_not_found: 'invalid_model', model_not_available: 'invalid_model',
+    model_decommissioned: 'invalid_model', invalid_model: 'invalid_model',
+    rate_limit_exceeded: 'rate_limited', rate_limit_error: 'rate_limited',
+    rate_limited: 'rate_limited', too_many_requests: 'rate_limited',
+    invalid_api_key: 'invalid_key', invalid_authentication: 'invalid_key',
+    authentication_error: 'invalid_key', unauthorized: 'invalid_key',
+    permission_denied: 'invalid_key',
+    insufficient_quota: 'insufficient_credit', insufficient_credit: 'insufficient_credit',
+    payment_required: 'insufficient_credit', billing_hard_limit_reached: 'insufficient_credit',
+    invalid_request_error: 'bad_request', invalid_request: 'bad_request',
+    bad_request: 'bad_request', context_length_exceeded: 'bad_request',
+  };
+  const byStatus = status === 401 || status === 403 ? 'invalid_key'
+    : status === 402 ? 'insufficient_credit'
+      : status === 429 || status === 413 ? 'rate_limited'
+        : status >= 500 ? 'server_error'
+          : '';
+  const error = BY_CODE[code] || byStatus
+    || (/model/i.test(raw) && /does not exist|not found|decommission|not supported|no access/i.test(raw) ? 'invalid_model' : 'bad_request');
+  const detail = String(parsed?.error?.message || '').slice(0, 240) || raw.trim().slice(0, 240) || null;
+  return { error, detail };
+};
+
 const jarvisDevBridge = (): Plugin => ({
   name: 'jarvis-dev-bridge',
   apply: 'serve',
@@ -105,6 +139,40 @@ const jarvisDevBridge = (): Plugin => ({
             return;
           }
           sendJson(res, 200, saveJarvisKey(providerId, key));
+        })();
+        return;
+      }
+
+      // Which models the saved key can use — the picker's source of truth.
+      if (route === '/models' && req.method === 'POST') {
+        void (async () => {
+          const keys = readJarvisKeys();
+          const body = await readJsonBody(req).catch(() => null);
+          const id = String(body?.providerId || '').toLowerCase();
+          const key = keys[id];
+          if (!body || !key || !body.baseUrl) {
+            sendJson(res, 200, { models: [], error: 'invalid_key' });
+            return;
+          }
+          try {
+            const upstream = await fetch(`${String(body.baseUrl).replace(/\/$/, '')}/models`, {
+              headers: { Authorization: `Bearer ${key}`, ...(body.extraHeaders || {}) },
+              signal: AbortSignal.timeout(15000),
+            });
+            const raw = await upstream.text();
+            if (!upstream.ok) {
+              const { error, detail } = providerErrorFrom(upstream.status, raw);
+              sendJson(res, 200, { models: [], error, detail });
+              return;
+            }
+            const payload = JSON.parse(raw);
+            const ids: string[] = (Array.isArray(payload?.data) ? payload.data : [])
+              .map((row: any) => String(row?.id || '').trim())
+              .filter((m: string) => m && !/whisper|tts|guard|embed|rerank/i.test(m));
+            sendJson(res, 200, { models: [...new Set(ids)].sort(), error: null });
+          } catch {
+            sendJson(res, 200, { models: [], error: 'network_error' });
+          }
         })();
         return;
       }
@@ -139,20 +207,7 @@ const jarvisDevBridge = (): Plugin => ({
               });
               const raw = await upstream.text();
               if (!upstream.ok) {
-                /* Same rules as `classify_failure` in src-tauri/src/jarvis_ai.rs:
-                   a 400 is only a model problem when the body says so. */
-                const error = upstream.status === 401 ? 'invalid_key'
-                  : upstream.status === 402 ? 'insufficient_credit'
-                  : upstream.status === 429 || upstream.status === 413 ? 'rate_limited'
-                  : upstream.status >= 500 ? 'server_error'
-                  : /model/i.test(raw) && /does not exist|not found|decommission|not supported|no access/i.test(raw) ? 'invalid_model'
-                  : 'bad_request';
-                let detail: string | null = null;
-                try {
-                  detail = String(JSON.parse(raw)?.error?.message || '').slice(0, 240) || null;
-                } catch {
-                  detail = raw.trim().slice(0, 240) || null;
-                }
+                const { error, detail } = providerErrorFrom(upstream.status, raw);
                 sendJson(res, 200, {
                   content: null, tool_calls: null,
                   provider: provider.id, provider_name: provider.name || provider.id, error, detail,
