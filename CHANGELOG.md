@@ -1,3 +1,20 @@
+## [2.39.9] - 2026-12-03
+
+### Added
+- **Credit Reconciliation wizard.** The General Ledger can now show the
+  documents behind a credit balance that the invoice module cannot see:
+  unapplied advance deposits and credit-note surplus. Each item can be
+  allocated to an open invoice or re-dated, with a summary of the gap between
+  unapplied credit and open invoice balances.
+- **Migration 034** records credit-note applications on the note itself
+  (invoice, amount, when, by whom) so FIFO replay cannot attribute one note's
+  credit to another and allow the same money to be spent twice.
+
+### Changed
+- Ledger quality, adjustment attribution, invoice account, statement
+  pagination and transaction register were hardened; the old
+  `ledgerQuality` module was retired.
+
 ## [2.39.0] - 2026-11-30
 
 ### Added
