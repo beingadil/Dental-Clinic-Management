@@ -139,13 +139,23 @@ const jarvisDevBridge = (): Plugin => ({
               });
               const raw = await upstream.text();
               if (!upstream.ok) {
+                /* Same rules as `classify_failure` in src-tauri/src/jarvis_ai.rs:
+                   a 400 is only a model problem when the body says so. */
                 const error = upstream.status === 401 ? 'invalid_key'
-                  : upstream.status === 429 ? 'rate_limited'
+                  : upstream.status === 402 ? 'insufficient_credit'
+                  : upstream.status === 429 || upstream.status === 413 ? 'rate_limited'
                   : upstream.status >= 500 ? 'server_error'
-                  : /model/i.test(raw) ? 'invalid_model' : 'server_error';
+                  : /model/i.test(raw) && /does not exist|not found|decommission|not supported|no access/i.test(raw) ? 'invalid_model'
+                  : 'bad_request';
+                let detail: string | null = null;
+                try {
+                  detail = String(JSON.parse(raw)?.error?.message || '').slice(0, 240) || null;
+                } catch {
+                  detail = raw.trim().slice(0, 240) || null;
+                }
                 sendJson(res, 200, {
                   content: null, tool_calls: null,
-                  provider: provider.id, provider_name: provider.name || provider.id, error,
+                  provider: provider.id, provider_name: provider.name || provider.id, error, detail,
                 });
                 return;
               }

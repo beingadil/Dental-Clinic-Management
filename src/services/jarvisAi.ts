@@ -30,6 +30,7 @@ export type JarvisChatError =
   | 'network_error'
   | 'insufficient_credit'
   | 'invalid_model'
+  | 'bad_request'
   | 'server_error';
 
 export interface JarvisChatMessage {
@@ -60,6 +61,8 @@ export interface JarvisChatReply {
   provider: string;
   provider_name: string;
   error: JarvisChatError | null;
+  /** The provider's own error text, when it returned one (shown in Settings). */
+  detail?: string | null;
 }
 
 /** True only inside the Tauri shell — the webview has no IPC elsewhere. */

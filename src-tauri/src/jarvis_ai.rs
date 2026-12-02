@@ -158,6 +158,10 @@ pub struct ChatReply {
     provider: String,
     provider_name: String,
     error: Option<String>,
+    /// The provider's own error text, when it sent one. `error` is a code the
+    /// UI can switch on; this is what the provider actually said, so Settings
+    /// can show "the model `x` does not exist" instead of a guess.
+    detail: Option<String>,
 }
 
 #[derive(Serialize, Clone)]
@@ -167,14 +171,52 @@ pub struct UiAction {
     data: serde_json::Value,
 }
 
-fn classify_status(status: u16) -> &'static str {
+/// Status alone is not enough to say what went wrong: Groq answers a retired
+/// model id with 400 `model_not_found`, but it also uses 400 for a bad tool
+/// schema, and 413 for "request too large for model … on tokens per minute" —
+/// which is a rate limit wearing a model's name. Reading the body keeps the
+/// advice honest instead of sending everyone hunting for a model name.
+fn classify_failure(status: u16, body: &str) -> &'static str {
     match status {
         429 => "rate_limited",
         401 | 403 => "invalid_key",
         402 => "insufficient_credit",
+        // Not a model problem: the request is bigger than this tier's TPM.
+        413 => "rate_limited",
         500..=599 => "server_error",
-        _ => "invalid_model",
+        _ => {
+            let lower = body.to_ascii_lowercase();
+            let mentions = |needle: &str| lower.contains(needle);
+            if lower.contains("model")
+                && (mentions("does not exist")
+                    || mentions("not found")
+                    || mentions("decommission")
+                    || mentions("invalid model")
+                    || mentions("no access")
+                    || mentions("not supported"))
+            {
+                "invalid_model"
+            } else if mentions("rate limit") || mentions("tokens per minute") {
+                "rate_limited"
+            } else {
+                "bad_request"
+            }
+        }
     }
+}
+
+/// The provider's message, trimmed to something a settings panel can show.
+fn summarize_provider_error(body: &str) -> String {
+    let parsed = serde_json::from_str::<serde_json::Value>(body).ok();
+    let message = parsed
+        .as_ref()
+        .and_then(|v| v["error"]["message"].as_str())
+        .or_else(|| parsed.as_ref().and_then(|v| v["error"].as_str()))
+        .or_else(|| parsed.as_ref().and_then(|v| v["message"].as_str()))
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .unwrap_or_else(|| body.trim());
+    message.chars().take(240).collect()
 }
 
 /// Emit the UI half of a tool call so `JarvisProvider` can apply it to React
@@ -232,6 +274,7 @@ pub async fn jarvis_chat(
             provider: "groq".into(),
             provider_name: "Groq".into(),
             error: Some("invalid_key".into()),
+            detail: None,
         });
     }
 
@@ -241,6 +284,7 @@ pub async fn jarvis_chat(
         .map_err(|e| e.to_string())?;
 
     let mut last_error = "network_error".to_string();
+    let mut last_detail: Option<String> = None;
     for provider in &ordered {
         let key = match store.keys.get(&provider.id.trim().to_ascii_lowercase()) {
             Some(k) => k.clone(),
@@ -273,17 +317,22 @@ pub async fn jarvis_chat(
             Ok(r) => r,
             Err(_) => {
                 last_error = "network_error".into();
+                last_detail = None;
                 continue;
             }
         };
         if !response.status().is_success() {
-            last_error = classify_status(response.status().as_u16()).to_string();
+            let status = response.status().as_u16();
+            let body = response.text().await.unwrap_or_default();
+            last_error = classify_failure(status, &body).to_string();
+            last_detail = Some(summarize_provider_error(&body)).filter(|s| !s.is_empty());
             continue;
         }
         let data: serde_json::Value = match response.json().await {
             Ok(v) => v,
             Err(_) => {
                 last_error = "server_error".into();
+                last_detail = None;
                 continue;
             }
         };
@@ -321,6 +370,7 @@ pub async fn jarvis_chat(
                 provider.name.clone()
             },
             error: None,
+            detail: None,
         });
     }
 
@@ -335,6 +385,7 @@ pub async fn jarvis_chat(
         provider: fallback_provider,
         provider_name: fallback_name,
         error: Some(last_error),
+        detail: last_detail,
     })
 }
 
@@ -426,6 +477,41 @@ mod tests {
         assert_eq!(parsed.name, "");
         assert_eq!(parsed.priority, 0);
         assert!(parsed.extra_headers.is_empty());
+    }
+
+    /// Groq's answer to a retired id (Llama 3.1/3.3 were shut down on
+    /// 2026-08-16). The body is what proves it is a model problem; the status
+    /// code alone does not.
+    #[test]
+    fn a_retired_model_id_is_reported_as_an_invalid_model() {
+        let body = r#"{"error":{"message":"The model `llama-3.3-70b-versatile` does not exist or you do not have access to it.","type":"invalid_request_error","code":"model_not_found"}}"#;
+        assert_eq!(classify_failure(400, body), "invalid_model");
+        assert_eq!(
+            summarize_provider_error(body),
+            "The model `llama-3.3-70b-versatile` does not exist or you do not have access to it."
+        );
+    }
+
+    /// "Request too large for model … on tokens per minute" is a rate limit,
+    /// not a model name the operator can fix.
+    #[test]
+    fn a_token_per_minute_limit_is_not_blamed_on_the_model() {
+        let body = r#"{"error":{"message":"Request too large for model `openai/gpt-oss-120b` on tokens per minute (TPM): Limit 8000, Requested 12233"}}"#;
+        assert_eq!(classify_failure(413, body), "rate_limited");
+        assert_eq!(classify_failure(429, body), "rate_limited");
+    }
+
+    /// Any other rejected request keeps the provider's words instead of a
+    /// wrong guess about the model.
+    #[test]
+    fn a_bad_request_that_is_not_about_the_model_says_so() {
+        let body = r#"{"error":{"message":"tool_choice must be one of auto, required, none"}}"#;
+        assert_eq!(classify_failure(400, body), "bad_request");
+        assert_eq!(
+            summarize_provider_error("not json"),
+            "not json",
+            "a non-JSON body is still worth showing"
+        );
     }
 
     /// The tool-result round-trip keeps the wire-format key.

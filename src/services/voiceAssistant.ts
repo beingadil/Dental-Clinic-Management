@@ -89,6 +89,8 @@ const buildFallback = (): string => {
       return 'Your AI provider account is out of credit — top it up or switch providers in Settings → Jarvis AI.';
     case 'invalid_model':
       return "That model name isn't accepted by your AI provider. Open Settings → Jarvis AI to pick a supported model, or use the default.";
+    case 'bad_request':
+      return 'Your AI provider rejected that request. Open Settings → Jarvis AI → Test connection to see the reason it gave, or try another provider.';
     case 'server_error':
       return 'The AI provider is having trouble on their end. Try again in a moment.';
     case 'network_error':

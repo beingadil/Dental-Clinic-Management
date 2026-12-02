@@ -33,6 +33,8 @@ export interface AiChatResult {
   provider: AiProviderId;
   providerName: string;
   error: JarvisChatError | null;
+  /** The provider's own error text, when it returned one. */
+  detail?: string | null;
 }
 
 const DEFAULT_PROVIDERS: Omit<AiProviderConfig, 'hasKey'>[] = [
@@ -68,6 +70,38 @@ const DEFAULT_PROVIDERS: Omit<AiProviderConfig, 'hasKey'>[] = [
   },
 ];
 
+/**
+ * Model ids Groq accepts on a free/developer key, most capable first.
+ *
+ * Groq retires ids on short notice: `llama-3.1-8b-instant` and
+ * `llama-3.3-70b-versatile` were shut down on 2026-08-16 and now answer with
+ * `400 model_not_found`, so a build that hardcoded one of them fails every
+ * request with "model not accepted" and no obvious way out.
+ */
+export const GROQ_MODELS = ['openai/gpt-oss-120b', 'openai/gpt-oss-20b', 'qwen/qwen3.8-27b'];
+
+/** Ids a provider has already shut down (see console.groq.com/docs/deprecations). */
+const RETIRED_GROQ_MODELS = new Set([
+  'llama-3.1-8b-instant',
+  'llama-3.3-70b-versatile',
+  'llama3-8b-8192',
+  'llama3-70b-8192',
+  'llama-3.2-1b-preview',
+  'llama-3.2-3b-preview',
+  'llama-3.2-11b-vision-preview',
+  'llama-3.2-90b-vision-preview',
+  'deepseek-r1-distill-llama-70b',
+  'gemma2-9b-it',
+  'mixtral-8x7b-32768',
+  'moonshotai/kimi-k2-instruct-0905',
+  'qwen/qwen3-32b',
+  'qwen/qwen3.6-27b',
+  'meta-llama/llama-4-scout-17b-16e-instruct',
+  'meta-llama/llama-4-maverick-17b-128e-instruct',
+  'groq/compound',
+  'groq/compound-mini',
+]);
+
 /** Settings-only keys. Secrets are deliberately absent from this namespace. */
 const settingsKey = (id: AiProviderId, field: 'enabled' | 'model') => `ds.ai.${id}.${field}`;
 
@@ -93,9 +127,15 @@ const loadProviders = (): Omit<AiProviderConfig, 'hasKey'>[] =>
     const legacyEnabled = p.id === 'groq' && typeof localStorage !== 'undefined'
       ? localStorage.getItem('ds.voice.groq.enabled')
       : null;
+    /* A model id the provider has since shut down is not a preference any
+       more — it is a dead id that fails every request. Drop it and take the
+       default, so an upgrade heals itself instead of asking the operator to
+       discover Groq's current model list. */
+    const retired = p.id === 'groq' && !!storedModel && RETIRED_GROQ_MODELS.has(storedModel.trim());
+    if (retired && typeof localStorage !== 'undefined') localStorage.removeItem(settingsKey(p.id, 'model'));
     return {
       ...p,
-      model: storedModel || p.model,
+      model: retired || !storedModel ? p.model : storedModel,
       enabled: storedEnabled !== null ? storedEnabled === 'true' : legacyEnabled === 'true' || p.enabled,
     };
   });
@@ -105,6 +145,8 @@ purgeLegacySecrets();
 /** Settings only. Key presence is read live below, never cached here. */
 let providers: Omit<AiProviderConfig, 'hasKey'>[] = loadProviders();
 let lastError: AiChatResult['error'] = null;
+/** The provider's own words for that error, so Settings can show them. */
+let lastErrorDetail: string | null = null;
 
 /**
  * Settings plus live key presence.
@@ -148,6 +190,7 @@ export const setProviderBaseUrl = (id: AiProviderId, baseUrl: string) => {
 };
 
 export const getLastError = (): AiChatResult['error'] => lastError;
+export const getLastErrorDetail = (): string | null => lastErrorDetail;
 
 const toRef = (p: Omit<AiProviderConfig, 'hasKey'>): JarvisProviderRef => ({
   id: p.id,
@@ -174,6 +217,7 @@ const mapReply = (reply: Awaited<ReturnType<typeof jarvisChat>>, fallbackName: s
     provider: reply.provider as AiProviderId,
     providerName: reply.provider_name || fallbackName,
     error: reply.error,
+    detail: reply.detail ?? null,
   };
 };
 
@@ -188,10 +232,12 @@ export const testProvider = async (id: AiProviderId): Promise<{ ok: boolean; err
     [],
     { maxTokens: 64, timeoutMs: 15000, temperature: 0 },
   );
-  return result?.error == null && result?.content ? { ok: true, error: null } : { ok: false, error: result?.error ?? lastError };
+  return result?.error == null && result?.content
+    ? { ok: true, error: null }
+    : { ok: false, error: (result?.error ?? lastError) as AiChatResult['error'] };
 };
 
-export const resetLastError = () => { lastError = null; };
+export const resetLastError = () => { lastError = null; lastErrorDetail = null; };
 
 /** Try all enabled providers in priority order. Returns first success. */
 export const aiChatTools = async (
@@ -200,6 +246,7 @@ export const aiChatTools = async (
   opts?: { maxTokens?: number; timeoutMs?: number; temperature?: number; tool_choice?: 'auto' | 'none' | 'any' | 'required' },
 ): Promise<AiChatResult | null> => {
   lastError = null;
+  lastErrorDetail = null;
 
   const ordered = providers
     .filter((p) => p.enabled && hasJarvisKey(p.id))
@@ -226,6 +273,7 @@ export const aiChatTools = async (
     return idleResult('network_error', ordered[0].id, ordered[0].name);
   }
   lastError = result.error;
+  lastErrorDetail = result.detail ?? null;
   return result;
 };
 

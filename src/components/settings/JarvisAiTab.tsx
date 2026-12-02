@@ -25,7 +25,8 @@ import { GlassSelect, StatusChip } from '../common/ui';
 import { useApp } from '../../context/AppContext';
 import {
   getProviders, setProviderKey, setProviderEnabled, setProviderModel,
-  setProviderBaseUrl, testProvider,
+  setProviderBaseUrl, testProvider, getLastErrorDetail, resetLastError,
+  GROQ_MODELS,
   type AiProviderId, type AiChatResult,
 } from '../../services/voiceAiRouter';
 import { hasJarvisKey, loadJarvisKeyPresence, subscribeJarvisAi } from '../../services/jarvisAi';
@@ -37,7 +38,7 @@ import { inverseOf, lastAppliedWrite, useUndoVersion } from '../../services/voic
 const META: Record<AiProviderId, { tagline: string; hint: string; accent: string }> = {
   groq: {
     tagline: 'Fastest tool-calling — recommended primary',
-    hint: 'Free tier is rate-limited (≈8,000 tokens/min). Add OpenRouter below as a fallback.',
+    hint: 'Free tier is rate-limited (≈8,000 tokens/min). Add OpenRouter below as a fallback. Groq retires model ids — the current ones are listed under the Model field.',
     accent: 'from-orange-500/10 to-amber-500/5 border-orange-200',
   },
   openrouter: {
@@ -58,6 +59,7 @@ const ERROR_TEXT: Record<NonNullable<AiChatResult['error']>, string> = {
   network_error: 'Could not reach the provider — check the URL and connection.',
   insufficient_credit: 'Account out of credit — top it up or pick another provider.',
   invalid_model: 'This model is not available — pick another model name.',
+  bad_request: 'The provider rejected this request — the message below says why.',
   server_error: 'The provider is having trouble — try again shortly.',
 };
 
@@ -431,6 +433,7 @@ export const JarvisAiTab: React.FC = () => {
 
   const runTest = async (id: AiProviderId) => {
     setTesting(id);
+    resetLastError();
     setResults((r) => ({ ...r, [id]: undefined }));
     const result = await testProvider(id);
     setResults((r) => ({ ...r, [id]: result }));
@@ -596,6 +599,26 @@ export const JarvisAiTab: React.FC = () => {
                         spellCheck={false}
                         className="w-full h-10 px-3 rounded-xl border border-slate-300 bg-white text-xs font-mono text-slate-900 placeholder:text-slate-400 focus:outline-none focus:ring-2 focus:ring-indigo-500/30 focus:border-indigo-400"
                       />
+                      {p.id === 'groq' && (
+                        <div className="mt-2 flex flex-wrap items-center gap-1.5">
+                          <span className="text-[10px] font-bold uppercase tracking-widest text-slate-400">Supported</span>
+                          {GROQ_MODELS.map((m) => (
+                            <button
+                              key={m}
+                              type="button"
+                              onClick={() => { setProviderModel(p.id, m); refresh(); }}
+                              aria-pressed={p.model === m}
+                              className={`rounded-full border px-2 py-0.5 font-mono text-[10px] cursor-pointer ${
+                                p.model === m
+                                  ? 'border-emerald-300 bg-emerald-50 text-emerald-800'
+                                  : 'border-slate-200 bg-white text-slate-600 hover:bg-slate-50'
+                              }`}
+                            >
+                              {m}
+                            </button>
+                          ))}
+                        </div>
+                      )}
                     </div>
                     {p.id === 'custom' && (
                       <div>
@@ -636,7 +659,12 @@ export const JarvisAiTab: React.FC = () => {
                         : 'border-red-200 bg-red-50 text-red-800'
                     }`}>
                       {result.ok ? <CheckCircle2 className="w-4 h-4 shrink-0" /> : <TriangleAlert className="w-4 h-4 shrink-0" />}
-                      <span>{result.ok ? 'Connected — the model answered.' : ERROR_TEXT[result.error ?? 'network_error']}</span>
+                      <span className="min-w-0">
+                        {result.ok ? 'Connected — the model answered.' : ERROR_TEXT[result.error ?? 'network_error']}
+                        {!result.ok && getLastErrorDetail() && (
+                          <span className="mt-1 block font-normal opacity-80">{getLastErrorDetail()}</span>
+                        )}
+                      </span>
                     </div>
                   )}
                 </div>
