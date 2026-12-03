@@ -1,3 +1,22 @@
+## [2.40.0] - 2026-12-03
+
+### Added
+- **Receipt lists for partially paid invoices.** An invoice with more
+  than one receipt now expands to `Receipt 1`, `Receipt 2`, ... capsule
+  rows; a single-receipt invoice keeps `Paid as`.
+- **Attachment counts on ledger rows.** The ledger screen shows a
+  Paperclip chip per row (opening that receipt's modal), the PDF prints
+  "N attachment(s) on file", and CSV and Excel gain an Attachments column.
+- **CSV and Excel parity with the PDF.** Both exports always carry the
+  CLINIC column plus Paid as, Receipts, Attachments and Settlement,
+  and build totals via an index-based row so column changes cannot
+  shift the money.
+
+### Changed
+- `getLedgerEntries` is memoized per filter scope.
+- The General Ledger screen paginates (50/100/250/All) with a pager in
+  the table footer; totals still cover every row.
+
 ## [2.39.9] - 2026-12-03
 
 ### Added
