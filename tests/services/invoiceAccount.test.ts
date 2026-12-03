@@ -387,15 +387,17 @@ describe('statement account position — period dated opening and closing', () =
       period: over.period,
     });
 
-  it('pins the Mir Dental September statement: 0 + 172,500 − 23,000 − 50,000 = 99,500', () => {
+  it('pins the Mir Dental September statement: 0 + 149,500 − 0 − 50,000 = 99,500', () => {
     const position = buildPeriod({ period: { from: '2026-09-01', to: '2026-09-30' } });
 
     // Opening is a DATE, not today's balance: nothing was posted before
     // September, so the clinic starts at nil — not at 50,000 Cr.
     expect(position.openingBalance).toBe(0);
     expect(position.advanceDeposit).toBe(0);
-    expect(position.invoiceAmount).toBe(172500);
-    expect(position.cashPaid).toBe(23000);
+    // The invoice line is what is STILL TO RECEIVE: 172,500 raised less the
+    // 23,000 that got those invoices down to their outstanding figure.
+    expect(position.invoiceAmount).toBe(149500);
+    expect(position.cashPaid).toBe(0);
     // The deposit is its own receipt line. It is never netted into opening.
     expect(position.advanceReceived).toBe(50000);
     expect(position.advanceApplied).toBe(0);
@@ -433,8 +435,9 @@ describe('statement account position — period dated opening and closing', () =
     // Nothing is brought forward except the pre-system opening balance; the
     // invoices and the receipt are this period's movement, counted once.
     expect(position.openingBalance).toBe(15000);
-    expect(position.invoiceAmount).toBe(10000);
-    expect(position.cashPaid).toBe(5000);
+    // 10,000 raised less the 5,000 received: still to receive.
+    expect(position.invoiceAmount).toBe(5000);
+    expect(position.cashPaid).toBe(0);
     expect(position.closingBalance).toBe(20000);
     // The reported bug: an unbounded start made these the same figure.
     expect(position.openingBalance).not.toBe(position.closingBalance);
@@ -498,16 +501,22 @@ describe('statement account position — period dated opening and closing', () =
       period: { from: '2026-09-01', to: '2026-09-30' },
     });
 
-    // The invoice line follows the tick box…
+    // The invoice line follows the tick box, and it states what is still to
+    // receive on that invoice: 10,000 less the 4,000 received in cash (the
+    // 2,000 advance allocation is a 0/0 memo — the deposit already posted
+    // its credit when it was banked, so netting it here would make this line
+    // disagree with the ledger the closing figure is taken from).
     expect(position.selectionLimited).toBe(true);
-    expect(position.invoiceAmount).toBe(10000);
+    expect(position.invoiceAmount).toBe(6000);
     // …and so do the advance settlements against that invoice.
     expect(position.advanceApplied).toBe(2000);
     // The rest of the block is the clinic's ledger position: opening is the
-    // clinic's 5,000, receipts cover both invoices (4,000 + 9,000) and closing
-    // is the ledger at period end — the figure the General Ledger shows.
+    // clinic's 5,000, and the receipts already netted into the invoice line
+    // are not counted twice — so the rows add up to the ledger's closing.
     expect(position.openingBalance).toBe(5000);
-    expect(position.cashPaid).toBe(13000);
+    // Only the ticked invoice's 4,000 is netted into the invoice line; the
+    // unticked invoice's 9,000 receipt is still this period's money.
+    expect(position.cashPaid).toBe(9000);
     expect(position.closingBalance).toBe(11000);
     expect(position.closingBalance).not.toBe(4000);
   });
@@ -547,8 +556,9 @@ describe('statement account position — period dated opening and closing', () =
 
     expect(position.selectionLimited).toBe(false);
     expect(position.openingBalance).toBe(5000);
-    expect(position.invoiceAmount).toBe(19000);
-    expect(position.cashPaid).toBe(13000);
+    // 19,000 raised less the 13,000 received on both invoices.
+    expect(position.invoiceAmount).toBe(6000);
+    expect(position.cashPaid).toBe(0);
     expect(position.closingBalance).toBe(11000);
   });
 
@@ -655,7 +665,7 @@ describe('statement account position — period dated opening and closing', () =
       period: { from: '2026-09-01', to: '2026-09-30' },
       invoices: [...mirInvoices(), later],
     });
-    expect(september.invoiceAmount).toBe(172500);
+    expect(september.invoiceAmount).toBe(149500);
     expect(september.closingBalance).toBe(99500);
 
     const october = buildPeriod({
@@ -663,8 +673,10 @@ describe('statement account position — period dated opening and closing', () =
       invoices: [...mirInvoices(), later],
     });
     expect(october.openingBalance).toBe(99500);
-    expect(october.invoiceAmount).toBe(50000);
-    expect(october.cashPaid).toBe(20000);
+    // The October invoice less the 20,000 received on it in October; the
+    // September invoice is not this period's invoice line.
+    expect(october.invoiceAmount).toBe(30000);
+    expect(october.cashPaid).toBe(0);
     expect(october.closingBalance).toBe(129500);
   });
 
@@ -702,10 +714,21 @@ describe('statement account position — period dated opening and closing', () =
       ],
     });
 
-    expect(position.creditNotes).toBe(5000);
+    // The credit note is inside the invoice line (it reduced what is still to
+    // receive on that invoice), so it is not printed a second time.
+    expect(position.invoiceAmount).toBe(144500);
+    expect(position.creditNotes).toBe(0);
     expect(position.debitNotes).toBe(2000);
     // 172,500 − 23,000 − 50,000 − 5,000 + 2,000
     expect(position.closingBalance).toBe(96500);
+    expect(
+      position.openingBalance +
+        position.invoiceAmount -
+        position.cashPaid -
+        position.advanceReceived -
+        position.creditNotes +
+        position.debitNotes,
+    ).toBe(position.closingBalance);
   });
 
   it('treats an advance application as a 0/0 memo and shrinks the wallet', () => {

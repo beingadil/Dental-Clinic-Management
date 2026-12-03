@@ -92,7 +92,11 @@ export const PrintInvoicesView: React.FC = () => {
   const [to, setTo] = useState<string>(() => todayISO());
   const [excluded, setExcluded] = useState<string[]>([]);
   const [listSearch, setListSearch] = useState('');
-  const [statusFilter, setStatusFilter] = useState<'all' | InvoiceSettlementState>('all');
+  /* Two or more states at once: an operator chasing money wants the PARTLY
+     paid and the untouched rows in one batch, and a single-choice tab made
+     that take two prints. An empty list is "All"; ticking a state adds it,
+     and ticking it again removes it. */
+  const [statusFilters, setStatusFilters] = useState<InvoiceSettlementState[]>([]);
   /* The invoice list lives behind a dropdown: picking the clinic and the
      period happens in the band above, and the rows only need to be visible
      while invoices are actually being ticked. It is ALWAYS collapsible — the
@@ -210,10 +214,10 @@ export const PrintInvoicesView: React.FC = () => {
     () =>
       periodInvoices.filter(
         (inv) =>
-          (statusFilter === 'all' || invoiceSettlementStatus(inv) === statusFilter) &&
+          (statusFilters.length === 0 || statusFilters.includes(invoiceSettlementStatus(inv))) &&
           !excluded.includes(inv.id),
       ),
-    [periodInvoices, statusFilter, excluded],
+    [periodInvoices, statusFilters, excluded],
   );
 
   /* The rows list every invoice in the tab, ticked or not — an unticked row
@@ -222,13 +226,13 @@ export const PrintInvoicesView: React.FC = () => {
   const visibleInvoices = useMemo(() => {
     const q = listSearch.trim().toLowerCase();
     return periodInvoices.filter((inv) => {
-      if (statusFilter !== 'all' && invoiceSettlementStatus(inv) !== statusFilter) return false;
+      if (statusFilters.length > 0 && !statusFilters.includes(invoiceSettlementStatus(inv))) return false;
       if (!q) return true;
       return [inv.invoice_number, inv.case_number, inv.patient_name, inv.doctor_name]
         .filter(Boolean)
         .some((v) => String(v).toLowerCase().includes(q));
     });
-  }, [periodInvoices, listSearch, statusFilter]);
+  }, [periodInvoices, listSearch, statusFilters]);
 
   const selectedTotal = selected.reduce((sum, inv) => sum + invoiceBalanceDue(inv), 0);
 
@@ -328,7 +332,15 @@ export const PrintInvoicesView: React.FC = () => {
     void printCurrentDocument();
   };
 
-  const statusOptions: ('all' | InvoiceSettlementState)[] = ['all', 'unpaid', 'partial', 'paid'];
+  /* The three states are independent toggles, so any pair or all three can
+     be shown at once; `All` is the empty selection. `Unpaid/Partial` is the
+     money-chasing pair in ONE click, beside the three states — an operator
+     chasing money wants the part-paid and the untouched rows together, and
+     ticking two tabs one after the other is the same request with an extra
+     click (and an empty batch in between). */
+  const OPEN_BOTH: InvoiceSettlementState[] = ['unpaid', 'partial'];
+  const openBothOn = OPEN_BOTH.every((s) => statusFilters.includes(s));
+  const statusFilterLabel = statusFilters.map((s) => STATUS_META[s].label).join(' + ');
   const paperLabel = printSettings.paper === 'letter' ? 'Letter' : 'A4';
 
   const sheetPx = printSettings.paper === 'letter' ? SHEET_PX.letter : SHEET_PX.a4;
@@ -460,21 +472,53 @@ export const PrintInvoicesView: React.FC = () => {
             role="group"
             aria-label="Filter by payment status"
           >
-            {statusOptions.map((s) => {
-              const active = statusFilter === s;
+            {(['all', 'unpaid', 'partial', 'open_both', 'paid'] as const).map((id) => {
+              const active =
+                id === 'all'
+                  ? statusFilters.length === 0
+                  : id === 'open_both'
+                  ? openBothOn
+                  : statusFilters.includes(id);
               return (
                 <button
-                  key={s}
+                  key={id}
                   type="button"
-                  onClick={() => setStatusFilter(s)}
+                  onClick={() =>
+                    setStatusFilters((prev) => {
+                      if (id === 'all') return [];
+                      if (id === 'open_both') {
+                        const bothOn = OPEN_BOTH.every((s) => prev.includes(s));
+                        return bothOn
+                          ? prev.filter((s) => !OPEN_BOTH.includes(s))
+                          : Array.from(new Set([...prev, ...OPEN_BOTH]));
+                      }
+                      /* One state at a time, REPLACED: clicking a second tab
+                         used to combine with the first, so "Unpaid" then
+                         "Paid" printed both and the operator could not tell
+                         which reading they were looking at. Pressing the same
+                         tab again clears it. */
+                      return prev.length === 1 && prev[0] === id ? [] : [id];
+                    })
+                  }
                   aria-pressed={active}
-                  className={`cursor-pointer rounded-[6px] px-2.5 py-1 text-[11px] font-semibold transition-colors ${
+                  title={
+                    id === 'all'
+                      ? 'Show every invoice in the period'
+                      : id === 'open_both'
+                      ? 'Put the partly paid and the untouched invoices in one batch'
+                      : `Add or remove ${STATUS_META[id].label} invoices from this batch`
+                  }
+                  className={`cursor-pointer whitespace-nowrap rounded-[6px] px-2.5 py-1 text-[11px] font-semibold transition-colors ${
                     active
                       ? 'bg-ds-surface text-ds-ink shadow-2xs'
                       : 'text-ds-muted hover:text-ds-ink'
                   }`}
                 >
-                  {s === 'all' ? 'All' : STATUS_META[s].label}
+                  {id === 'all'
+                    ? 'All'
+                    : id === 'open_both'
+                    ? 'Unpaid/Partial'
+                    : STATUS_META[id].label}
                 </button>
               );
             })}
@@ -543,7 +587,7 @@ export const PrintInvoicesView: React.FC = () => {
                 type="button"
                 onClick={() => {
                   setListSearch('');
-                  setStatusFilter('all');
+                  setStatusFilters([]);
                 }}
                 className="mt-3 cursor-pointer rounded-lg border border-ds-line bg-ds-surface px-3 py-1.5 text-[11px] font-semibold text-ds-ink transition-colors hover:bg-ds-sunken"
               >
@@ -638,7 +682,7 @@ export const PrintInvoicesView: React.FC = () => {
           <p className="text-[11px] font-semibold text-ds-body" aria-live="polite">
             <span className="font-mono font-bold text-ds-ink">{selected.length}</span> of{' '}
             {periodInvoices.length} invoice{periodInvoices.length === 1 ? '' : 's'}
-            {statusFilter !== 'all' ? ` (${STATUS_META[statusFilter].label})` : ''} ·{' '}
+            {statusFilters.length > 0 ? ` (${statusFilterLabel})` : ''} ·{' '}
             <span className="font-mono font-bold text-ds-ink">{formatPKR(selectedTotal)}</span> balance due
           </p>
           <button
@@ -835,9 +879,9 @@ export const PrintInvoicesView: React.FC = () => {
                   <div className="py-20 text-center">
                     <FileSpreadsheet className="mx-auto mb-2 h-6 w-6 text-slate-300" />
                     <p className="text-xs font-semibold text-slate-500">
-                      {statusFilter === 'all'
+                      {statusFilters.length === 0
                         ? 'Nothing selected — tick at least one invoice to see the statement.'
-                        : `No ${STATUS_META[statusFilter].label} invoice is in this batch — the ${STATUS_META[statusFilter].label} tab filters the statement. Pick All to print the others.`}
+                        : `No ${statusFilterLabel} invoice is in this batch — the ${statusFilterLabel} filter picks the statement. Pick All to print the others.`}
                     </p>
                   </div>
                 </div>

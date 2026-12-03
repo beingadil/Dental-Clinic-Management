@@ -74,6 +74,20 @@ describe('rowHeightPx', () => {
     expect(rowHeightPx(invoice('a', { case_id: 'c1' }), [bareCase('c1')])).toBe(ROW_PX_BARE);
   });
 
+  it('charges the struck total a partly paid invoice prints under its shortfall', () => {
+    const unpaid = invoice('a', { final_amount: 10000 });
+    const partial = invoice('b', { final_amount: 10000, amount_paid: 4000 });
+    const settled = invoice('c', { final_amount: 10000, amount_paid: 10000 });
+
+    expect(rowHeightPx(unpaid, [])).toBe(ROW_PX_BARE);
+    // The amount cell carries the shortfall on one line and the struck total
+    // on the next, so the row pays for that second line — unpriced, it printed
+    // past the bottom of a sheet the paginator had filled completely.
+    expect(rowHeightPx(partial, [])).toBe(ROW_PX_BARE + 12);
+    // A settled invoice has nothing left to receive and prints no second line.
+    expect(rowHeightPx(settled, [])).toBe(ROW_PX_BARE);
+  });
+
   it('charges a linked case one detail line for its first line of text', () => {
     // Written relative to the constants so the measured heights stay visible.
     expect(rowHeightPx(invoice('a', { case_id: 'c1' }), [detailedCase('c1')])).toBe(

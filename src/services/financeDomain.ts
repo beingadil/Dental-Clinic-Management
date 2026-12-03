@@ -119,6 +119,28 @@ export const invoiceSettlementStatus = (invoice: {
 }): InvoiceSettlementState => settlementStateFrom(invoiceBalanceDue(invoice), invoice.amount_paid || 0);
 
 /**
+ * What a PARTLY paid invoice still has to receive: its shortfall, or 0.
+ *
+ * The statement prints both figures in the amount cell for such an invoice —
+ * the full total struck through and this one beside it — so the true total
+ * stays on the paper (the rows still add up to "invoices this period") while
+ * the clinic can see what is actually still coming.
+ *
+ * One predicate because the sheet prints these two figures and the paginator
+ * prices the cell they print in. A settled invoice is left out (nothing is
+ * still to receive) and so is an untouched one (its total is the whole
+ * story, and no struck figure would be true).
+ */
+export const partlyPaidAmount = (invoice: {
+  final_amount?: number;
+  amount_paid?: number;
+  credit_notes_total?: number;
+}): number => {
+  const due = invoiceBalanceDue(invoice);
+  return due > 0 && (invoice.amount_paid || 0) > 0 ? due : 0;
+};
+
+/**
  * The settlement PILL printed UNDER a ledger row's case capsule — the paper's
  * form of the on-screen Paid / Partial / Unpaid chip.
  *

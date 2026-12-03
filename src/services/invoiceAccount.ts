@@ -468,16 +468,69 @@ export const buildStatementAccountPosition = ({
     : sumPostings(postings, (posting) => posting.type === 'opening');
   const closingBalance = sumPostings(postings, (posting) => !to || posting.day <= to);
 
-  const invoiceAmount = sumType(
-    postings,
-    'invoice',
-    (posting) =>
-      inPeriod(posting) &&
-      (selectedSet === null || selectedSet.has(posting.invoiceId || '')),
+  /* The invoice line states what is STILL TO RECEIVE on the ticked invoices,
+     not the amount they were raised for. The screen's footer already reports
+     exactly that as "balance due", and a 30,000 invoice with 23,500 received
+     printed 30,000 beside a closing balance of 6,500 — two readings of one
+     period that did not add up, and the reader had to do the subtraction
+     themselves to see what was still coming.
+
+     Only the PERIOD'S own money is netted. A receipt banked after `to` belongs
+     to a later statement, and an advance allocation is a 0/0 memo (the deposit
+     posted its credit when it was received); netting either here made the
+     invoice line disagree with the ledger the closing figure is taken from. */
+  const selection = (invoiceId?: string) =>
+    selectedSet === null || selectedSet.has(invoiceId || '');
+  const selectedInvoiceRows = (invoices || []).filter((inv) => {
+    if (inv.lab_id !== labId || !selection(inv.id)) return false;
+    const day = invoiceDayOf(inv);
+    if (from && day < from) return false;
+    if (to && day > to) return false;
+    return true;
+  });
+  const receiptsOnInvoice = (inv: Invoice) =>
+    roundMoney(
+      (inv.payments || []).reduce((sum, payment) => {
+        if (isAllocation(payment)) return sum;
+        const day = paymentDayOf(payment, inv);
+        if (from && day < from) return sum;
+        if (to && day > to) return sum;
+        return sum + (payment.amount || 0);
+      }, 0),
+    );
+  const notesOnInvoice = (inv: Invoice) =>
+    sumType(
+      postings,
+      'credit_note',
+      (posting) => posting.invoiceId === inv.id && inPeriod(posting),
+    );
+  const invoiceAmount = roundMoney(
+    selectedInvoiceRows.reduce(
+      (sum, inv) =>
+        sum + (inv.final_amount || 0) - receiptsOnInvoice(inv) - notesOnInvoice(inv),
+      0,
+    ),
   );
-  const cashPaid = sumType(postings, 'payment', inPeriod);
+
+  /* That money is already inside the invoice line above, so it is not counted
+     a second time on its own line — without this the block netted the same
+     cash twice and its rows no longer added up to the closing balance, which
+     stays the ledger's own figure. */
+  const receiptsOnSelection = roundMoney(
+    selectedInvoiceRows.reduce((sum, inv) => sum + receiptsOnInvoice(inv), 0),
+  );
+  const cashPaid = roundMoney(
+    sumType(postings, 'payment', inPeriod) - receiptsOnSelection,
+  );
   const advanceReceived = sumType(postings, 'advance', inPeriod);
-  const creditNotes = sumType(postings, 'credit_note', inPeriod);
+  const creditNotes = roundMoney(
+    sumType(postings, 'credit_note', inPeriod) -
+      sumType(
+        postings,
+        'credit_note',
+        (posting) => inPeriod(posting) && selection(posting.invoiceId),
+      ),
+  );
   const debitNotes = sumType(postings, 'debit_note', inPeriod);
 
   /* Applications are 0/0 memos, but the reader still needs to know how much of

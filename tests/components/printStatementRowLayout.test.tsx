@@ -112,6 +112,44 @@ describe('printed statement rows', () => {
     expect(within(unpaidRow).getByText('Unpaid').className).toContain('text-rose-700');
   });
 
+  it('prints a partly paid invoice’s shortfall with its struck-through total', () => {
+    const partial = makeInvoice({
+      id: 'inv-partial',
+      final_amount: 10000,
+      amount_paid: 4000,
+      payment_status: 'partial',
+    });
+    const unpaid = makeInvoice({ id: 'inv-unpaid', invoice_number: 'INV-0002' });
+    const paid = makeInvoice({
+      id: 'inv-paid',
+      invoice_number: 'INV-0003',
+      amount_paid: 8000,
+      payment_status: 'paid',
+    });
+
+    const { container } = renderStatement([partial, unpaid, paid]);
+    const [partialRow, unpaidRow, paidRow] = bodyRows(container);
+    // Columns: Sr, Date, Invoice #, Case, Price, Units, Total, Paid.
+    const cells = (row: HTMLTableRowElement) => within(row).getAllByRole('cell');
+
+    // The amount cell carries BOTH figures: what is still coming, and the
+    // invoice's own total struck through — so the true total stays on the paper
+    // and the rows still add up to "Invoices this period".
+    const partialTotal = cells(partialRow)[6];
+    expect(within(partialTotal).getByText('PKR 6,000').className).toContain('text-amber-700');
+    const struck = within(partialTotal).getByText('PKR 10,000');
+    expect(struck.className).toContain('line-through');
+
+    // Untouched and settled invoices state their own amount, with nothing struck.
+    expect(cells(unpaidRow)[6].textContent).toBe('PKR 8,000');
+    expect(cells(paidRow)[6].textContent).toBe('PKR 8,000');
+
+    // The status word is still the plain settlement label.
+    expect(cells(partialRow)[7].textContent).toBe('Partial');
+    expect(cells(unpaidRow)[7].textContent).toBe('Unpaid');
+    expect(cells(paidRow)[7].textContent).toBe('Paid');
+  });
+
   it('prints credit / debit notes only when their own section is ticked', () => {
     const notes = position({ creditNotes: 1500, debitNotes: 500, closingBalance: 9000 });
 

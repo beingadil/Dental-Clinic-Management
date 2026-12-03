@@ -1,5 +1,6 @@
 import {
   invoiceBalanceDue,
+  partlyPaidAmount,
   settlementStateFrom,
   SETTLEMENT_LABEL,
   type InvoiceSettlementState,
@@ -963,6 +964,14 @@ export const PrintDocument: React.FC<PrintDocumentProps> = ({
                     : inv.final_amount;
                   const serial = serialByInvoiceId.get(inv.id) ?? statementInvoices.indexOf(inv) + 1;
                   const settlement = invoiceStatus(invoiceBalanceDue(inv), inv.amount_paid);
+                  /* What a partly paid invoice still has to receive. It prints
+                     in the amount cell BESIDE the struck-through total, so the
+                     full figure stays on the paper — the rows still add up to
+                     "Invoices this period" — while the money actually still
+                     coming is what the eye lands on. 0 for settled and
+                     untouched invoices, from the same rule the paginator
+                     prices this cell with. */
+                  const waiting = partlyPaidAmount(inv);
                   return (
                   /* `py-0.5`, not `py-1`: 4px of vertical padding per cell is
                      8px of dead height on a row whose text box is 13px, and a
@@ -1014,7 +1023,28 @@ export const PrintDocument: React.FC<PrintDocumentProps> = ({
                     </td>
                     <td className="border border-slate-400 px-2 py-0.5 text-right align-top">{money(pricePerUnit)}</td>
                     <td className="border border-slate-400 px-2 py-0.5 text-right align-top">{units}</td>
-                    <td className="border border-slate-400 px-2 py-0.5 text-right align-top font-bold">{money(inv.final_amount)}</td>
+                    <td className="border border-slate-400 px-2 py-0.5 text-right align-top font-bold">
+                      {waiting > 0 ? (
+                        <>
+                          {/* Both lines are one printed line each, so the row
+                              is exactly the two lines the paginator prices.
+                              Without `whitespace-nowrap` a big amount wrapped
+                              in the 12% column and printed a THIRD line the
+                              sheet had never budgeted, pushing rows off the
+                              bottom of the paper. */}
+                          <span className="block whitespace-nowrap tabular-nums text-amber-700">
+                            {money(waiting)}
+                          </span>
+                          {/* The total it is still part of, struck: the figure
+                              is not what is coming, and neither is it gone. */}
+                          <span className="block whitespace-nowrap tabular-nums text-[9px] leading-tight font-semibold text-slate-400 line-through">
+                            {money(inv.final_amount)}
+                          </span>
+                        </>
+                      ) : (
+                        money(inv.final_amount)
+                      )}
+                    </td>
                     {/* Status is coloured on the preview the same way the
                         screen reads it: paid green, part paid amber, unpaid
                         rose — so a glance down the Paid column finds the open

@@ -170,7 +170,7 @@ describe('Print Invoices period follows the booking day', () => {
     expect(within(row).queryByText(TODAY)).toBeNull();
   });
 
-  it('prints exactly the invoices the status tab shows: All, Unpaid, Partial, Paid', () => {
+  it('prints exactly the invoices the status tabs show — one state, or two at once', () => {
     store.invoices = [
       mkInvoice({ id: 'inv-unpaid', invoice_number: 'INV-0801' }),
       mkInvoice({
@@ -207,16 +207,32 @@ describe('Print Invoices period follows the booking day', () => {
     expect(paper()).not.toContain('INV-0803');
 
     // Partial: only the part-paid invoice.
+    tab('All');
     tab('Partial');
     expect(paper()).toContain('INV-0803');
     expect(paper()).not.toContain('INV-0801');
     expect(paper()).not.toContain('INV-0802');
 
     // Unpaid: only the untouched invoice.
+    tab('All');
     tab('Unpaid');
     expect(paper()).toContain('INV-0801');
     expect(paper()).not.toContain('INV-0802');
     expect(paper()).not.toContain('INV-0803');
+
+    // Partial AND unpaid in one click: the two open states both print, so a
+    // clinic chasing money does not need two statements for the same period.
+    tab('Unpaid/Partial');
+    expect(paper()).toContain('INV-0801');
+    expect(paper()).toContain('INV-0803');
+    expect(paper()).not.toContain('INV-0802');
+    expect(container.textContent).toContain('2 of 3 invoices (Unpaid + Partial)');
+
+    // The pair is a toggle too: pressing it again closes both.
+    tab('Unpaid/Partial');
+    expect(paper()).toContain('INV-0801');
+    expect(paper()).toContain('INV-0802');
+    expect(paper()).toContain('INV-0803');
 
     // All: everything in the period comes back.
     tab('All');

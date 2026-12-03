@@ -1,5 +1,6 @@
 import { Invoice, DentalCase } from '../types';
 import type { InvoiceAccountPosition } from './invoiceAccount';
+import { partlyPaidAmount } from './financeDomain';
 import {
   caseDetailInlineText,
   findCaseForInvoice,
@@ -197,6 +198,16 @@ const FONT_SCALE: Record<string, number> = {
 };
 
 /**
+ * The struck-through total printed under a partly paid invoice's shortfall.
+ *
+ * MEASURED at 12px: a 9px line at `leading-tight` is ~11px, and the cell's
+ * 2px padding is already inside ROW_PX_BARE. The cell is `table-fixed` at 12%
+ * of the printable width, so the figure itself never wraps — the struck total
+ * is a single line whatever the amount.
+ */
+const AMOUNT_NOTE_LINE_PX = 12;
+
+/**
  * Rendered height of one invoice row, in CSS pixels at 100% zoom.
  *
  * The cell's text comes from `caseDetailInlineText` with STATEMENT_DETAIL_OMIT —
@@ -209,14 +220,24 @@ const FONT_SCALE: Record<string, number> = {
  */
 export const rowHeightPx = (inv: Invoice, cases: DentalCase[]): number => {
   const linked = findCaseForInvoice(inv, cases);
-  if (!linked) return ROW_PX_BARE;
-  const text = caseDetailInlineText(linked, { omit: STATEMENT_DETAIL_OMIT });
-  if (!text) return ROW_PX_BARE;
-  const lines = Math.min(
-    MAX_DETAIL_LINES,
-    Math.max(1, Math.ceil(text.length / DETAIL_CHARS_PER_LINE)),
-  );
-  return ROW_PX_BARE + DETAIL_LINE_PX * lines;
+  const text = linked
+    ? caseDetailInlineText(linked, { omit: STATEMENT_DETAIL_OMIT })
+    : '';
+  const lines = text
+    ? Math.min(
+        MAX_DETAIL_LINES,
+        Math.max(1, Math.ceil(text.length / DETAIL_CHARS_PER_LINE)),
+      )
+    : 0;
+  const detailPx = ROW_PX_BARE + DETAIL_LINE_PX * lines;
+
+  /* A partly paid invoice prints what is still to receive ABOVE its struck
+     total in the amount cell. That cell is its own column, so the row is as
+     tall as the TALLER of the two — never the sum of them. Unpriced, the
+     second line would print past the bottom of a sheet the paginator had
+     filled to the brim. */
+  if (!partlyPaidAmount(inv)) return detailPx;
+  return Math.max(detailPx, ROW_PX_BARE + AMOUNT_NOTE_LINE_PX);
 };
 
 /** Zoom factor for a font-scale setting. */
