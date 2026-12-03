@@ -56,6 +56,8 @@ export const PRINT_SECTIONS: Record<DocumentKind, PrintSectionDef[]> = {
     { id: 'openingBalance', label: 'Opening balance', hint: 'Brought forward incl. advance held (b/f)' },
     { id: 'invoiceAmount', label: 'This invoice amount', hint: 'Amount billed on this invoice' },
     { id: 'cashPaid', label: 'Paid (cash / bank)', hint: 'Cash, bank & cheque received' },
+    { id: 'creditNotes', label: 'Credit notes', hint: 'Credit notes posted (non-cash)' },
+    { id: 'debitNotes', label: 'Debit notes', hint: 'Debit adjustments posted (non-cash)' },
     { id: 'closingBalance', label: 'Closing balance', hint: 'Carried forward (c/f)' },
     { id: 'paymentHistory', label: 'Payment history', hint: 'Recorded payments (hidden when none)' },
     { id: 'bank', label: 'Bank payment details', hint: 'From Settings > Branding' },
@@ -81,6 +83,8 @@ export const PRINT_SECTIONS: Record<DocumentKind, PrintSectionDef[]> = {
     { id: 'openingBalance', label: 'Opening balance', hint: 'Brought forward incl. advance held (b/f)' },
     { id: 'invoiceAmount', label: 'This period’s invoices', hint: 'Invoices raised in the period' },
     { id: 'cashPaid', label: 'Paid (cash / bank)', hint: 'Cash, bank & cheque received in the period' },
+    { id: 'creditNotes', label: 'Credit notes', hint: 'Credit notes posted in the period (non-cash)' },
+    { id: 'debitNotes', label: 'Debit notes', hint: 'Debit adjustments posted in the period (non-cash)' },
     { id: 'closingBalance', label: 'Closing balance', hint: 'Carried forward (c/f)' },
     { id: 'bank', label: 'Bank payment details', hint: 'Closing page · edited on the print screen' },
     { id: 'footer', label: 'Page footer', hint: 'Contact line' },
@@ -137,6 +141,10 @@ const AccountBalanceBlock: React.FC<{
   rows: string[];
 }> = ({ position, amountLabel, paidLabel, appliedNote, heldNote, rows }) => {
   const show = (id: string) => rows.includes(id);
+  /* Credit and debit notes are their own tickable rows in the section bar.
+     They used to follow `closingBalance`, so a sheet with just the closing
+     row ticked still printed a "Credit Notes" line, a "Debit Notes" line, or
+     both — figures the operator had deliberately switched off. */
   if (!ACCOUNT_BALANCE_ROWS.some((row) => rows.includes(row))) return null;
   return (
     <div className="mb-4 flex justify-end">
@@ -190,7 +198,7 @@ const AccountBalanceBlock: React.FC<{
                 </td>
               </tr>
             )}
-            {show('closingBalance') && position.creditNotes > 0 && (
+            {show('creditNotes') && position.creditNotes > 0 && (
               <tr className="border border-slate-300">
                 <td className="px-3 py-1 text-slate-600">Credit Notes</td>
                 <td className="whitespace-nowrap px-3 py-1 text-right text-ink-success">
@@ -198,7 +206,7 @@ const AccountBalanceBlock: React.FC<{
                 </td>
               </tr>
             )}
-            {show('closingBalance') && (position.debitNotes || 0) > 0 && (
+            {show('debitNotes') && (position.debitNotes || 0) > 0 && (
               <tr className="border border-slate-300">
                 <td className="px-3 py-1 text-slate-600">Debit Notes</td>
                 <td className="whitespace-nowrap px-3 py-1 text-right">
@@ -222,12 +230,7 @@ const AccountBalanceBlock: React.FC<{
             )}
           </tbody>
         </table>
-        {position.selectionScope ? (
-          <p className="mt-1 text-[8px] leading-snug text-slate-500">
-            Covers only the invoices ticked to print, and the payments, advance settlements
-            and notes applied to them.
-          </p>
-        ) : position.selectionLimited ? (
+        {position.selectionLimited ? (
           <p className="mt-1 text-[8px] leading-snug text-slate-500">
             The invoice line covers only the invoices selected to print; opening, cash and
             closing balances still cover this period in full.
@@ -466,6 +469,9 @@ export const PrintDocument: React.FC<PrintDocumentProps> = ({
   /* The balance block must total the whole run even when the table is split
      across sheets, so it sums `balanceInvoices` when the caller supplies it. */
   const balanceRows = balanceInvoices ?? statementInvoices;
+  /* The printed serial numbers the WHOLE run, so a batch split across sheets
+     numbers 1…n continuously instead of restarting on every page. */
+  const serialByInvoiceId = new Map(balanceRows.map((row, index) => [row.id, index + 1]));
   const balanceCases = balanceRows.reduce((s, i) => s + (i.final_amount || 0), 0);
   const balancePaid = balanceRows.reduce((s, i) => s + (i.amount_paid || 0), 0);
   const balanceDue = balanceRows.reduce((s, i) => s + invoiceBalanceDue(i), 0);
@@ -900,12 +906,13 @@ export const PrintDocument: React.FC<PrintDocumentProps> = ({
                takes the remainder and drives the detail-line count. */
             <table className="w-full table-fixed border-collapse text-[11px] mb-4">
               <colgroup>
-                <col style={{ width: '13%' }} />
+                <col style={{ width: '4%' }} />
                 <col style={{ width: '12%' }} />
+                <col style={{ width: '11%' }} />
                 <col style={{ width: '35%' }} />
-                <col style={{ width: '12%' }} />
+                <col style={{ width: '11%' }} />
                 <col style={{ width: '6%' }} />
-                <col style={{ width: '13%' }} />
+                <col style={{ width: '12%' }} />
                 <col style={{ width: '9%' }} />
               </colgroup>
               <thead>
@@ -917,8 +924,11 @@ export const PrintDocument: React.FC<PrintDocumentProps> = ({
                       only when the invoice has no resolvable case at all —
                       otherwise the column would be blank for exactly the rows a
                       clinic most needs to chase. */}
-                  {['Date', 'Invoice #', 'Case', 'Price', 'Units', 'Total', 'Paid'].map((h) => (
-                    <th key={h} className={h === 'Paid' ? 'border border-slate-400 bg-slate-100 px-2 py-0.5 text-center font-bold' : 'border border-slate-400 bg-slate-100 px-2 py-0.5 text-left font-bold'} style={{ backgroundColor: '#f1f5f9', color: '#0f172a' }}>{h}</th>
+                  {/* `Sr` numbers the run, not the sheet: the serial comes from
+                      the whole selection so page 2 continues 21, 22, … rather
+                      than restarting at 1 on every continued sheet. */}
+                  {['Sr', 'Date', 'Invoice #', 'Case', 'Price', 'Units', 'Total', 'Paid'].map((h) => (
+                    <th key={h} className={h === 'Paid' || h === 'Sr' ? 'border border-slate-400 bg-slate-100 px-2 py-0.5 text-center font-bold' : 'border border-slate-400 bg-slate-100 px-2 py-0.5 text-left font-bold'} style={{ backgroundColor: '#f1f5f9', color: '#0f172a' }}>{h}</th>
                   ))}
                 </tr>
               </thead>
@@ -951,6 +961,8 @@ export const PrintDocument: React.FC<PrintDocumentProps> = ({
                   const pricePerUnit = linkedCase && units > 0
                     ? linkedCase.price / units
                     : inv.final_amount;
+                  const serial = serialByInvoiceId.get(inv.id) ?? statementInvoices.indexOf(inv) + 1;
+                  const settlement = invoiceStatus(invoiceBalanceDue(inv), inv.amount_paid);
                   return (
                   /* `py-0.5`, not `py-1`: 4px of vertical padding per cell is
                      8px of dead height on a row whose text box is 13px, and a
@@ -960,6 +972,9 @@ export const PrintDocument: React.FC<PrintDocumentProps> = ({
                      has to start a new one. statementPagination.ROW_PX_BARE is
                      measured from THIS markup. */
                   <tr key={inv.id}>
+                    <td className="border border-slate-400 px-1 py-0.5 text-center align-top font-semibold tabular-nums">
+                      {serial}
+                    </td>
                     {/* Date leads the row. The operator reads a statement as
                         "what arrived, when", so the day the work came in sits
                         left of the invoice number rather than second to it.
@@ -1000,22 +1015,29 @@ export const PrintDocument: React.FC<PrintDocumentProps> = ({
                     <td className="border border-slate-400 px-2 py-0.5 text-right align-top">{money(pricePerUnit)}</td>
                     <td className="border border-slate-400 px-2 py-0.5 text-right align-top">{units}</td>
                     <td className="border border-slate-400 px-2 py-0.5 text-right align-top font-bold">{money(inv.final_amount)}</td>
-                    <td className="border border-slate-400 px-2 py-0.5 align-top font-semibold">
-                      {invoiceStatus(invoiceBalanceDue(inv), inv.amount_paid).label}
+                    {/* Status is coloured on the preview the same way the
+                        screen reads it: paid green, part paid amber, unpaid
+                        rose — so a glance down the Paid column finds the open
+                        rows without reading every word. */}
+                    <td className="border border-slate-400 px-2 py-0.5 align-top">
+                      <span className={settlement.className}>{settlement.label}</span>
                     </td>
                   </tr>
                   );
                 })}
                 {statementInvoices.length === 0 && (
-                  <tr><td colSpan={7} className="border border-slate-400 px-2 py-4 text-center italic text-slate-500">No invoices in this period.</td></tr>
+                  <tr><td colSpan={8} className="border border-slate-400 px-2 py-4 text-center italic text-slate-500">No invoices in this period.</td></tr>
                 )}
               </tbody>
             </table>
           )}
+          {/* A statement's block is the clinic's whole ledger position for the
+              period, even when only one invoice was ticked to print — so the
+              amount row never narrows to "This Invoice". */}
           {anyAccountBalanceRow(sections) && showBalance && accountPosition && (
             <AccountBalanceBlock
               position={accountPosition}
-              amountLabel={balanceRows.length === 1 ? 'This Invoice' : 'Invoices this period'}
+              amountLabel="Invoices this period"
               paidLabel="Receipts this period"
               appliedNote="of the selected invoices was settled from advance deposits."
               heldNote="these invoices"

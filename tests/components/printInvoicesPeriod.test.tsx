@@ -226,7 +226,7 @@ describe('Print Invoices period follows the booking day', () => {
     expect(container.textContent).toContain('3 of 3 invoices');
   });
 
-  it('says so on screen when the block covers only the ticked invoices', () => {
+  it('derives “Invoices this period” from the ticks while the closing stays the clinic ledger', () => {
     store.invoices = [
       mkInvoice({ id: 'inv-unpaid', invoice_number: 'INV-0801' }),
       mkInvoice({ id: 'inv-paid', invoice_number: 'INV-0802', amount_paid: 2000, payment_status: 'paid' }),
@@ -236,12 +236,22 @@ describe('Print Invoices period follows the booking day', () => {
     const { container } = render(<PrintInvoicesView />);
     openPreset('Today');
 
-    // Unticking one invoice narrows the whole money block, not just the table.
+    // Unticking an invoice narrows the printed ROWS only. The money block is
+    // the clinic's General Ledger position for the period, so it still covers
+    // both invoices and the receipt — the closing balance never follows the
+    // tick boxes or the status tab.
     const row = within(pickerTable(container)).getByText('INV-0801').closest('tr') as HTMLElement;
     fireEvent.click(row);
 
-    expect(container.textContent).toContain('Only 1 ticked invoice is covered');
-    expect(container.textContent).toContain('differs from');
+    expect(container.textContent).not.toContain('Only 1 ticked invoice');
+    const paper = (container.querySelector('#batch-print-preview') as HTMLElement).textContent || '';
+    // The tick box removes INV-0801 from the batch, so the invoice line now
+    // reports only the ticked 2,000 …
+    expect(paper).toContain('Invoices this periodPKR 2,000');
+    expect(paper).toContain('The invoice line covers only the invoices selected to print');
+    // … while the closing balance is still the clinic's ledger at period end
+    // (both invoices, 4,000) — never the ticked rows' balance.
+    expect(paper).toContain('Closing Balance (Dr)PKR 4,000');
   });
 
   it('warns on screen when an unallocated advance is held', () => {

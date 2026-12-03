@@ -334,7 +334,11 @@ export function buildLedgerReport(input: BuildLedgerReportInput): { rows: Ledger
     const normProcedure = (value?: string) => String(value || '').toLowerCase().replace(/[^a-z0-9]+/g, ' ').trim();
     const invoiceProcedure = normProcedure(invoice?.case_type_name);
     const caseProcedureNorm = normProcedure(caseProcedure);
-    const clinicalMismatch = !!(invoiceProcedure && caseProcedureNorm &&
+    /* The warning belongs to the INVOICE row only. A receipt stores no product
+       of its own: it inherits its invoice's flag, and repeating "Check
+       procedure" on every payment line made one drifted invoice look like a
+       whole statement of bad cases. */
+    const clinicalMismatch = !!(type === 'invoice' && invoiceProcedure && caseProcedureNorm &&
       !invoiceProcedure.includes(caseProcedureNorm) &&
       !caseProcedureNorm.includes(invoiceProcedure));
     const paymentMethod = type === 'payment' ? e.payment_method : undefined;

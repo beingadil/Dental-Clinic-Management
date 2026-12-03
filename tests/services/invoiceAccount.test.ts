@@ -443,7 +443,7 @@ describe('statement account position — period dated opening and closing', () =
     ).toBe(position.closingBalance);
   });
 
-  it('ticked subset: the whole block follows those invoices and the money applied to them', () => {
+  it('ticked subset narrows only the invoice line, never the clinic balance', () => {
     const kept = invoiceWith({
       id: 'keep',
       invoice_number: 'INV-0001',
@@ -498,15 +498,18 @@ describe('statement account position — period dated opening and closing', () =
       period: { from: '2026-09-01', to: '2026-09-30' },
     });
 
-    expect(position.selectionScope).toBe(true);
-    expect(position.openingBalance).toBe(0);
+    // The invoice line follows the tick box…
+    expect(position.selectionLimited).toBe(true);
     expect(position.invoiceAmount).toBe(10000);
-    expect(position.cashPaid).toBe(4000);
-    // The deposit slice that settled the ticked invoice is money on it.
+    // …and so do the advance settlements against that invoice.
     expect(position.advanceApplied).toBe(2000);
-    expect(position.closingBalance).toBe(4000);
-    // The unticked invoice's 9,000 receipt is nowhere in the block.
-    expect(position.closingBalance).not.toBe(11000);
+    // The rest of the block is the clinic's ledger position: opening is the
+    // clinic's 5,000, receipts cover both invoices (4,000 + 9,000) and closing
+    // is the ledger at period end — the figure the General Ledger shows.
+    expect(position.openingBalance).toBe(5000);
+    expect(position.cashPaid).toBe(13000);
+    expect(position.closingBalance).toBe(11000);
+    expect(position.closingBalance).not.toBe(4000);
   });
 
   it('every clinic invoice ticked keeps the clinic period position', () => {
@@ -542,7 +545,7 @@ describe('statement account position — period dated opening and closing', () =
       period: { from: '2026-09-01', to: '2026-09-30' },
     });
 
-    expect(position.selectionScope).toBeUndefined();
+    expect(position.selectionLimited).toBe(false);
     expect(position.openingBalance).toBe(5000);
     expect(position.invoiceAmount).toBe(19000);
     expect(position.cashPaid).toBe(13000);

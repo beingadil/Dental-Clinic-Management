@@ -221,6 +221,19 @@ export const deriveInvoiceStatus = (
 };
 
 /**
+ * The narration an invoice's issuance journal carries.
+ *
+ * Exported because the caption is re-derived whenever the invoice's product
+ * label is corrected: the journal is the audit trail, and a caption naming a
+ * product the invoice no longer charges would contradict the document it
+ * describes. One formatter, both writers.
+ */
+export const invoiceJournalDescription = (
+  invoice: Pick<Invoice, 'invoice_number' | 'case_type_name' | 'case_number'>
+): string =>
+  `Billing invoice ${invoice.invoice_number} for ${invoice.case_type_name} (${invoice.case_number})`;
+
+/**
  * Build balanced journal for an Invoice issuance
  */
 export const buildInvoiceJournal = (
@@ -260,7 +273,7 @@ export const buildInvoiceJournal = (
     lab_name: invoice.lab_name,
     case_id: invoice.case_id,
     case_number: invoice.case_number,
-    description: `Billing invoice ${invoice.invoice_number} for ${invoice.case_type_name} (${invoice.case_number})`,
+    description: invoiceJournalDescription(invoice),
     lines,
     created_at: getNowStamp(),
     created_by: creator

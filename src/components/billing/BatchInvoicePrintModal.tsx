@@ -172,6 +172,8 @@ export const BatchInvoicePrintModal: React.FC<BatchInvoicePrintModalProps> = ({
     return buildStatementAccountPosition({
       labId: selectedClinic.id,
       invoices,
+      /* The ticks and the status filter narrow the invoice line only; opening,
+         receipts and closing stay the clinic's General Ledger position. */
       selectedInvoiceIds: selected.map((inv) => inv.id),
       advancePayments: advancePayments || [],
       accountAdjustments: accountAdjustments || [],

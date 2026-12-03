@@ -40,7 +40,9 @@ import {
   buildPaymentJournal,
   buildAdjustmentJournal,
   deriveInvoiceStatus,
+  invoiceJournalDescription,
 } from '../services/financeDomain';
+import { invoicesCopiedFromCase } from '../services/invoiceCaseSync';
 import {
   computeQcMetrics,
   deriveQcCaseState,
@@ -1090,7 +1092,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   // Derived Comprehensive Double-Entry Ledger Engine (pure ledger domain).
   //
   // The engine is pure, so its output is memoized per filter scope instead of
-  // recomputing the whole book on every call � and on any app-state change.
+  // recomputing the whole book on every call � and on any app-state change.
   // Callers ask with the same filter repeatedly (the screen recomputes the
   // book on every render today), so the full book is computed once per
   // input change and each lab's slice is computed once.
@@ -1157,6 +1159,9 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       lab_id: caseData.lab_id,
       lab_name: caseData.lab_name,
       case_type_name: caseData.case_type_name,
+      // Stamp the product identity too. A name alone cannot tell a corrected
+      // label from a genuinely different billing; the id can.
+      case_type_id: caseData.case_type_id,
       doctor_name: caseData.doctor_name,
       patient_name: caseData.patient_name,
       amount: caseData.price,
@@ -1238,6 +1243,56 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         return updatedCase;
       })
     );
+
+    /* The invoice carries a COPY of the case's procedure so the billing
+       document can be read without the case. That copy was written once at
+       invoice creation and never followed a corrected case, so a case saved as
+       Zirconia kept its invoice — and its General Ledger row — naming Acrylic
+       Denture, and the ledger then flagged the row against the case beside it.
+
+       Only a SNAPSHOT is corrected. An invoice that names a different product
+       identity (case_type_id set to another type) was deliberately billed for
+       it — it was not copied from this case — so it is left alone and keeps
+       raising the ledger's "Check procedure" warning. The money is untouched
+       either way. */
+    if (updates.case_type_name !== undefined || updates.case_type_id !== undefined) {
+      const previousCase = cases.find((c) => c.id === id);
+      const synced = invoicesCopiedFromCase(invoices, id, previousCase?.case_type_id);
+      if (synced.length > 0) {
+        const syncedIds = new Set(synced.map((inv) => inv.id));
+        setInvoices((prev) =>
+          prev.map((inv) =>
+            syncedIds.has(inv.id)
+              ? {
+                  ...inv,
+                  case_type_name: updates.case_type_name ?? inv.case_type_name,
+                  case_type_id: updates.case_type_id ?? inv.case_type_id,
+                }
+              : inv,
+          )
+        );
+        // The journal caption names the product too; keep it in step with the
+        // invoice it describes or the audit trail contradicts the document.
+        const captionById = new Map<string, string>();
+        for (const inv of synced) {
+          captionById.set(
+            inv.id,
+            invoiceJournalDescription({
+              invoice_number: inv.invoice_number,
+              case_number: inv.case_number,
+              case_type_name: updates.case_type_name ?? inv.case_type_name,
+            }),
+          );
+        }
+        setJournalEntries((prev) =>
+          prev.map((j) =>
+            j.event_type === 'invoice_issued' && j.reference_id && captionById.has(j.reference_id)
+              ? { ...j, description: captionById.get(j.reference_id)! }
+              : j,
+          )
+        );
+      }
+    }
 
     // Sync invoice if price, the owning clinic or the received day changed: an
     // invoice left on a stale lab_id trips the labs FK and aborts the whole

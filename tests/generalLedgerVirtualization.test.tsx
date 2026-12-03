@@ -46,16 +46,20 @@ const renderLongLedger = () => {
   fireEvent.click(screen.getByRole('button', { name: /^today$/i }));
   fireEvent.click(screen.getByRole('button', { name: 'All Time' }));
   fireEvent.click(screen.getByRole('button', { name: /preview/i }));
-  /* The windowing tests need every row: choose 'All' in the page-size
-     selector so the table receives the full statement. */
-  const sizeSelect = view.container.querySelector('select[aria-label="Rows per page"]');
-  if (sizeSelect) {
-    fireEvent.change(sizeSelect, { target: { value: '0' } });
-  }
+  /* The table is windowed, not paged: the preview hands DataTable the whole
+     statement and virtualizes the rows, so no page-size selector exists. */
   return view;
 };
 
 describe('General Ledger long-table windowing', () => {
+  it('has no page-size selector or pager: the whole statement is windowed', () => {
+    const { container } = renderLongLedger();
+    expect(container.querySelector('select[aria-label="Rows per page"]')).toBeNull();
+    expect(screen.queryByRole('button', { name: 'Previous page' })).toBeNull();
+    expect(screen.queryByRole('button', { name: 'Next page' })).toBeNull();
+    expect(screen.queryByText(/Showing .* of .* entries/)).toBeNull();
+  });
+
   it('mounts only the visible window, not all 1,500 rows', () => {
     const { container } = renderLongLedger();
     const mounted = container.querySelectorAll('tbody tr[data-index]').length;

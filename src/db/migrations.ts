@@ -1843,6 +1843,64 @@ export const MIGRATION_034_CREDIT_NOTE_ALLOCATIONS: Migration = {
   ],
 };
 
+// ------------------------------------------------- 035 — invoice procedure snapshot
+/**
+ * An invoice carries a COPY of the case's procedure (`case_type_name` /
+ * `case_type_id`) so the billing document can be read without the case.
+ *
+ * That copy was written once at invoice creation, and the app never refreshed
+ * it when the case's procedure was corrected — so an invoice for a case saved
+ * as Zirconia kept naming Acrylic Denture. The General Ledger renders the
+ * invoice's copy, so it showed the old product and flagged every such row as a
+ * procedure mismatch with the case beside it.
+ *
+ * WHAT IS SAFE TO REPAIR
+ * The only writer of an invoice at issuance is `addCase`, and it copies the
+ * case's name. An invoice that names a DIFFERENT product identity
+ * (`case_type_id` set to another type) was not copied from this case — it was
+ * billed for that product — and is deliberately left untouched; it keeps
+ * raising the ledger's "Check procedure" warning. So the repair is limited to:
+ *
+ *   - the invoice's name differs from the case's, AND
+ *   - the invoice's `case_type_id` is absent (a legacy copy) or equal to the
+ *     case's (a renamed product).
+ *
+ * A case with no procedure, or an invoice whose case no longer exists, is left
+ * exactly where it was — a migration must never invent a product. The money on
+ * the invoice (`amount`, `discount`, `final_amount`, payments) is deliberately
+ * untouched: only the product label is refreshed.
+ *
+ * The issuance journal repeats the product in its caption, so every
+ * invoice-issued caption is re-derived from its invoice below. The caption
+ * describes the document; it is never an independent fact of its own.
+ */
+export const MIGRATION_035_INVOICE_PROCEDURE: Migration = {
+  version: 35,
+  name: 'invoice_procedure_snapshot',
+  statements: [
+    `UPDATE invoices
+        SET case_type_name = (SELECT c.case_type_name FROM cases c WHERE c.id = invoices.case_id),
+            case_type_id = (SELECT c.case_type_id FROM cases c WHERE c.id = invoices.case_id)
+      WHERE EXISTS (
+        SELECT 1 FROM cases c
+         WHERE c.id = invoices.case_id
+           AND IFNULL(c.case_type_name, '') <> ''
+           AND IFNULL(invoices.case_type_name, '') <> c.case_type_name
+           AND (invoices.case_type_id IS NULL OR invoices.case_type_id = IFNULL(c.case_type_id, ''))
+      )`,
+    `UPDATE journal_entries
+        SET description = 'Billing invoice '
+            || IFNULL((SELECT i.invoice_number FROM invoices i WHERE i.id = journal_entries.reference_id), IFNULL(reference_number, ''))
+            || ' for '
+            || IFNULL((SELECT i.case_type_name FROM invoices i WHERE i.id = journal_entries.reference_id), '')
+            || ' (' || IFNULL((SELECT i.case_number FROM invoices i WHERE i.id = journal_entries.reference_id), '') || ')'
+      WHERE event_type = 'invoice_issued'
+        AND reference_id IS NOT NULL
+        AND EXISTS (SELECT 1 FROM invoices i WHERE i.id = journal_entries.reference_id)`,
+    `INSERT OR REPLACE INTO app_meta (key, value) VALUES ('schema_version', '35')`,
+  ],
+};
+
 export const MIGRATIONS: Migration[] = [
   MIGRATION_001_INITIAL_SCHEMA,
   MIGRATION_002_PRAGMAS_AND_FTS,
@@ -1878,6 +1936,7 @@ export const MIGRATIONS: Migration[] = [
   MIGRATION_032_PERSONS,
   MIGRATION_033_COMMISSION_PAYOUTS,
   MIGRATION_034_CREDIT_NOTE_ALLOCATIONS,
+  MIGRATION_035_INVOICE_PROCEDURE,
 ];
 
 /**

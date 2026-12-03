@@ -174,6 +174,7 @@ describe('buildLedgerReport — accounting correctness', () => {
       entries: [
         { id: 'i1', date: '2026-11-11', entry_type: 'invoice', reference_id: 'i1', reference_number: 'INV-1187', case_number: 'DS-0581', debit: 5000, credit: 0 },
         { id: 'i2', date: '2026-11-12', entry_type: 'invoice', reference_id: 'i2', reference_number: 'INV-0048', case_number: 'DS-0002', debit: 2000, credit: 0 },
+        { id: 'p1', date: '2026-11-13', entry_type: 'payment', reference_number: 'PAY-0001', case_number: 'DS-0581', case_id: 'c1', debit: 0, credit: 1000 },
       ],
     });
     const real = rows.find((r) => r.caseNumber === 'DS-0581')!;
@@ -185,6 +186,12 @@ describe('buildLedgerReport — accounting correctness', () => {
     const wording = rows.find((r) => r.caseNumber === 'DS-0002')!;
     expect(wording.clinicalMismatch).toBe(false);
     expect(wording.narration).not.toContain('Case record:');
+
+    // A receipt inherits no product of its own. It used to repeat its invoice's
+    // warning on every payment line, making one drifted invoice look like a
+    // whole statement of bad cases.
+    const receipt = rows.find((r) => r.type === 'payment')!;
+    expect(receipt.clinicalMismatch).toBeFalsy();
   });
 
   it('keeps posted opening-balance adjustments as period transactions', () => {

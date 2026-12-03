@@ -197,6 +197,18 @@ function syncNow(c: SyncCollections): void {
     tx.run('DELETE FROM lab_pricing_overrides');
     tx.run('DELETE FROM lab_reviews');
     // ── labs — parents of cases/invoices ──
+    /* Ownership is written to the database by Partners & Commission, behind the
+       React mirror. Rewriting every lab from that mirror carried the mirror's
+       stale person_id/commission_rate, so a saved clinic assignment was erased
+       by the very next sync and vanished on restart. The database is the source
+       of truth for these two columns: keep what is on disk and let the mirror
+       supply only labs that are new. */
+    const savedAssignment = new Map<string, { person_id: string | null; commission_rate: number | null }>();
+    try {
+      for (const row of tx.all<{ id: string; person_id: string | null; commission_rate: number | null }>(
+        'SELECT id, person_id, commission_rate FROM labs',
+      )) savedAssignment.set(row.id, row);
+    } catch { /* pre-032 snapshot: the columns are added below */ }
     tx.run('DELETE FROM labs');
     // Ensure the labs table has the opening_balance columns. The browser's
     // IndexedDB may carry a snapshot from a code version where the labs table
@@ -219,13 +231,15 @@ function syncNow(c: SyncCollections): void {
     try { tx.run('ALTER TABLE labs ADD COLUMN commission_rate REAL'); } catch { /* already exists */ }
 
     for (const l of c.labs) {
+      const saved = savedAssignment.get(l.id);
       tx.run(
         `INSERT INTO labs (id, name, code, contact_person, phone, email, address, city, doctor_name, notes, rating, reviews_count, opening_balance, opening_balance_type, created_at, updated_at, person_id, commission_rate)
          VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
         [l.id, l.name, l.code ?? null, l.contact_person ?? null, l.phone ?? null, l.email ?? null,
          l.address ?? null, l.city ?? null, l.doctor_name ?? null, l.notes ?? null,
          l.rating ?? 5, l.reviews_count ?? 0, l.opening_balance ?? 0, l.opening_balance_type ?? 'debit', l.created_at ?? now, now,
-         l.person_id ?? null, l.commission_rate ?? null]
+         saved ? saved.person_id : (l.person_id ?? null),
+         saved ? saved.commission_rate : (l.commission_rate ?? null)]
       );
       for (const ct of c.labContacts.filter((x) => x.lab_id === l.id)) {
         tx.run(

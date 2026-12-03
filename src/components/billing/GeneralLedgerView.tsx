@@ -1,4 +1,4 @@
-import React, { useState, useEffect, useMemo } from 'react';
+import React, { useState, useMemo } from 'react';
 import {
   ACCOUNT_CODES,
   formatPKR,
@@ -22,8 +22,6 @@ import {
   Building2,
   Scale,
   Paperclip,
-  ChevronLeft,
-  ChevronRight,
 } from 'lucide-react';
 import { downloadPdf } from '../../lib/pdf';
 import { buildLedgerReportPdfAsync } from '../../lib/ledgerPdfAsync';
@@ -192,17 +190,6 @@ export const GeneralLedgerView: React.FC<GeneralLedgerViewProps> = ({ lockedClin
   // entries are reached with the date picker or the 'All Time' preset.
   const [startDate, setStartDate] = useState<string>(() => todayISO());
   const [endDate, setEndDate] = useState<string>(() => todayISO());
-
-  // Screen pagination: the table shows one window of the statement, while
-  // the period totals and all exports still cover every entry.
-  const [pageSize, setPageSize] = useState<number>(50);
-  const [pageIndex, setPageIndex] = useState<number>(0);
-
-  /* Changing the clinic re-slices the statement, so go back to the first
-     page of the new window. */
-  useEffect(() => {
-    setPageIndex(0);
-  }, [pickedClinicId]);
 
   // Preview state: hidden until the user clicks Preview.
   const [isPreviewActive, setIsPreviewActive] = useState<boolean>(false);
@@ -482,18 +469,6 @@ export const GeneralLedgerView: React.FC<GeneralLedgerViewProps> = ({ lockedClin
     [reportRows, invoices],
   );
 
-  const PAGE_SIZES = [50, 100, 250, 0] as const; // 0 = All
-
-  const pageCount = pageSize > 0 ? Math.max(1, Math.ceil(statementRows.length / pageSize)) : 1;
-  const currentPage = Math.min(pageIndex, pageCount - 1);
-  const pageRows = useMemo(
-    () => {
-      if (pageSize <= 0 || statementRows.length === 0) return statementRows;
-      return statementRows.slice(currentPage * pageSize, currentPage * pageSize + pageSize);
-    },
-    [statementRows, pageSize, currentPage],
-  );
-
   const statementMeta = () => {
     const clinicLabel = selectedClinic!.name;
     const periodLabel = startDate || endDate
@@ -684,7 +659,6 @@ export const GeneralLedgerView: React.FC<GeneralLedgerViewProps> = ({ lockedClin
           aria-pressed={startDate === thisMonthStart && endDate === today}
           onClick={() => {
             setStartDate(thisMonthStart);
-            setPageIndex(0);
             setEndDate(today);
           }}
         >
@@ -696,7 +670,6 @@ export const GeneralLedgerView: React.FC<GeneralLedgerViewProps> = ({ lockedClin
           aria-pressed={startDate === lastMonthStart && endDate === lastMonthEnd}
           onClick={() => {
             setStartDate(lastMonthStart);
-            setPageIndex(0);
             setEndDate(lastMonthEnd);
           }}
         >
@@ -708,7 +681,6 @@ export const GeneralLedgerView: React.FC<GeneralLedgerViewProps> = ({ lockedClin
           aria-pressed={startDate === ALL_TIME_START}
           onClick={() => {
             setStartDate(ALL_TIME_START);
-            setPageIndex(0);
             setEndDate(today);
           }}
         >
@@ -756,8 +728,7 @@ export const GeneralLedgerView: React.FC<GeneralLedgerViewProps> = ({ lockedClin
               onChange={(f, t) => {
                 setStartDate(f);
                 setEndDate(t);
-                setPageIndex(0);
-              }}
+                  }}
             />
           </div>
 
@@ -938,8 +909,8 @@ export const GeneralLedgerView: React.FC<GeneralLedgerViewProps> = ({ lockedClin
                 wrapper; the card above stays put. The <tfoot> totals stay inside
                 the real table so their cells line up with the columns above. */}
             <DataTable<LedgerReportRow>
-              data={pageRows}
-              virtualize={pageSize > 0 ? undefined : { rowHeight: 96, overscan: 6, maxHeight: '70vh' }}
+              data={statementRows}
+              virtualize={{ rowHeight: 96, overscan: 6, maxHeight: '70vh' }}
               rowKey={(row) => row.id}
               onRowClick={(row) => {
                 const adjustment = adjustmentForRow(row);
@@ -987,51 +958,6 @@ export const GeneralLedgerView: React.FC<GeneralLedgerViewProps> = ({ lockedClin
                     </td>
                     <td className="py-3.5 px-4 text-right text-ink-muted whitespace-nowrap">â€”</td>
                   </tr>
-                ) : null
-              }
-              footer={
-                /* The pager rides DataTable's `footer`, which renders after
-                   </table> — the totals row is the real <tfoot>, this is the
-                   window the operator pages through. */
-                pageSize > 0 ? (
-                  <div className="flex flex-wrap items-center justify-between gap-3 px-4 py-3 border-t border-ds-line">
-                    <span className="text-[11px] text-slate-500">
-                      Showing {pageRows.length ? currentPage * pageSize + 1 : 0}–{currentPage * pageSize + pageRows.length} of {statementRows.length} entries · page {currentPage + 1} of {pageCount}
-                    </span>
-                    <div className="flex items-center gap-2">
-                      <button
-                        type="button"
-                        disabled={currentPage <= 0}
-                        onClick={() => setPageIndex(currentPage - 1)}
-                        aria-label="Previous page"
-                        className="inline-flex items-center gap-1 rounded border border-slate-200 bg-white px-2 py-1 text-[10px] font-bold text-slate-700 hover:bg-slate-50 cursor-pointer disabled:opacity-40 disabled:cursor-default"
-                      >
-                        <ChevronLeft className="w-3 h-3" /> Prev
-                      </button>
-                      <select
-                        value={pageSize}
-                        onChange={(e) => {
-                          setPageSize(Number(e.target.value));
-                          setPageIndex(0);
-                        }}
-                        aria-label="Rows per page"
-                        className="rounded border border-slate-200 bg-white px-2 py-1 text-[11px] text-slate-700 cursor-pointer"
-                      >
-                        {PAGE_SIZES.map((size) => (
-                          <option key={size} value={size}>{size === 0 ? 'All' : size}</option>
-                        ))}
-                      </select>
-                      <button
-                        type="button"
-                        disabled={currentPage >= pageCount - 1}
-                        onClick={() => setPageIndex(currentPage + 1)}
-                        aria-label="Next page"
-                        className="inline-flex items-center gap-1 rounded border border-slate-200 bg-white px-2 py-1 text-[10px] font-bold text-slate-700 hover:bg-slate-50 cursor-pointer disabled:opacity-40 disabled:cursor-default"
-                      >
-                        Next <ChevronRight className="w-3 h-3" />
-                      </button>
-                    </div>
-                  </div>
                 ) : null
               }
               columns={[

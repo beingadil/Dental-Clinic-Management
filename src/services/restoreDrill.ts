@@ -23,6 +23,7 @@ export interface RestoreDrillResult {
 const DRILL_TABLES = [
   'users', 'labs', 'case_types', 'cases', 'case_notes', 'attachments',
   'invoices', 'payments', 'advance_payments', 'journal_entries', 'notifications', 'audit_events',
+  'persons', 'commission_payouts',
 ] as const;
 
 export async function runRestoreDrill(): Promise<RestoreDrillResult> {

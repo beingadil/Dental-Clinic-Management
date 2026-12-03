@@ -13,7 +13,14 @@
  * setting used; stored lists carrying it are expanded onto these four on
  * read, so an operator's paper never changes silently.
  */
-export const ACCOUNT_BALANCE_ROWS = ['openingBalance', 'invoiceAmount', 'cashPaid', 'closingBalance'] as const;
+export const ACCOUNT_BALANCE_ROWS = [
+  'openingBalance',
+  'invoiceAmount',
+  'cashPaid',
+  'creditNotes',
+  'debitNotes',
+  'closingBalance',
+] as const;
 
 export type AccountBalanceRow = (typeof ACCOUNT_BALANCE_ROWS)[number];
 

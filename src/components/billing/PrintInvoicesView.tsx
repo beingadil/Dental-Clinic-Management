@@ -248,6 +248,10 @@ export const PrintInvoicesView: React.FC = () => {
     return buildStatementAccountPosition({
       labId: selectedClinic.id,
       invoices,
+      /* The ticked rows — and the status tab that chose them — narrow the
+         "Invoices this period" line only. Opening, receipts and the closing
+         balance stay the clinic's General Ledger position for the period, so
+         the closing figure can never disagree with the ledger. */
       selectedInvoiceIds: selected.map((inv) => inv.id),
       advancePayments: advancePayments || [],
       accountAdjustments: accountAdjustments || [],
@@ -425,18 +429,10 @@ export const PrintInvoicesView: React.FC = () => {
             On screen it goes above the rows, where the operator chooses what
             to print — otherwise the invoices look unpaid for no stated reason
             even though the clinic's money is sitting in the advance wallet. */}
-        {/* A ticked subset — or a status tab — narrows the whole money block,
-            so its closing figure is the printed invoices' balance, not the
-            clinic's full account. Saying so here stops the printout looking
-            like a wrong balance. */}
-        {statementAccountPosition?.selectionScope && (
-          <p className="border-b border-ds-line bg-indigo-50 px-4 py-2 text-[11px] font-semibold text-indigo-800">
-            Only {selected.length} ticked invoice{selected.length === 1 ? ' is' : 's are'} covered: opening,
-            receipts and closing in the statement show the balance of those invoices and the money
-            applied to them, so the closing figure differs from {selectedClinic?.name || 'the clinic'}’s
-            full account balance.
-          </p>
-        )}
+        {/* The money block below the table is the clinic's General Ledger
+            position for the period, so it never narrows to the ticked rows or
+            the selected status tab — the closing figure means the same thing
+            on every statement printed for that clinic. */}
         {statementAccountPosition && statementAccountPosition.unallocatedAdvance > 0 && (
           <p className="border-b border-ds-line bg-amber-50 px-4 py-2 text-[11px] font-semibold text-amber-800">
             {formatPKR(statementAccountPosition.unallocatedAdvance)} is held on account and is not
