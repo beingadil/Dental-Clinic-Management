@@ -1,3 +1,22 @@
+## [2.42.0] - 2026-12-03
+
+### Added
+- **Print Invoices status filters are independent toggles**, plus one
+  `Unpaid/Partial` button that puts the money-chasing pair in the batch in a
+  single click and takes it back out. Pressing one state REPLACES the other —
+  two tabs no longer quietly combine into a reading the operator did not ask
+  for — and pressing the same tab again clears it.
+
+### Changed
+- **"Invoices this period" on the printed statement states what is still to
+  receive**, not the amount the invoices were raised for: 30,000 raised with
+  23,500 received now prints 6,500 beside the struck-through total, and the
+  receipts already netted into that line are not counted again, so the block
+  still adds up to the clinic's ledger closing balance.
+- **A partly paid invoice's Total cell can no longer grow an unpriced line**:
+  the shortfall and its struck-through total are both nowrap, and the paginator
+  prices the extra line either way.
+
 ## [2.41.0] - 2026-12-03
 
 ### Added
