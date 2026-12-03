@@ -1,3 +1,31 @@
+## [2.41.0] - 2026-12-03
+
+### Added
+- **Credit notes and debit notes are their own print sections.** Both the
+  statement and the invoice section bar can toggle each row independently, so
+  a closing-only sheet no longer prints notes the operator switched off.
+- **Sr No column on the printed statement**, numbered across the whole run —
+  continuation sheets keep counting instead of restarting at 1.
+- **Coloured settlement words on the statement**: Paid green, Partial amber,
+  Unpaid rose, matching the badge on screen.
+
+### Changed
+- **Print Invoices closes on the clinic's General Ledger.** Opening, receipts
+  and closing always cover the clinic's period position; the tick boxes and the
+  All / Unpaid / Partial / Paid tab now narrow only the "Invoices this period"
+  line, so the closing figure can no longer disagree with the ledger.
+- **Migration 035** repairs invoice procedure drift only when the invoice's
+  product identity matches the case, and re-derives the invoice journal
+  captions so the audit trail cannot contradict the invoice.
+- **Partner commission and clinic links survive restarts, backups and
+  updates**: the sync keeps the stored person and rate instead of rewriting
+  them from a stale in-memory mirror, and backups now carry persons and
+  commission payouts.
+- **Receipts no longer inherit an invoice's "Check procedure" warning**; only
+  the invoice row carries it.
+- **General Ledger pagination removed**; the table stays virtualized and totals
+  still cover every row.
+
 ## [2.40.0] - 2026-12-03
 
 ### Added
