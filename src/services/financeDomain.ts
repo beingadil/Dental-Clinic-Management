@@ -26,6 +26,24 @@ export const formatPKR = (amount: number): string => {
 };
 
 /**
+ * A receipt's typed reference as ONE label: `Ref: TX-9911`.
+ *
+ * The cashier is free to type the label themselves, and enough of them type
+ * "Ref. Kamalia ..." into the reference field that prefixing it blindly printed
+ * "Ref: Ref. Kamalia ..." on the ledger row. The leading ref word is dropped and
+ * a single `Ref:` is put back, so the row never says it twice.
+ *
+ * Only a real separator after the word counts: a reference that merely STARTS
+ * with those letters ("Refund-1234") is left untouched.
+ */
+export const paymentReferenceLabel = (raw?: string): string => {
+  const value = String(raw ?? '').trim();
+  if (!value) return '';
+  const unlabelled = value.replace(/^ref(?:erence)?(?:\s*[:.\-\u2013\u2014]\s*|\s+)/i, '').trim();
+  return unlabelled ? `Ref: ${unlabelled}` : '';
+};
+
+/**
  * WHAT A CLINIC STILL OWES ON AN INVOICE.
  *
  * One function, because this used to be written out at seventeen sites in two
@@ -99,6 +117,39 @@ export const invoiceSettlementStatus = (invoice: {
   amount_paid?: number;
   credit_notes_total?: number;
 }): InvoiceSettlementState => settlementStateFrom(invoiceBalanceDue(invoice), invoice.amount_paid || 0);
+
+/**
+ * The settlement PILL printed UNDER a ledger row's case capsule — the paper's
+ * form of the on-screen Paid / Partial / Unpaid chip.
+ *
+ * The pill states the settlement and NOTHING else. It used to spell the
+ * outstanding amount into the strip under the capsule (`Partial · PKR 8,000
+ * outstanding`), which repeated a figure the money columns already answer and
+ * made a printed statement read like a dunning letter; the screen has always
+ * shown just the word. One shape, so the paper cannot drift from the preview.
+ *
+ * Kept out of the React badge because the PDF is built away from the page, and
+ * kept here because the words are SETTLEMENT_LABEL's: a statement and the
+ * screen it was exported from must never name the same invoice differently.
+ */
+export interface SettlementPill {
+  status: InvoiceSettlementState;
+  /** `Paid` / `Partial` / `Unpaid` — the pill's word, printed upper-case. */
+  label: string;
+  /** `Paid on 06-Oct-2026`, shown beside the pill once the money is in full. */
+  paidOnLabel?: string;
+}
+
+export const settlementPill = (
+  status: InvoiceSettlementState,
+  paidOnLabel?: string,
+): SettlementPill => ({
+  status,
+  label: SETTLEMENT_LABEL[status],
+  /* A date only means something when the invoice is actually settled — a
+     part-paid invoice gets its pill and no date. */
+  paidOnLabel: status === 'paid' ? paidOnLabel : undefined,
+});
 
 export const generateId = (prefix: string): string => {
   return `${prefix}-${Date.now().toString(36)}-${Math.random().toString(36).substring(2, 7)}`;

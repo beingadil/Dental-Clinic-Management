@@ -1087,10 +1087,27 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   const getLabFinancialSummary = (labId: string): LabFinancialSummary =>
     buildLabFinancialSummary({ labId, invoices, advancePayments, accountAdjustments, labs });
 
-  // Derived Comprehensive Double-Entry Ledger Engine (pure ledger domain)
+  // Derived Comprehensive Double-Entry Ledger Engine (pure ledger domain).
+  //
+  // The engine is pure, so its output is memoized per filter scope instead of
+  // recomputing the whole book on every call — and on any app-state change.
+  // Callers ask with the same filter repeatedly (the screen recomputes the
+  // book on every render today), so the full book is computed once per
+  // input change and each lab's slice is computed once.
+  const ledgerEntryCache = useMemo(() => {
+    const cache = new Map<string, LedgerEntry[]>();
+    return (filterLabId?: string): LedgerEntry[] => {
+      const key = filterLabId || '__all__';
+      if (!cache.has(key)) {
+        cache.set(key, buildLedgerEntries({ invoices, advancePayments, accountAdjustments, labs, filterLabId }));
+      }
+      return cache.get(key) as LedgerEntry[];
+    };
+  }, [invoices, advancePayments, accountAdjustments, labs]);
+
   const getLedgerEntries = useCallback((filterLabId?: string): LedgerEntry[] =>
-    buildLedgerEntries({ invoices, advancePayments, accountAdjustments, labs, filterLabId }),
-  [invoices, advancePayments, accountAdjustments, labs]);
+    ledgerEntryCache(filterLabId),
+  [ledgerEntryCache]);
 
   // Cases CRUD
   const addCase = (caseData: Omit<DentalCase, 'id' | 'case_number' | 'created_at' | 'updated_at' | 'history'>) => {

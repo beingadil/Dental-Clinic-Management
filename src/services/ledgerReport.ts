@@ -22,6 +22,8 @@
  * Pure functions only; no React, no DB, no LLM.
  */
 
+import type { SettlementPill } from './financeDomain';
+
 export interface LedgerReportRow {
   /* identity */
   id: string;
@@ -67,6 +69,21 @@ export interface LedgerReportRow {
   /** Narration without the voucher/case prefix already shown in its own
       column. Keeps the printed row from repeating the same reference twice. */
   bodyNarration?: string;
+  /** The receipt's method and typed reference, as the capsule's "Paid as".
+      Supplied by the invoice register, which is the only side holding the
+      payment rows; the report engine never re-derives money. */
+  paidAs?: string;
+  /** Every receipt against the invoice — `date · method · ref · amount` — when
+      more than one paid it. The capsule prints this list instead of naming
+      only the latest receipt, which is what `paidAs` alone would do. */
+  receipts?: string[];
+  /** How many slip/photo attachments the receipt carries. Carried from the
+      posting so the ledger can say the evidence exists — and be checked —
+      instead of hiding it in the payment module. */
+  attachmentsCount?: number;
+  /** The settlement pill printed under the capsule — the state word and, when
+      settled, the paid date. Same source as the on-screen badge. */
+  settlement?: SettlementPill;
   /* amounts, 2dp */
   debit: number;
   credit: number;
@@ -184,6 +201,7 @@ export interface BuildLedgerReportInput {
     description?: string;
     notes?: string;
     payment_method?: string;
+    attachments_count?: number;
     debit?: number;
     credit?: number;
     running_balance?: number;
@@ -411,6 +429,7 @@ export function buildLedgerReport(input: BuildLedgerReportInput): { rows: Ledger
       allocations,
       paymentMethod,
       paymentNote,
+      attachmentsCount: e.attachments_count || undefined,
       referenceId: e.reference_id,
       recordedBy: e.recorded_by,
       notes: e.notes,

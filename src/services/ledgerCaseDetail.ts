@@ -207,6 +207,76 @@ export const caseDetailText = (c: DentalCase, { omit = [] }: CaseDetailOptions =
     .join(' • ');
 
 /* ---------------------------------------------------------------------------
+ * The case capsule the LEDGER SCREEN prints under an invoice row.
+ *
+ * The screen and the exported document must show the same block, in the same
+ * order, with the same labels — that is the whole point of asking for the
+ * capsule on paper. It used to live inside GeneralLedgerView, so the PDF had
+ * no way to reach it and printed a one-line summary instead. One builder, two
+ * consumers, so the page cannot drift from the screen it was exported from.
+ * ------------------------------------------------------------------------- */
+
+/** One `label / value` row of the ledger's case capsule. */
+export interface LedgerCapsuleRow {
+  label: string;
+  value: string;
+}
+
+/** The ledger row fields the capsule reads. `LedgerReportRow` satisfies it. */
+export interface LedgerCapsuleSource {
+  patientName?: string;
+  procedure?: string;
+  teeth?: string;
+  shade?: string;
+  receivedDate?: string;
+  deliveryDate?: string;
+  units?: number;
+}
+
+/**
+ * The capsule rows, in the screen's reading order: patient, procedure, teeth,
+ * shade, received, delivery, how it was paid, then the unit count.
+ *
+ * `paidAs` is the receipt's method and typed reference (the screen's "Paid
+ * as"). It is passed in rather than derived here because it comes from the
+ * invoice's payments, not from the case record.
+ *
+ * `receipts` is the invoice's FULL receipt list (`date · method · ref ·
+ * amount`). A part-paid invoice was named by one receipt — its latest — so an
+ * invoice settled by three receipts printed one, and the other two vanished
+ * from the only statement an auditor reads. When the list holds more than one,
+ * each receipt gets its own row and "Paid as" is dropped (it would name one
+ * receipt the rows above already list).
+ */
+export const ledgerCaseCapsule = (
+  row: LedgerCapsuleSource,
+  paidAs?: string,
+  receipts?: string[],
+): LedgerCapsuleRow[] => {
+  /* Teeth count the units when the case is charted; an uncharted case has no
+     tooth list, so its stored quantity is the only quantity there is. */
+  const teeth = row.teeth ? row.teeth.split(',').map((t) => t.trim()).filter(Boolean) : [];
+  const units = teeth.length || row.units || 0;
+  const out: LedgerCapsuleRow[] = [];
+  const add = (label: string, value?: string) => {
+    if (value) out.push({ label, value });
+  };
+  add('Patient', row.patientName);
+  add('Procedure', row.procedure);
+  add('Teeth', row.teeth);
+  add('Shade', row.shade);
+  add('Received', row.receivedDate ? formatDate(row.receivedDate) : '');
+  add('Delivery', row.deliveryDate ? formatDate(row.deliveryDate) : '');
+  if (receipts && receipts.length > 1) {
+    receipts.forEach((receipt, i) => add(`Receipt ${i + 1}`, receipt));
+  } else {
+    add('Paid as', paidAs);
+  }
+  if (units > 0) add('Units', `${units} unit${units === 1 ? '' : 's'}`);
+  return out;
+};
+
+/* ---------------------------------------------------------------------------
  * The General Ledger PRINT line.
  *
  * The downloadable ledger used to print, for one invoice:

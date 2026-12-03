@@ -4,8 +4,16 @@ import type { LedgerReportRow, LedgerReportSummary } from './ledgerReport';
 import {
   LEDGER_EXPORT_HEADERS,
   ledgerExportRows,
+  ledgerTotalsRow,
   type LedgerCsvMeta,
 } from './ledgerCsv';
+
+/* Money is formatted as a number in the three money columns — wherever they
+   sit after the column plan gains a fact. Counting commas here is what made
+   "Debit" arrive right-aligned as text the day a column was inserted. */
+const MONEY_COLS = ['Debit (PKR)', 'Credit (PKR)', 'Balance (PKR)'].map((header) =>
+  LEDGER_EXPORT_HEADERS.indexOf(header),
+);
 
 type Cell = string | number;
 interface StyledCell {
@@ -61,7 +69,7 @@ const sheetXml = (rows: StyledCell[][], widths: number[], freeze = false, filter
     '</sheetView></sheetViews>' +
     `<cols>${cols}</cols>` +
     `<sheetData>${sheetData}</sheetData>` +
-    (filterTo > 1 ? `<autoFilter ref="A1:Q${filterTo}"/>` : '') +
+    (filterTo > 1 ? `<autoFilter ref="A1:${column(widths.length - 1)}${filterTo}"/>` : '') +
     '</worksheet>'
   );
 };
@@ -148,44 +156,25 @@ export function buildLedgerXlsx(
     LEDGER_EXPORT_HEADERS.map((value) => ({ value, style: 1 })),
     ...body.map((values) => values.map((value, index) => ({
       value,
-      style: index >= 5 && index <= 7 && typeof value === 'number' ? 2 : 0,
+      style: MONEY_COLS.includes(index) && typeof value === 'number' ? 2 : 0,
     }))),
   ];
+  /* The same totals rows the CSV writes, so a workbook and a CSV of one period
+     cannot disagree about a figure or a column. */
+  const styledTotals = (label: string, amounts: Parameters<typeof ledgerTotalsRow>[1]): StyledCell[] =>
+    ledgerTotalsRow(label, amounts).map((value) => ({
+      value: value as Cell,
+      style: typeof value === 'number' ? 3 : 4,
+    }));
   transactionRows.push([]);
-  transactionRows.push([
-    { value: 'TOTAL PERIOD ACTIVITY', style: 4 },
-    { value: '', style: 4 },
-    { value: '', style: 4 },
-    { value: '', style: 4 },
-    { value: '', style: 4 },
-    { value: summary.totalDebits, style: 3 },
-    { value: summary.totalCredits, style: 3 },
-    { value: summary.closingBalance, style: 3 },
-  ]);
-  transactionRows.push([
-    { value: 'TRANSACTIONS', style: 4 },
-    { value: summary.transactionCount, style: 4 },
-  ]);
-  transactionRows.push([
-    { value: 'OPENING BALANCE', style: 4 },
-    { value: '', style: 4 },
-    { value: '', style: 4 },
-    { value: '', style: 4 },
-    { value: '', style: 4 },
-    { value: '', style: 4 },
-    { value: '', style: 4 },
-    { value: summary.openingBalance, style: 3 },
-  ]);
-  transactionRows.push([
-    { value: 'CLOSING BALANCE', style: 4 },
-    { value: '', style: 4 },
-    { value: '', style: 4 },
-    { value: '', style: 4 },
-    { value: '', style: 4 },
-    { value: '', style: 4 },
-    { value: '', style: 4 },
-    { value: summary.closingBalance, style: 3 },
-  ]);
+  transactionRows.push(styledTotals('TOTAL PERIOD ACTIVITY', {
+    debit: summary.totalDebits,
+    credit: summary.totalCredits,
+    balance: summary.closingBalance,
+  }));
+  transactionRows.push(styledTotals('TRANSACTIONS', { count: summary.transactionCount }));
+  transactionRows.push(styledTotals('OPENING BALANCE', { balance: summary.openingBalance }));
+  transactionRows.push(styledTotals('CLOSING BALANCE', { balance: summary.closingBalance }));
 
   const summaryRows: StyledCell[][] = [
     [{ value: 'GENERAL LEDGER SUMMARY', style: 1 }],
@@ -211,7 +200,7 @@ export function buildLedgerXlsx(
     'xl/styles.xml': strToU8(STYLES),
     'xl/worksheets/sheet1.xml': strToU8(sheetXml(
       transactionRows,
-      [13, 16, 12, 18, 52, 14, 14, 15, 30, 24, 20, 18, 8, 12, 12, 12, 35],
+      [13, 24, 16, 12, 18, 52, 14, 14, 15, 30, 26, 40, 12, 24, 20, 18, 8, 12, 12, 12, 35],
       true,
       body.length + 1,
     )),

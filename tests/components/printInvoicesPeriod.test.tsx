@@ -170,7 +170,7 @@ describe('Print Invoices period follows the booking day', () => {
     expect(within(row).queryByText(TODAY)).toBeNull();
   });
 
-  it('narrows the list by status without changing what prints', () => {
+  it('prints exactly the invoices the status tab shows: All, Unpaid, Partial, Paid', () => {
     store.invoices = [
       mkInvoice({ id: 'inv-unpaid', invoice_number: 'INV-0801' }),
       mkInvoice({
@@ -179,23 +179,51 @@ describe('Print Invoices period follows the booking day', () => {
         amount_paid: 2000,
         payment_status: 'paid',
       }),
+      mkInvoice({
+        id: 'inv-partial',
+        invoice_number: 'INV-0803',
+        amount_paid: 500,
+        payment_status: 'partial',
+      }),
     ];
     store.cases = [mkCase()];
     store.advances = [];
     const { container } = render(<PrintInvoicesView />);
     openPreset('Today');
 
-    const paidTab = Array.from(container.querySelectorAll('button')).find(
-      (b) => (b.textContent || '').trim() === 'Paid',
-    );
-    fireEvent.click(paidTab as HTMLElement);
+    const tab = (label: string) => {
+      const found = Array.from(container.querySelectorAll('button')).find(
+        (b) => (b.textContent || '').trim() === label,
+      );
+      fireEvent.click(found as HTMLElement);
+    };
+    const paper = () =>
+      (container.querySelector('#batch-print-preview') as HTMLElement).textContent || '';
 
-    // The tab is a reading aid for the list, not a statement filter: both
-    // ticked invoices still print, whichever status tab is open.
-    const preview = container.querySelector('#batch-print-preview') as HTMLElement;
-    expect(preview.textContent).toContain('INV-0802');
-    expect(preview.textContent).toContain('INV-0801');
-    expect(container.textContent).toContain('2 of 2 invoices');
+    // Paid: only the invoice settled in full reaches the statement.
+    tab('Paid');
+    expect(paper()).toContain('INV-0802');
+    expect(paper()).not.toContain('INV-0801');
+    expect(paper()).not.toContain('INV-0803');
+
+    // Partial: only the part-paid invoice.
+    tab('Partial');
+    expect(paper()).toContain('INV-0803');
+    expect(paper()).not.toContain('INV-0801');
+    expect(paper()).not.toContain('INV-0802');
+
+    // Unpaid: only the untouched invoice.
+    tab('Unpaid');
+    expect(paper()).toContain('INV-0801');
+    expect(paper()).not.toContain('INV-0802');
+    expect(paper()).not.toContain('INV-0803');
+
+    // All: everything in the period comes back.
+    tab('All');
+    expect(paper()).toContain('INV-0801');
+    expect(paper()).toContain('INV-0802');
+    expect(paper()).toContain('INV-0803');
+    expect(container.textContent).toContain('3 of 3 invoices');
   });
 
   it('says so on screen when the block covers only the ticked invoices', () => {

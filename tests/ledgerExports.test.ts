@@ -39,13 +39,8 @@ describe('ledger CSV', () => {
       generatedOn: '2026-10-20',
       settlementByRow: { 'led-1': 'Unpaid - PKR 30,000.00 outstanding' },
     });
-    expect(rows).toContainEqual([
-      'TOTAL PERIOD ACTIVITY', '', '', '', '', 30000, 0, 30000,
-    ]);
-    expect(rows).toContainEqual([
-      '03-Oct-2026', 'INV-0042', 'DS-2001', 'Invoice', 'Invoice for Zirconia Crown',
-      30000, 0, 30000, 'Unpaid - PKR 30,000.00 outstanding', '', '', '', '', '', '', '', '',
-    ]);
+    expect(rows).toContainEqual(['TOTAL PERIOD ACTIVITY', '', '', '', '', '', 30000, 0, 30000, '', '', '', '', '', '', '', '', '', '', '', '']);
+    expect(rows).toContainEqual(['03-Oct-2026', '', 'INV-0042', 'DS-2001', 'Invoice', 'Invoice for Zirconia Crown', 30000, 0, 30000, 'Unpaid - PKR 30,000.00 outstanding', '', '', '', '', '', '', '', '', '', '', '']);
   });
 });
 

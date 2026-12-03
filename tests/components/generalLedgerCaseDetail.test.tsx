@@ -233,13 +233,15 @@ describe('GeneralLedgerView invoice narration', () => {
     expect(screen.getByText(/Bank Receipt/)).toBeTruthy();
   });
 
-  it('shows how the invoice was settled, with its method and typed reference', () => {
+  it('shows how the invoice was paid, with its method and typed reference', () => {
     renderLedger();
 
     expect(screen.getByText('Paid as')).toBeTruthy();
-    expect(
-      screen.getByText(/Partial — PKR 20,000 outstanding · Bank · Ref: TX-9911/),
-    ).toBeTruthy();
+    /* Method and reference only. The settlement pill under the box states
+       Partial, and the outstanding figure is the money columns' job — the box
+       used to repeat both, which is the "double paid" the operator saw. */
+    expect(screen.getByText('Bank · Ref: TX-9911')).toBeTruthy();
+    expect(screen.queryByText(/outstanding/i)).toBeNull();
   });
 
   it('opens a credit/debit adjustment from its ledger voucher', () => {
@@ -287,6 +289,22 @@ describe('GeneralLedgerView invoice narration', () => {
     // uncharted case, where it is the only quantity on the page.
     expect(invoice?.bodyNarration).not.toContain('Units:');
 
+    /* The page also receives the screen's capsule facts and the settlement
+       badge that prints beneath them, so the exported sheet shows the same
+       block the preview does. */
+    const printable = invoice as typeof invoice & {
+      paidAs?: string;
+      settlement?: { status: string; label: string; paidOnLabel?: string };
+    };
+    expect(printable.paidAs).toBe('Bank · Ref: TX-9911');
+    /* The pill is the state word alone — no outstanding amount printed beside
+       it — exactly as the screen's chip reads. */
+    expect(printable.settlement).toEqual({
+      status: 'partial',
+      label: 'Partial',
+      paidOnLabel: undefined,
+    });
+
     // The payment row carries no case detail.
     const payment = entries.find((e) => !e.caseNumber);
     expect(payment?.narration).not.toContain('Procedure:');
@@ -301,10 +319,8 @@ describe('GeneralLedgerView invoice narration', () => {
     await waitFor(() => expect(saveCSV).toHaveBeenCalledTimes(1));
     const [filename, rows] = saveCSV.mock.calls[0] as [string, (string | number)[][]];
     expect(filename).toMatch(/^Ledger_Cases_Clinic_\d{4}-\d{2}-\d{2}\.csv$/);
-    expect(rows).toContainEqual([
-      'TOTAL PERIOD ACTIVITY', '', '', '', '', 30000, 5500, 24500,
-    ]);
-    expect(rows.some((line) => line[1] === 'INV-0042')).toBe(true);
+    expect(rows).toContainEqual(['TOTAL PERIOD ACTIVITY', '', '', '', '', '', 30000, 5500, 24500, '', '', '', '', '', '', '', '', '', '', '', '']);
+    expect(rows.some((line) => line[2] === 'INV-0042')).toBe(true);
   });
 
   it('exports a real Excel workbook alongside the CSV', async () => {

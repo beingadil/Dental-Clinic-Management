@@ -12,7 +12,7 @@ import type {
   LabFinancialSummary,
 } from '../types';
 import { getTodayStr } from '../utils/dateUtils';
-import { invoiceSettlementStatus } from './financeDomain';
+import { invoiceSettlementStatus, paymentReferenceLabel } from './financeDomain';
 
 /**
  * Ledger domain — pure financial views extracted from AppContext (audit
@@ -545,8 +545,10 @@ export const buildLedgerEntries = (input: {
           doctor_name: inv.doctor_name,
           /* Narration lists the invoice this slice pays; merged below into a
              comma-separated list for multi-invoice vouchers. */
+          /* The typed reference belongs in `notes` (below), not repeated inside
+             the narration as well — the ledger row used to print it twice. */
           description: isAdvanceAlloc
-            ? `Advance credit applied to ${invNum} (Ref: ${p.reference_number || 'Advance'})`
+            ? `Advance credit applied to ${invNum}`
             : `Payment received for ${invNum} via ${methodStr}`,
           debit: 0,
           credit: isAdvanceAlloc ? 0 : (p.amount || 0),
@@ -556,7 +558,7 @@ export const buildLedgerEntries = (input: {
           /* The reference the cashier typed is kept BESIDE their note, not
              instead of it: both used to compete for `notes`, so a receipt with
              a note lost its reference on the way to the ledger. */
-          notes: [p.notes, p.reference_number ? `Ref: ${p.reference_number}` : ''].filter(Boolean).join(' | ') || undefined,
+          notes: [p.notes, paymentReferenceLabel(p.reference_number)].filter(Boolean).join(' | ') || undefined,
           recorded_by: p.recorded_by,
           /* Stash the invoice context for narration merging. */
           _invNum: invNum,
@@ -610,7 +612,13 @@ export const buildLedgerEntries = (input: {
       const totalCredit = slices.reduce((sum, s) => sum + (s.credit || 0), 0);
       const totalAttachments = slices.reduce((sum, s) => sum + (s.attachments_count || 0), 0);
       const mergedAttachments = slices.flatMap((s) => s.attachments || []);
-      const mergedNotes = slices.map((s) => s.notes).filter(Boolean).join('; ') || undefined;
+      /* Every slice of one voucher was recorded from the same receipt, so its
+         note and reference are identical on all of them. Joining them per
+         slice printed the same "Ref: ..." once for every invoice the voucher
+         paid — a five-invoice payment showed the reference five times. The
+         notes are a SET: distinct notes only. */
+      const mergedNotes =
+        Array.from(new Set(slices.map((s) => s.notes).filter(Boolean))).join('; ') || undefined;
       const minTs = Math.min(...slices.map((s) => s.timestamp));
       const merged: RawEvent = {
         date: first.date,
@@ -624,7 +632,7 @@ export const buildLedgerEntries = (input: {
         case_number: first.case_number,
         doctor_name: first.doctor_name,
         description: isAdvanceAlloc
-          ? `Advance credit applied to ${invNums.join(', ')} (Ref: ${first.notes || 'Advance'})`
+          ? `Advance credit applied to ${invNums.join(', ')}`
           : `Payment received for ${invNums.join(', ')} via ${methodStr}`,
         debit: 0,
         credit: totalCredit,
@@ -671,7 +679,7 @@ export const buildLedgerEntries = (input: {
         payment_method: adv.payment_method,
         attachments_count: (adv.attachments || []).length,
         attachments: adv.attachments || [],
-        notes: [adv.notes, adv.reference_number ? `Ref: ${adv.reference_number}` : ''].filter(Boolean).join(' | ') || undefined,
+        notes: [adv.notes, paymentReferenceLabel(adv.reference_number)].filter(Boolean).join(' | ') || undefined,
         recorded_by: adv.recorded_by
       });
     });
@@ -703,7 +711,7 @@ export const buildLedgerEntries = (input: {
         credit: isCreditNote ? adjAmt : 0,
         attachments_count: (adj.attachments || []).length,
         attachments: adj.attachments || [],
-        notes: (adj.reason || '') + (adj.reference_number ? ` | Ref: ${adj.reference_number}` : ''),
+        notes: [adj.reason, paymentReferenceLabel(adj.reference_number)].filter(Boolean).join(' | ') || undefined,
         recorded_by: adj.recorded_by
       });
     });

@@ -1,9 +1,9 @@
 %PDF-1.4
 1 0 obj
-<< /Type /Catalog /Pages 2 0 R >>
+<< /Type /Catalog /Pages 2 0 R /Lang (en-US) /ViewerPreferences << /DisplayDocTitle true >> >>
 endobj
 2 0 obj
-<< /Type /Pages /Kids [5 0 R] /Count 1 >>
+<< /Type /Pages /Kids [5 0 R 7 0 R] /Count 2 >>
 endobj
 3 0 obj
 << /Type /Font /Subtype /Type1 /BaseFont /Helvetica /Encoding /WinAnsiEncoding >>
@@ -12,251 +12,366 @@ endobj
 << /Type /Font /Subtype /Type1 /BaseFont /Helvetica-Bold /Encoding /WinAnsiEncoding >>
 endobj
 5 0 obj
-<< /Type /Page /Parent 2 0 R /MediaBox [0 0 595 842] /Resources << /Font << /F1 3 0 R /F2 4 0 R >> >> /Contents 6 0 R >>
+<< /Type /Page /Parent 2 0 R /MediaBox [0 0 595 842] /Resources << /Font << /F1 3 0 R /F2 4 0 R >> >> /Tabs /S /Contents 6 0 R >>
 endobj
 6 0 obj
-<< /Length 11061 >>
+<< /Length 10250 >>
 stream
-0.12 g 36 820 523 2.5 re f
-BT 0.15 g /F2 10.5 Tf 1 0 0 1 36 804 Tm (Dental Solution) Tj ET
-BT 0.08 g /F2 19 Tf 1 0 0 1 36 784 Tm (GENERAL LEDGER) Tj ET
-BT 0.4 g /F1 7 Tf 1 0 0 1 36 773 Tm (Account statement and transaction details) Tj ET
-0.5 G 0.6 w 347 748 212 60 re S
-0.78 G 0.4 w 444.5 748 m 444.5 808 l S
-BT 0.25 g /F2 6 Tf 1 0 0 1 353 797.5 Tm (STATEMENT FOR) Tj ET
-BT 0.1 g /F2 7 Tf 1 0 0 1 501.3 797.5 Tm (Arif Dental Clinic) Tj ET
-0.78 G 0.4 w 347 793 m 559 793 l S
-BT 0.25 g /F2 6 Tf 1 0 0 1 353 782.5 Tm (ACCOUNT) Tj ET
-BT 0.1 g /F2 7 Tf 1 0 0 1 498.9 782.5 Tm (Customer Ledger) Tj ET
-0.78 G 0.4 w 347 778 m 559 778 l S
-BT 0.25 g /F2 6 Tf 1 0 0 1 353 767.5 Tm (REPORT PERIOD) Tj ET
-BT 0.1 g /F2 7 Tf 1 0 0 1 527.7 767.5 Tm (All Time) Tj ET
-0.78 G 0.4 w 347 763 m 559 763 l S
-BT 0.25 g /F2 6 Tf 1 0 0 1 353 752.5 Tm (CURRENCY) Tj ET
-BT 0.1 g /F2 7 Tf 1 0 0 1 538.6 752.5 Tm (PKR) Tj ET
-0.35 G 0.9 w 36 736 m 559 736 l S
-BT 0.2 g /F2 7.5 Tf 1 0 0 1 36 716 Tm (TRANSACTION DETAILS) Tj ET
-0.93 g 36 694 523 16 re f
-0.55 G 0.5 w 36 694 m 36 710 l S
-0.55 G 0.5 w 559 694 m 559 710 l S
-0.76 G 0.4 w 89 694 m 89 710 l S
-0.76 G 0.4 w 151 694 m 151 710 l S
-0.76 G 0.4 w 223 694 m 223 710 l S
-0.76 G 0.4 w 442 694 m 442 710 l S
-0.76 G 0.4 w 480 694 m 480 710 l S
-0.76 G 0.4 w 518 694 m 518 710 l S
-BT 0.3 g /F2 6.5 Tf 1 0 0 1 38 703 Tm (DATE) Tj ET
-BT 0.3 g /F2 6.5 Tf 1 0 0 1 91 703 Tm (CASE/JOB) Tj ET
-BT 0.3 g /F2 6.5 Tf 1 0 0 1 153 703 Tm (TYPE) Tj ET
-BT 0.3 g /F2 6.5 Tf 1 0 0 1 225 703 Tm (DESCRIPTION / PARTICULARS) Tj ET
-BT 0.3 g /F2 6.5 Tf 1 0 0 1 458.9 703 Tm (DEBIT) Tj ET
-BT 0.3 g /F2 6.5 Tf 1 0 0 1 491.8 703 Tm (CREDIT) Tj ET
-BT 0.3 g /F2 6.5 Tf 1 0 0 1 523.7 703 Tm (BALANCE) Tj ET
-0.25 G 1 w 36 694 m 559 694 l S
-0.55 G 0.5 w 36 710 m 559 710 l S
-0.55 G 0.5 w 36 675.5 m 36 687 l S
-0.55 G 0.5 w 559 675.5 m 559 687 l S
-0.76 G 0.4 w 89 675.5 m 89 687 l S
-0.76 G 0.4 w 151 675.5 m 151 687 l S
-0.76 G 0.4 w 223 675.5 m 223 687 l S
-0.76 G 0.4 w 442 675.5 m 442 687 l S
-0.76 G 0.4 w 480 675.5 m 480 687 l S
-0.76 G 0.4 w 518 675.5 m 518 687 l S
-BT 0 g /F1 6.5 Tf 1 0 0 1 38 680 Tm (2026-10-05) Tj ET
-BT 0.25 g /F2 6.5 Tf 1 0 0 1 91 680 Tm (DS-0003) Tj ET
-BT 0 g /F1 6.5 Tf 1 0 0 1 153 680 Tm (Case Invoice) Tj ET
-BT 0 g /F1 6.5 Tf 1 0 0 1 225 680 Tm (Invoice for Zirconia \267 Patient: 3289 \267 Teeth: #16 \267 Shade: A2) Tj ET
-BT 0 g /F1 6.5 Tf 1 0 0 1 461.7 680 Tm (5,000) Tj ET
-BT 0 g /F1 6.5 Tf 1 0 0 1 512.4 680 Tm (\226) Tj ET
-BT 0 g /F2 7 Tf 1 0 0 1 536.5 680 Tm (5,000) Tj ET
-0.9 G 0.4 w 36 675.5 m 559 675.5 l S
-0.977 g 36 648.5 523 21 re f
-0.55 G 0.5 w 36 648.5 m 36 669.5 l S
-0.55 G 0.5 w 559 648.5 m 559 669.5 l S
-0.76 G 0.4 w 89 648.5 m 89 669.5 l S
-0.76 G 0.4 w 151 648.5 m 151 669.5 l S
-0.76 G 0.4 w 223 648.5 m 223 669.5 l S
-0.76 G 0.4 w 442 648.5 m 442 669.5 l S
-0.76 G 0.4 w 480 648.5 m 480 669.5 l S
-0.76 G 0.4 w 518 648.5 m 518 669.5 l S
-BT 0 g /F1 6.5 Tf 1 0 0 1 38 662.5 Tm (2026-10-05) Tj ET
-BT 0.25 g /F2 6.5 Tf 1 0 0 1 91 662.5 Tm (DS-0002) Tj ET
-BT 0 g /F1 6.5 Tf 1 0 0 1 153 662.5 Tm (Case Invoice) Tj ET
-BT 0 g /F1 6.5 Tf 1 0 0 1 225 662.5 Tm (Invoice for Zirconia \267 Patient: 3138 \267 Teeth: #12, #13, #15 \267 Shade:) Tj ET
-BT 0 g /F1 6.5 Tf 1 0 0 1 225 653 Tm (A2) Tj ET
-BT 0 g /F1 6.5 Tf 1 0 0 1 458.1 662.5 Tm (15,000) Tj ET
-BT 0 g /F1 6.5 Tf 1 0 0 1 512.4 662.5 Tm (\226) Tj ET
-BT 0 g /F2 7 Tf 1 0 0 1 532.6 662.5 Tm (20,000) Tj ET
-0.9 G 0.4 w 36 648.5 m 559 648.5 l S
-0.55 G 0.5 w 36 621.5 m 36 642.5 l S
-0.55 G 0.5 w 559 621.5 m 559 642.5 l S
-0.76 G 0.4 w 89 621.5 m 89 642.5 l S
-0.76 G 0.4 w 151 621.5 m 151 642.5 l S
-0.76 G 0.4 w 223 621.5 m 223 642.5 l S
-0.76 G 0.4 w 442 621.5 m 442 642.5 l S
-0.76 G 0.4 w 480 621.5 m 480 642.5 l S
-0.76 G 0.4 w 518 621.5 m 518 642.5 l S
-BT 0 g /F1 6.5 Tf 1 0 0 1 38 635.5 Tm (2026-10-06) Tj ET
-BT 0.25 g /F2 6.5 Tf 1 0 0 1 91 635.5 Tm (DS-0035) Tj ET
-BT 0 g /F1 6.5 Tf 1 0 0 1 153 635.5 Tm (Case Invoice) Tj ET
-BT 0 g /F1 6.5 Tf 1 0 0 1 225 635.5 Tm (Invoice for Zirconia \267 Patient: 3173 \267 Teeth: #35, #36, #45, #46 \267) Tj ET
-BT 0 g /F1 6.5 Tf 1 0 0 1 225 626 Tm (Shade: A2) Tj ET
-BT 0 g /F1 6.5 Tf 1 0 0 1 458.1 635.5 Tm (20,000) Tj ET
-BT 0 g /F1 6.5 Tf 1 0 0 1 512.4 635.5 Tm (\226) Tj ET
-BT 0 g /F2 7 Tf 1 0 0 1 532.6 635.5 Tm (40,000) Tj ET
-0.9 G 0.4 w 36 621.5 m 559 621.5 l S
-0.977 g 36 604 523 11.5 re f
-0.55 G 0.5 w 36 604 m 36 615.5 l S
-0.55 G 0.5 w 559 604 m 559 615.5 l S
-0.76 G 0.4 w 89 604 m 89 615.5 l S
-0.76 G 0.4 w 151 604 m 151 615.5 l S
-0.76 G 0.4 w 223 604 m 223 615.5 l S
-0.76 G 0.4 w 442 604 m 442 615.5 l S
-0.76 G 0.4 w 480 604 m 480 615.5 l S
-0.76 G 0.4 w 518 604 m 518 615.5 l S
-BT 0 g /F1 6.5 Tf 1 0 0 1 38 608.5 Tm (2026-10-06) Tj ET
-BT 0.25 g /F2 6.5 Tf 1 0 0 1 91 608.5 Tm (DS-0034) Tj ET
-BT 0 g /F1 6.5 Tf 1 0 0 1 153 608.5 Tm (Case Invoice) Tj ET
-BT 0 g /F1 6.5 Tf 1 0 0 1 225 608.5 Tm (Invoice for Zirconia \267 Patient: 3172 \267 Teeth: #45 \267 Shade: A2) Tj ET
-BT 0 g /F1 6.5 Tf 1 0 0 1 461.7 608.5 Tm (5,000) Tj ET
-BT 0 g /F1 6.5 Tf 1 0 0 1 512.4 608.5 Tm (\226) Tj ET
-BT 0 g /F2 7 Tf 1 0 0 1 532.6 608.5 Tm (45,000) Tj ET
-0.9 G 0.4 w 36 604 m 559 604 l S
-0.55 G 0.5 w 36 586.5 m 36 598 l S
-0.55 G 0.5 w 559 586.5 m 559 598 l S
-0.76 G 0.4 w 89 586.5 m 89 598 l S
-0.76 G 0.4 w 151 586.5 m 151 598 l S
-0.76 G 0.4 w 223 586.5 m 223 598 l S
-0.76 G 0.4 w 442 586.5 m 442 598 l S
-0.76 G 0.4 w 480 586.5 m 480 598 l S
-0.76 G 0.4 w 518 586.5 m 518 598 l S
-BT 0 g /F1 6.5 Tf 1 0 0 1 38 591 Tm (2026-10-06) Tj ET
-BT 0.25 g /F2 6.5 Tf 1 0 0 1 91 591 Tm (DS-0033) Tj ET
-BT 0 g /F1 6.5 Tf 1 0 0 1 153 591 Tm (Case Invoice) Tj ET
-BT 0 g /F1 6.5 Tf 1 0 0 1 225 591 Tm (Invoice for Zirconia \267 Patient: 3171 \267 Teeth: #36 \267 Shade: A2) Tj ET
-BT 0 g /F1 6.5 Tf 1 0 0 1 461.7 591 Tm (5,000) Tj ET
-BT 0 g /F1 6.5 Tf 1 0 0 1 512.4 591 Tm (\226) Tj ET
-BT 0 g /F2 7 Tf 1 0 0 1 532.6 591 Tm (50,000) Tj ET
-0.9 G 0.4 w 36 586.5 m 559 586.5 l S
-0.977 g 36 569 523 11.5 re f
-0.55 G 0.5 w 36 569 m 36 580.5 l S
-0.55 G 0.5 w 559 569 m 559 580.5 l S
-0.76 G 0.4 w 89 569 m 89 580.5 l S
-0.76 G 0.4 w 151 569 m 151 580.5 l S
-0.76 G 0.4 w 223 569 m 223 580.5 l S
-0.76 G 0.4 w 442 569 m 442 580.5 l S
-0.76 G 0.4 w 480 569 m 480 580.5 l S
-0.76 G 0.4 w 518 569 m 518 580.5 l S
-BT 0 g /F1 6.5 Tf 1 0 0 1 38 573.5 Tm (2026-10-08) Tj ET
-BT 0.25 g /F2 6.5 Tf 1 0 0 1 91 573.5 Tm (DS-0077) Tj ET
-BT 0 g /F1 6.5 Tf 1 0 0 1 153 573.5 Tm (Case Invoice) Tj ET
-BT 0 g /F1 6.5 Tf 1 0 0 1 225 573.5 Tm (Invoice for Zirconia \267 Patient: 3216 \267 Teeth: #11, #21 \267 Shade: A3) Tj ET
-BT 0 g /F1 6.5 Tf 1 0 0 1 458.1 573.5 Tm (10,000) Tj ET
-BT 0 g /F1 6.5 Tf 1 0 0 1 512.4 573.5 Tm (\226) Tj ET
-BT 0 g /F2 7 Tf 1 0 0 1 532.6 573.5 Tm (60,000) Tj ET
-0.9 G 0.4 w 36 569 m 559 569 l S
-0.55 G 0.5 w 36 551.5 m 36 563 l S
-0.55 G 0.5 w 559 551.5 m 559 563 l S
-0.76 G 0.4 w 89 551.5 m 89 563 l S
-0.76 G 0.4 w 151 551.5 m 151 563 l S
-0.76 G 0.4 w 223 551.5 m 223 563 l S
-0.76 G 0.4 w 442 551.5 m 442 563 l S
-0.76 G 0.4 w 480 551.5 m 480 563 l S
-0.76 G 0.4 w 518 551.5 m 518 563 l S
-BT 0 g /F1 6.5 Tf 1 0 0 1 38 556 Tm (2026-10-10) Tj ET
-BT 0.25 g /F2 6.5 Tf 1 0 0 1 91 556 Tm (DS-0068) Tj ET
-BT 0 g /F1 6.5 Tf 1 0 0 1 153 556 Tm (Case Invoice) Tj ET
-BT 0 g /F1 6.5 Tf 1 0 0 1 225 556 Tm (Invoice for Zirconia \267 Patient: 3200 \267 Teeth: #46 \267 Shade: A3) Tj ET
-BT 0 g /F1 6.5 Tf 1 0 0 1 461.7 556 Tm (5,000) Tj ET
-BT 0 g /F1 6.5 Tf 1 0 0 1 512.4 556 Tm (\226) Tj ET
-BT 0 g /F2 7 Tf 1 0 0 1 532.6 556 Tm (65,000) Tj ET
-0.9 G 0.4 w 36 551.5 m 559 551.5 l S
-0.977 g 36 524.5 523 21 re f
-0.55 G 0.5 w 36 524.5 m 36 545.5 l S
-0.55 G 0.5 w 559 524.5 m 559 545.5 l S
-0.76 G 0.4 w 89 524.5 m 89 545.5 l S
-0.76 G 0.4 w 151 524.5 m 151 545.5 l S
-0.76 G 0.4 w 223 524.5 m 223 545.5 l S
-0.76 G 0.4 w 442 524.5 m 442 545.5 l S
-0.76 G 0.4 w 480 524.5 m 480 545.5 l S
-0.76 G 0.4 w 518 524.5 m 518 545.5 l S
-BT 0 g /F1 6.5 Tf 1 0 0 1 38 538.5 Tm (2026-10-14) Tj ET
-BT 0.25 g /F2 6.5 Tf 1 0 0 1 91 538.5 Tm (DS-0133) Tj ET
-BT 0 g /F1 6.5 Tf 1 0 0 1 153 538.5 Tm (Case Invoice) Tj ET
-BT 0 g /F1 6.5 Tf 1 0 0 1 225 538.5 Tm (Invoice for Denture \267 Patient: 3273 \267 Teeth: #31, #32, #41, #42 \267) Tj ET
-BT 0 g /F1 6.5 Tf 1 0 0 1 225 529 Tm (Shade: A2) Tj ET
-BT 0 g /F1 6.5 Tf 1 0 0 1 461.7 538.5 Tm (6,000) Tj ET
-BT 0 g /F1 6.5 Tf 1 0 0 1 512.4 538.5 Tm (\226) Tj ET
-BT 0 g /F2 7 Tf 1 0 0 1 532.6 538.5 Tm (71,000) Tj ET
-0.9 G 0.4 w 36 524.5 m 559 524.5 l S
-0.55 G 0.5 w 36 507 m 36 518.5 l S
-0.55 G 0.5 w 559 507 m 559 518.5 l S
-0.76 G 0.4 w 89 507 m 89 518.5 l S
-0.76 G 0.4 w 151 507 m 151 518.5 l S
-0.76 G 0.4 w 223 507 m 223 518.5 l S
-0.76 G 0.4 w 442 507 m 442 518.5 l S
-0.76 G 0.4 w 480 507 m 480 518.5 l S
-0.76 G 0.4 w 518 507 m 518 518.5 l S
-BT 0 g /F1 6.5 Tf 1 0 0 1 38 511.5 Tm (2026-10-14) Tj ET
-BT 0.25 g /F2 6.5 Tf 1 0 0 1 91 511.5 Tm (DS-0132) Tj ET
-BT 0 g /F1 6.5 Tf 1 0 0 1 153 511.5 Tm (Case Invoice) Tj ET
-BT 0 g /F1 6.5 Tf 1 0 0 1 225 511.5 Tm (Invoice for Zirconia \267 Patient: 3272 \267 Teeth: #15 \267 Shade: A2) Tj ET
-BT 0 g /F1 6.5 Tf 1 0 0 1 461.7 511.5 Tm (5,000) Tj ET
-BT 0 g /F1 6.5 Tf 1 0 0 1 512.4 511.5 Tm (\226) Tj ET
-BT 0 g /F2 7 Tf 1 0 0 1 532.6 511.5 Tm (76,000) Tj ET
-0.9 G 0.4 w 36 507 m 559 507 l S
-0.945 g 36 478 523 20 re f
-0.55 G 0.5 w 36 478 m 36 498 l S
-0.55 G 0.5 w 559 478 m 559 498 l S
-0.76 G 0.4 w 89 478 m 89 498 l S
-0.76 G 0.4 w 151 478 m 151 498 l S
-0.76 G 0.4 w 223 478 m 223 498 l S
-0.76 G 0.4 w 442 478 m 442 498 l S
-0.76 G 0.4 w 480 478 m 480 498 l S
-0.76 G 0.4 w 518 478 m 518 498 l S
-0.25 G 1.2 w 36 497 m 559 497 l S
-0.7 G 0.4 w 36 495.4 m 559 495.4 l S
-0.25 G 1 w 36 478 m 559 478 l S
-BT 0.1 g /F2 6.5 Tf 1 0 0 1 42 487 Tm (TOTALS \(9 TRANSACTIONS\)) Tj ET
-BT 0.1 g /F2 6.5 Tf 1 0 0 1 458.1 487 Tm (76,000) Tj ET
-BT 0.1 g /F2 6.5 Tf 1 0 0 1 512.4 487 Tm (0) Tj ET
-BT 0.1 g /F2 8 Tf 1 0 0 1 529.5 487 Tm (76,000) Tj ET
-BT 0.2 g /F2 7.5 Tf 1 0 0 1 36 452 Tm (ACCOUNT SUMMARY) Tj ET
-0.945 g 36 427 523 17 re f
-0.4 G 0.6 w 36 410 523 34 re S
-0.25 G 1 w 36 444 m 559 444 l S
-0.25 G 1 w 36 427 m 559 427 l S
-0.65 G 0.4 w 166.8 410 m 166.8 444 l S
-0.65 G 0.4 w 297.5 410 m 297.5 444 l S
-0.65 G 0.4 w 428.3 410 m 428.3 444 l S
-BT 0.25 g /F2 6 Tf 1 0 0 1 42 433 Tm (OPENING BALANCE) Tj ET
-BT 0.1 g /F2 8 Tf 1 0 0 1 42 415.5 Tm (PKR 0) Tj ET
-BT 0.25 g /F2 6 Tf 1 0 0 1 172.8 433 Tm (TOTAL DEBITS) Tj ET
-BT 0.1 g /F2 8 Tf 1 0 0 1 172.8 415.5 Tm (PKR 76,000) Tj ET
-BT 0.25 g /F2 6 Tf 1 0 0 1 303.5 433 Tm (TOTAL CREDITS) Tj ET
-BT 0.1 g /F2 8 Tf 1 0 0 1 303.5 415.5 Tm (PKR 0) Tj ET
-BT 0.25 g /F2 6 Tf 1 0 0 1 434.3 433 Tm (CLOSING BALANCE) Tj ET
-BT 0.1 g /F2 8 Tf 1 0 0 1 434.3 415.5 Tm (PKR 76,000) Tj ET
-0.4 G 0.6 w 36 380 523 18 re S
-BT 0.1 g /F2 7.5 Tf 1 0 0 1 359.8 386 Tm (Closing balance due from Arif Dental Clinic: PKR 76,000) Tj ET
-BT 0.45 g /F1 6.5 Tf 1 0 0 1 36 368 Tm (Note: This is a computer-generated account statement. Please verify the entries against the clinic\222s records.) Tj ET
-0.7 G 0.4 w 36 61 m 559 61 l S
-BT 0.45 g /F1 6.5 Tf 1 0 0 1 36 48 Tm (Dental Solution \267 General Ledger) Tj ET
-BT 0.45 g /F1 6.5 Tf 1 0 0 1 525.8 48 Tm (Page 1 of 1) Tj ET
-BT 0.45 g /F1 6.5 Tf 1 0 0 1 446 48 Tm (Generated 2026-11-03) Tj ET
+0.106 0.188 0.275 rg 28.3 813.7 538.6 1.6 re f
+BT 0.106 0.188 0.275 rg /F2 9 Tf 1 0 0 1 28.3 791 Tm (Dental Solution) Tj ET
+BT 0.106 0.188 0.275 rg /F2 14 Tf 1 0 0 1 28.3 762.6 Tm (GENERAL LEDGER) Tj ET
+BT 0.45 g /F1 6.5 Tf 1 0 0 1 28.3 747 Tm (Account statement and transaction details \267 1100 \267 Accounts Receivable) Tj ET
+0.55 G 0.6 w 297.4 755.7 269.3 58 re S
+BT 0.4 g /F2 6 Tf 1 0 0 1 303 804.7 Tm (STATEMENT FOR) Tj ET
+BT 0.15 g /F1 6.2 Tf 1 0 0 1 359.7 804.7 Tm (Arif Dental Clinic) Tj ET
+0.55 G 0.4 w 297.4 802.2 m 566.7 802.2 l S
+BT 0.4 g /F2 6 Tf 1 0 0 1 303 793.7 Tm (ACCOUNT) Tj ET
+BT 0.15 g /F1 6.2 Tf 1 0 0 1 359.7 793.7 Tm (Accounts Receivable) Tj ET
+0.55 G 0.4 w 297.4 791.2 m 566.7 791.2 l S
+BT 0.4 g /F2 6 Tf 1 0 0 1 303 782.7 Tm (REPORT PERIOD) Tj ET
+BT 0.15 g /F1 6.2 Tf 1 0 0 1 359.7 782.7 Tm (All Time) Tj ET
+0.55 G 0.4 w 297.4 780.2 m 566.7 780.2 l S
+BT 0.4 g /F2 6 Tf 1 0 0 1 303 771.7 Tm (CURRENCY) Tj ET
+BT 0.15 g /F1 6.2 Tf 1 0 0 1 359.7 771.7 Tm (PKR) Tj ET
+0.55 G 0.4 w 297.4 769.2 m 566.7 769.2 l S
+BT 0.4 g /F2 6 Tf 1 0 0 1 303 760.7 Tm (GENERATED) Tj ET
+BT 0.15 g /F1 6.2 Tf 1 0 0 1 359.7 760.7 Tm (2026-11-03) Tj ET
+0.106 0.188 0.275 RG 0.9 w 28.3 728.6 m 566.7 728.6 l S
+0.93 g 28.3 689.9 538.6 16 re f
+BT 0.2 g /F2 7 Tf 1 0 0 1 48.9 694.9 Tm (DATE) Tj ET
+BT 0.2 g /F2 7 Tf 1 0 0 1 102.3 694.9 Tm (VOUCHER / CASE) Tj ET
+BT 0.2 g /F2 7 Tf 1 0 0 1 249.3 694.9 Tm (DESCRIPTION) Tj ET
+BT 0.2 g /F2 7 Tf 1 0 0 1 392.8 694.9 Tm (DEBIT) Tj ET
+BT 0.2 g /F2 7 Tf 1 0 0 1 453.2 694.9 Tm (CREDIT) Tj ET
+BT 0.2 g /F2 7 Tf 1 0 0 1 517.9 694.9 Tm (BALANCE) Tj ET
+0.55 G 0.5 w 28.3 705.9 m 566.7 705.9 l S
+0.106 0.188 0.275 RG 0.7 w 28.3 689.9 m 566.7 689.9 l S
+0.55 G 0.4 w 85 705.9 m 85 689.9 l S
+0.55 G 0.4 w 170.1 705.9 m 170.1 689.9 l S
+0.55 G 0.4 w 371.3 705.9 m 371.3 689.9 l S
+0.55 G 0.4 w 433.7 705.9 m 433.7 689.9 l S
+0.55 G 0.4 w 496.1 705.9 m 496.1 689.9 l S
+0.55 G 0.4 w 28.3 626.3 m 566.7 626.3 l S
+BT 0.2 g /F1 6.8 Tf 1 0 0 1 32.6 681.4 Tm (05-Oct-2026) Tj ET
+BT 0.12 g /F2 6.6 Tf 1 0 0 1 89.3 681.5 Tm (INV-0002) Tj ET
+BT 0.12 g /F2 6.6 Tf 1 0 0 1 89.3 672.5 Tm (Case DS-0002) Tj ET
+0.965 g 173.1 645.8 195.2 42.4 re f
+0.78 G 0.4 w 173.1 645.8 195.2 42.4 re S
+0.996 0.937 0.937 rg 255.9 629.8 29.7 11 re f
+0.976 0.804 0.804 RG 0.5 w 255.9 629.8 29.7 11 re S
+BT 0.45 g /F2 5.4 Tf 1 0 0 1 177.1 677.8 Tm (Patient:) Tj ET
+BT 0.15 g /F1 6.2 Tf 1 0 0 1 205.1 677.8 Tm (Demo Patient) Tj ET
+BT 0.45 g /F2 5.4 Tf 1 0 0 1 274.7 677.8 Tm (Procedure:) Tj ET
+BT 0.15 g /F1 6.2 Tf 1 0 0 1 302.7 677.8 Tm (Zirconia) Tj ET
+BT 0.45 g /F2 5.4 Tf 1 0 0 1 177.1 669.2 Tm (Teeth:) Tj ET
+BT 0.15 g /F1 6.2 Tf 1 0 0 1 205.1 669.2 Tm (#11, #21) Tj ET
+BT 0.45 g /F2 5.4 Tf 1 0 0 1 274.7 669.2 Tm (Shade:) Tj ET
+BT 0.15 g /F1 6.2 Tf 1 0 0 1 302.7 669.2 Tm (A2) Tj ET
+BT 0.45 g /F2 5.4 Tf 1 0 0 1 177.1 660.6 Tm (Received:) Tj ET
+BT 0.15 g /F1 6.2 Tf 1 0 0 1 205.1 660.6 Tm (Oct 1, 2026) Tj ET
+BT 0.45 g /F2 5.4 Tf 1 0 0 1 274.7 660.6 Tm (Delivery:) Tj ET
+BT 0.15 g /F1 6.2 Tf 1 0 0 1 302.7 660.6 Tm (Oct 12, 2026) Tj ET
+BT 0.45 g /F2 5.4 Tf 1 0 0 1 177.1 652 Tm (Units:) Tj ET
+BT 0.15 g /F1 6.2 Tf 1 0 0 1 205.1 652 Tm (2 units) Tj ET
+BT 0.616 0.129 0.153 rg /F2 5.6 Tf 1 0 0 1 261.4 633.4 Tm (UNPAID) Tj ET
+BT 0.15 g /F1 7.2 Tf 1 0 0 1 397.4 681.3 Tm (15,000.00) Tj ET
+BT 0.15 g /F1 7.2 Tf 1 0 0 1 463.7 681.3 Tm (\227) Tj ET
+BT 0.1 g /F2 7.4 Tf 1 0 0 1 529.8 681.3 Tm (15,000.00) Tj ET
+0.55 G 0.4 w 28.3 562.6 m 566.7 562.6 l S
+BT 0.2 g /F1 6.8 Tf 1 0 0 1 32.6 617.8 Tm (05-Oct-2026) Tj ET
+BT 0.12 g /F2 6.6 Tf 1 0 0 1 89.3 617.9 Tm (INV-0003) Tj ET
+BT 0.12 g /F2 6.6 Tf 1 0 0 1 89.3 608.9 Tm (Case DS-0003) Tj ET
+0.965 g 173.1 582.1 195.2 42.4 re f
+0.78 G 0.4 w 173.1 582.1 195.2 42.4 re S
+0.937 0.976 0.953 rg 227.8 566.1 23.5 11 re f
+0.655 0.878 0.78 RG 0.5 w 227.8 566.1 23.5 11 re S
+BT 0.45 g /F2 5.4 Tf 1 0 0 1 177.1 614.2 Tm (Patient:) Tj ET
+BT 0.15 g /F1 6.2 Tf 1 0 0 1 205.1 614.2 Tm (Demo Patient) Tj ET
+BT 0.45 g /F2 5.4 Tf 1 0 0 1 274.7 614.2 Tm (Procedure:) Tj ET
+BT 0.15 g /F1 6.2 Tf 1 0 0 1 302.7 614.2 Tm (Zirconia) Tj ET
+BT 0.45 g /F2 5.4 Tf 1 0 0 1 177.1 605.6 Tm (Teeth:) Tj ET
+BT 0.15 g /F1 6.2 Tf 1 0 0 1 205.1 605.6 Tm (#11, #21) Tj ET
+BT 0.45 g /F2 5.4 Tf 1 0 0 1 274.7 605.6 Tm (Shade:) Tj ET
+BT 0.15 g /F1 6.2 Tf 1 0 0 1 302.7 605.6 Tm (A2) Tj ET
+BT 0.45 g /F2 5.4 Tf 1 0 0 1 177.1 597 Tm (Received:) Tj ET
+BT 0.15 g /F1 6.2 Tf 1 0 0 1 205.1 597 Tm (Oct 1, 2026) Tj ET
+BT 0.45 g /F2 5.4 Tf 1 0 0 1 274.7 597 Tm (Delivery:) Tj ET
+BT 0.15 g /F1 6.2 Tf 1 0 0 1 302.7 597 Tm (Oct 12, 2026) Tj ET
+BT 0.45 g /F2 5.4 Tf 1 0 0 1 177.1 588.4 Tm (Paid as:) Tj ET
+BT 0.15 g /F1 6.2 Tf 1 0 0 1 205.1 588.4 Tm (Bank \267 Ref: TX-9911) Tj ET
+BT 0.45 g /F2 5.4 Tf 1 0 0 1 274.7 588.4 Tm (Units:) Tj ET
+BT 0.15 g /F1 6.2 Tf 1 0 0 1 302.7 588.4 Tm (2 units) Tj ET
+BT 0.024 0.404 0.243 rg /F2 5.6 Tf 1 0 0 1 233.3 569.8 Tm (PAID) Tj ET
+BT 0.024 0.404 0.243 rg /F2 6 Tf 1 0 0 1 256.2 569.7 Tm (Paid on 06-Oct-2026) Tj ET
+BT 0.15 g /F1 7.2 Tf 1 0 0 1 401.4 617.7 Tm (5,000.00) Tj ET
+BT 0.15 g /F1 7.2 Tf 1 0 0 1 463.7 617.7 Tm (\227) Tj ET
+BT 0.1 g /F2 7.4 Tf 1 0 0 1 529.8 617.7 Tm (20,000.00) Tj ET
+0.55 G 0.4 w 28.3 499 m 566.7 499 l S
+BT 0.2 g /F1 6.8 Tf 1 0 0 1 32.6 554.1 Tm (06-Oct-2026) Tj ET
+BT 0.12 g /F2 6.6 Tf 1 0 0 1 89.3 554.2 Tm (INV-0033) Tj ET
+BT 0.12 g /F2 6.6 Tf 1 0 0 1 89.3 545.2 Tm (Case DS-0033) Tj ET
+0.965 g 173.1 518.5 195.2 42.4 re f
+0.78 G 0.4 w 173.1 518.5 195.2 42.4 re S
+0.996 0.965 0.878 rg 254.3 502.5 32.8 11 re f
+0.949 0.831 0.435 RG 0.5 w 254.3 502.5 32.8 11 re S
+BT 0.45 g /F2 5.4 Tf 1 0 0 1 177.1 550.5 Tm (Patient:) Tj ET
+BT 0.15 g /F1 6.2 Tf 1 0 0 1 205.1 550.5 Tm (Demo Patient) Tj ET
+BT 0.45 g /F2 5.4 Tf 1 0 0 1 274.7 550.5 Tm (Procedure:) Tj ET
+BT 0.15 g /F1 6.2 Tf 1 0 0 1 302.7 550.5 Tm (Zirconia) Tj ET
+BT 0.45 g /F2 5.4 Tf 1 0 0 1 177.1 541.9 Tm (Teeth:) Tj ET
+BT 0.15 g /F1 6.2 Tf 1 0 0 1 205.1 541.9 Tm (#11, #21) Tj ET
+BT 0.45 g /F2 5.4 Tf 1 0 0 1 274.7 541.9 Tm (Shade:) Tj ET
+BT 0.15 g /F1 6.2 Tf 1 0 0 1 302.7 541.9 Tm (A2) Tj ET
+BT 0.45 g /F2 5.4 Tf 1 0 0 1 177.1 533.3 Tm (Received:) Tj ET
+BT 0.15 g /F1 6.2 Tf 1 0 0 1 205.1 533.3 Tm (Oct 1, 2026) Tj ET
+BT 0.45 g /F2 5.4 Tf 1 0 0 1 274.7 533.3 Tm (Delivery:) Tj ET
+BT 0.15 g /F1 6.2 Tf 1 0 0 1 302.7 533.3 Tm (Oct 12, 2026) Tj ET
+BT 0.45 g /F2 5.4 Tf 1 0 0 1 177.1 524.7 Tm (Paid as:) Tj ET
+BT 0.15 g /F1 6.2 Tf 1 0 0 1 205.1 524.7 Tm (Cash) Tj ET
+BT 0.45 g /F2 5.4 Tf 1 0 0 1 274.7 524.7 Tm (Units:) Tj ET
+BT 0.15 g /F1 6.2 Tf 1 0 0 1 302.7 524.7 Tm (2 units) Tj ET
+BT 0.549 0.361 0.055 rg /F2 5.6 Tf 1 0 0 1 259.8 506.1 Tm (PARTIAL) Tj ET
+BT 0.15 g /F1 7.2 Tf 1 0 0 1 401.4 554 Tm (5,000.00) Tj ET
+BT 0.15 g /F1 7.2 Tf 1 0 0 1 463.7 554 Tm (\227) Tj ET
+BT 0.1 g /F2 7.4 Tf 1 0 0 1 529.8 554 Tm (25,000.00) Tj ET
+0.55 G 0.4 w 28.3 435.3 m 566.7 435.3 l S
+BT 0.2 g /F1 6.8 Tf 1 0 0 1 32.6 490.5 Tm (06-Oct-2026) Tj ET
+BT 0.12 g /F2 6.6 Tf 1 0 0 1 89.3 490.6 Tm (INV-0034) Tj ET
+BT 0.12 g /F2 6.6 Tf 1 0 0 1 89.3 481.6 Tm (Case DS-0034) Tj ET
+0.965 g 173.1 454.8 195.2 42.4 re f
+0.78 G 0.4 w 173.1 454.8 195.2 42.4 re S
+0.996 0.937 0.937 rg 255.9 438.8 29.7 11 re f
+0.976 0.804 0.804 RG 0.5 w 255.9 438.8 29.7 11 re S
+BT 0.45 g /F2 5.4 Tf 1 0 0 1 177.1 486.9 Tm (Patient:) Tj ET
+BT 0.15 g /F1 6.2 Tf 1 0 0 1 205.1 486.9 Tm (Demo Patient) Tj ET
+BT 0.45 g /F2 5.4 Tf 1 0 0 1 274.7 486.9 Tm (Procedure:) Tj ET
+BT 0.15 g /F1 6.2 Tf 1 0 0 1 302.7 486.9 Tm (Zirconia) Tj ET
+BT 0.45 g /F2 5.4 Tf 1 0 0 1 177.1 478.3 Tm (Teeth:) Tj ET
+BT 0.15 g /F1 6.2 Tf 1 0 0 1 205.1 478.3 Tm (#11, #21) Tj ET
+BT 0.45 g /F2 5.4 Tf 1 0 0 1 274.7 478.3 Tm (Shade:) Tj ET
+BT 0.15 g /F1 6.2 Tf 1 0 0 1 302.7 478.3 Tm (A2) Tj ET
+BT 0.45 g /F2 5.4 Tf 1 0 0 1 177.1 469.7 Tm (Received:) Tj ET
+BT 0.15 g /F1 6.2 Tf 1 0 0 1 205.1 469.7 Tm (Oct 1, 2026) Tj ET
+BT 0.45 g /F2 5.4 Tf 1 0 0 1 274.7 469.7 Tm (Delivery:) Tj ET
+BT 0.15 g /F1 6.2 Tf 1 0 0 1 302.7 469.7 Tm (Oct 12, 2026) Tj ET
+BT 0.45 g /F2 5.4 Tf 1 0 0 1 177.1 461.1 Tm (Units:) Tj ET
+BT 0.15 g /F1 6.2 Tf 1 0 0 1 205.1 461.1 Tm (2 units) Tj ET
+BT 0.616 0.129 0.153 rg /F2 5.6 Tf 1 0 0 1 261.4 442.5 Tm (UNPAID) Tj ET
+BT 0.15 g /F1 7.2 Tf 1 0 0 1 401.4 490.4 Tm (5,000.00) Tj ET
+BT 0.15 g /F1 7.2 Tf 1 0 0 1 463.7 490.4 Tm (\227) Tj ET
+BT 0.1 g /F2 7.4 Tf 1 0 0 1 529.8 490.4 Tm (30,000.00) Tj ET
+0.55 G 0.4 w 28.3 371.7 m 566.7 371.7 l S
+BT 0.2 g /F1 6.8 Tf 1 0 0 1 32.6 426.8 Tm (06-Oct-2026) Tj ET
+BT 0.12 g /F2 6.6 Tf 1 0 0 1 89.3 426.9 Tm (INV-0035) Tj ET
+BT 0.12 g /F2 6.6 Tf 1 0 0 1 89.3 417.9 Tm (Case DS-0035) Tj ET
+0.965 g 173.1 391.2 195.2 42.4 re f
+0.78 G 0.4 w 173.1 391.2 195.2 42.4 re S
+0.996 0.937 0.937 rg 255.9 375.2 29.7 11 re f
+0.976 0.804 0.804 RG 0.5 w 255.9 375.2 29.7 11 re S
+BT 0.45 g /F2 5.4 Tf 1 0 0 1 177.1 423.2 Tm (Patient:) Tj ET
+BT 0.15 g /F1 6.2 Tf 1 0 0 1 205.1 423.2 Tm (Demo Patient) Tj ET
+BT 0.45 g /F2 5.4 Tf 1 0 0 1 274.7 423.2 Tm (Procedure:) Tj ET
+BT 0.15 g /F1 6.2 Tf 1 0 0 1 302.7 423.2 Tm (Zirconia) Tj ET
+BT 0.45 g /F2 5.4 Tf 1 0 0 1 177.1 414.6 Tm (Teeth:) Tj ET
+BT 0.15 g /F1 6.2 Tf 1 0 0 1 205.1 414.6 Tm (#11, #21) Tj ET
+BT 0.45 g /F2 5.4 Tf 1 0 0 1 274.7 414.6 Tm (Shade:) Tj ET
+BT 0.15 g /F1 6.2 Tf 1 0 0 1 302.7 414.6 Tm (A2) Tj ET
+BT 0.45 g /F2 5.4 Tf 1 0 0 1 177.1 406 Tm (Received:) Tj ET
+BT 0.15 g /F1 6.2 Tf 1 0 0 1 205.1 406 Tm (Oct 1, 2026) Tj ET
+BT 0.45 g /F2 5.4 Tf 1 0 0 1 274.7 406 Tm (Delivery:) Tj ET
+BT 0.15 g /F1 6.2 Tf 1 0 0 1 302.7 406 Tm (Oct 12, 2026) Tj ET
+BT 0.45 g /F2 5.4 Tf 1 0 0 1 177.1 397.4 Tm (Units:) Tj ET
+BT 0.15 g /F1 6.2 Tf 1 0 0 1 205.1 397.4 Tm (2 units) Tj ET
+BT 0.616 0.129 0.153 rg /F2 5.6 Tf 1 0 0 1 261.4 378.8 Tm (UNPAID) Tj ET
+BT 0.15 g /F1 7.2 Tf 1 0 0 1 397.4 426.7 Tm (20,000.00) Tj ET
+BT 0.15 g /F1 7.2 Tf 1 0 0 1 463.7 426.7 Tm (\227) Tj ET
+BT 0.1 g /F2 7.4 Tf 1 0 0 1 529.8 426.7 Tm (50,000.00) Tj ET
+0.55 G 0.4 w 28.3 689.9 m 28.3 371.7 l S
+0.55 G 0.4 w 566.7 689.9 m 566.7 371.7 l S
+0.55 G 0.4 w 85 689.9 m 85 371.7 l S
+0.55 G 0.4 w 170.1 689.9 m 170.1 371.7 l S
+0.55 G 0.4 w 371.3 689.9 m 371.3 371.7 l S
+0.55 G 0.4 w 433.7 689.9 m 433.7 371.7 l S
+0.55 G 0.4 w 496.1 689.9 m 496.1 371.7 l S
+0.55 G 0.5 w 28.3 42 m 566.7 42 l S
+BT 0.5 g /F1 6 Tf 1 0 0 1 28.3 34 Tm (Dental Solution \267 General Ledger \267 Arif Dental Clinic) Tj ET
+BT 0.4 g /F2 6.5 Tf 1 0 0 1 532.3 34 Tm (Page 1 of 2) Tj ET
 endstream
 endobj
+7 0 obj
+<< /Type /Page /Parent 2 0 R /MediaBox [0 0 595 842] /Resources << /Font << /F1 3 0 R /F2 4 0 R >> >> /Tabs /S /Contents 8 0 R >>
+endobj
+8 0 obj
+<< /Length 8644 >>
+stream
+0.106 0.188 0.275 rg 28.3 819.3 538.6 1.4 re f
+BT 0.106 0.188 0.275 rg /F2 8 Tf 1 0 0 1 28.3 799.5 Tm (GENERAL LEDGER) Tj ET
+BT 0.4 g /F1 6 Tf 1 0 0 1 136.1 799.5 Tm (Arif Dental Clinic \267 Accounts Receivable \267 All Time) Tj ET
+0.55 G 0.5 w 28.3 779.6 m 566.7 779.6 l S
+0.93 g 28.3 752.3 538.6 16 re f
+BT 0.2 g /F2 7 Tf 1 0 0 1 48.9 757.3 Tm (DATE) Tj ET
+BT 0.2 g /F2 7 Tf 1 0 0 1 102.3 757.3 Tm (VOUCHER / CASE) Tj ET
+BT 0.2 g /F2 7 Tf 1 0 0 1 249.3 757.3 Tm (DESCRIPTION) Tj ET
+BT 0.2 g /F2 7 Tf 1 0 0 1 392.8 757.3 Tm (DEBIT) Tj ET
+BT 0.2 g /F2 7 Tf 1 0 0 1 453.2 757.3 Tm (CREDIT) Tj ET
+BT 0.2 g /F2 7 Tf 1 0 0 1 517.9 757.3 Tm (BALANCE) Tj ET
+0.55 G 0.5 w 28.3 768.3 m 566.7 768.3 l S
+0.106 0.188 0.275 RG 0.7 w 28.3 752.3 m 566.7 752.3 l S
+0.55 G 0.4 w 85 768.3 m 85 752.3 l S
+0.55 G 0.4 w 170.1 768.3 m 170.1 752.3 l S
+0.55 G 0.4 w 371.3 768.3 m 371.3 752.3 l S
+0.55 G 0.4 w 433.7 768.3 m 433.7 752.3 l S
+0.55 G 0.4 w 496.1 768.3 m 496.1 752.3 l S
+0.55 G 0.4 w 28.3 688.6 m 566.7 688.6 l S
+BT 0.2 g /F1 6.8 Tf 1 0 0 1 32.6 743.8 Tm (08-Oct-2026) Tj ET
+BT 0.12 g /F2 6.6 Tf 1 0 0 1 89.3 743.9 Tm (INV-0077) Tj ET
+BT 0.12 g /F2 6.6 Tf 1 0 0 1 89.3 734.9 Tm (Case DS-0077) Tj ET
+0.965 g 173.1 708.1 195.2 42.4 re f
+0.78 G 0.4 w 173.1 708.1 195.2 42.4 re S
+0.996 0.937 0.937 rg 255.9 692.1 29.7 11 re f
+0.976 0.804 0.804 RG 0.5 w 255.9 692.1 29.7 11 re S
+BT 0.45 g /F2 5.4 Tf 1 0 0 1 177.1 740.2 Tm (Patient:) Tj ET
+BT 0.15 g /F1 6.2 Tf 1 0 0 1 205.1 740.2 Tm (Demo Patient) Tj ET
+BT 0.45 g /F2 5.4 Tf 1 0 0 1 274.7 740.2 Tm (Procedure:) Tj ET
+BT 0.15 g /F1 6.2 Tf 1 0 0 1 302.7 740.2 Tm (Zirconia) Tj ET
+BT 0.45 g /F2 5.4 Tf 1 0 0 1 177.1 731.6 Tm (Teeth:) Tj ET
+BT 0.15 g /F1 6.2 Tf 1 0 0 1 205.1 731.6 Tm (#11, #21) Tj ET
+BT 0.45 g /F2 5.4 Tf 1 0 0 1 274.7 731.6 Tm (Shade:) Tj ET
+BT 0.15 g /F1 6.2 Tf 1 0 0 1 302.7 731.6 Tm (A2) Tj ET
+BT 0.45 g /F2 5.4 Tf 1 0 0 1 177.1 723 Tm (Received:) Tj ET
+BT 0.15 g /F1 6.2 Tf 1 0 0 1 205.1 723 Tm (Oct 1, 2026) Tj ET
+BT 0.45 g /F2 5.4 Tf 1 0 0 1 274.7 723 Tm (Delivery:) Tj ET
+BT 0.15 g /F1 6.2 Tf 1 0 0 1 302.7 723 Tm (Oct 12, 2026) Tj ET
+BT 0.45 g /F2 5.4 Tf 1 0 0 1 177.1 714.4 Tm (Units:) Tj ET
+BT 0.15 g /F1 6.2 Tf 1 0 0 1 205.1 714.4 Tm (2 units) Tj ET
+BT 0.616 0.129 0.153 rg /F2 5.6 Tf 1 0 0 1 261.4 695.8 Tm (UNPAID) Tj ET
+BT 0.15 g /F1 7.2 Tf 1 0 0 1 397.4 743.7 Tm (10,000.00) Tj ET
+BT 0.15 g /F1 7.2 Tf 1 0 0 1 463.7 743.7 Tm (\227) Tj ET
+BT 0.1 g /F2 7.4 Tf 1 0 0 1 529.8 743.7 Tm (60,000.00) Tj ET
+0.55 G 0.4 w 28.3 625 m 566.7 625 l S
+BT 0.2 g /F1 6.8 Tf 1 0 0 1 32.6 680.2 Tm (10-Oct-2026) Tj ET
+BT 0.12 g /F2 6.6 Tf 1 0 0 1 89.3 680.2 Tm (INV-0068) Tj ET
+BT 0.12 g /F2 6.6 Tf 1 0 0 1 89.3 671.2 Tm (Case DS-0068) Tj ET
+0.965 g 173.1 644.5 195.2 42.4 re f
+0.78 G 0.4 w 173.1 644.5 195.2 42.4 re S
+0.996 0.937 0.937 rg 255.9 628.5 29.7 11 re f
+0.976 0.804 0.804 RG 0.5 w 255.9 628.5 29.7 11 re S
+BT 0.45 g /F2 5.4 Tf 1 0 0 1 177.1 676.6 Tm (Patient:) Tj ET
+BT 0.15 g /F1 6.2 Tf 1 0 0 1 205.1 676.6 Tm (Demo Patient) Tj ET
+BT 0.45 g /F2 5.4 Tf 1 0 0 1 274.7 676.6 Tm (Procedure:) Tj ET
+BT 0.15 g /F1 6.2 Tf 1 0 0 1 302.7 676.6 Tm (Zirconia) Tj ET
+BT 0.45 g /F2 5.4 Tf 1 0 0 1 177.1 668 Tm (Teeth:) Tj ET
+BT 0.15 g /F1 6.2 Tf 1 0 0 1 205.1 668 Tm (#11, #21) Tj ET
+BT 0.45 g /F2 5.4 Tf 1 0 0 1 274.7 668 Tm (Shade:) Tj ET
+BT 0.15 g /F1 6.2 Tf 1 0 0 1 302.7 668 Tm (A2) Tj ET
+BT 0.45 g /F2 5.4 Tf 1 0 0 1 177.1 659.4 Tm (Received:) Tj ET
+BT 0.15 g /F1 6.2 Tf 1 0 0 1 205.1 659.4 Tm (Oct 1, 2026) Tj ET
+BT 0.45 g /F2 5.4 Tf 1 0 0 1 274.7 659.4 Tm (Delivery:) Tj ET
+BT 0.15 g /F1 6.2 Tf 1 0 0 1 302.7 659.4 Tm (Oct 12, 2026) Tj ET
+BT 0.45 g /F2 5.4 Tf 1 0 0 1 177.1 650.8 Tm (Units:) Tj ET
+BT 0.15 g /F1 6.2 Tf 1 0 0 1 205.1 650.8 Tm (2 units) Tj ET
+BT 0.616 0.129 0.153 rg /F2 5.6 Tf 1 0 0 1 261.4 632.2 Tm (UNPAID) Tj ET
+BT 0.15 g /F1 7.2 Tf 1 0 0 1 401.4 680 Tm (5,000.00) Tj ET
+BT 0.15 g /F1 7.2 Tf 1 0 0 1 463.7 680 Tm (\227) Tj ET
+BT 0.1 g /F2 7.4 Tf 1 0 0 1 529.8 680 Tm (65,000.00) Tj ET
+0.55 G 0.4 w 28.3 561.3 m 566.7 561.3 l S
+BT 0.2 g /F1 6.8 Tf 1 0 0 1 32.6 616.5 Tm (14-Oct-2026) Tj ET
+BT 0.12 g /F2 6.6 Tf 1 0 0 1 89.3 616.6 Tm (INV-0132) Tj ET
+BT 0.12 g /F2 6.6 Tf 1 0 0 1 89.3 607.6 Tm (Case DS-0132) Tj ET
+0.965 g 173.1 580.8 195.2 42.4 re f
+0.78 G 0.4 w 173.1 580.8 195.2 42.4 re S
+0.996 0.937 0.937 rg 255.9 564.8 29.7 11 re f
+0.976 0.804 0.804 RG 0.5 w 255.9 564.8 29.7 11 re S
+BT 0.45 g /F2 5.4 Tf 1 0 0 1 177.1 612.9 Tm (Patient:) Tj ET
+BT 0.15 g /F1 6.2 Tf 1 0 0 1 205.1 612.9 Tm (Demo Patient) Tj ET
+BT 0.45 g /F2 5.4 Tf 1 0 0 1 274.7 612.9 Tm (Procedure:) Tj ET
+BT 0.15 g /F1 6.2 Tf 1 0 0 1 302.7 612.9 Tm (Zirconia) Tj ET
+BT 0.45 g /F2 5.4 Tf 1 0 0 1 177.1 604.3 Tm (Teeth:) Tj ET
+BT 0.15 g /F1 6.2 Tf 1 0 0 1 205.1 604.3 Tm (#11, #21) Tj ET
+BT 0.45 g /F2 5.4 Tf 1 0 0 1 274.7 604.3 Tm (Shade:) Tj ET
+BT 0.15 g /F1 6.2 Tf 1 0 0 1 302.7 604.3 Tm (A2) Tj ET
+BT 0.45 g /F2 5.4 Tf 1 0 0 1 177.1 595.7 Tm (Received:) Tj ET
+BT 0.15 g /F1 6.2 Tf 1 0 0 1 205.1 595.7 Tm (Oct 1, 2026) Tj ET
+BT 0.45 g /F2 5.4 Tf 1 0 0 1 274.7 595.7 Tm (Delivery:) Tj ET
+BT 0.15 g /F1 6.2 Tf 1 0 0 1 302.7 595.7 Tm (Oct 12, 2026) Tj ET
+BT 0.45 g /F2 5.4 Tf 1 0 0 1 177.1 587.1 Tm (Units:) Tj ET
+BT 0.15 g /F1 6.2 Tf 1 0 0 1 205.1 587.1 Tm (2 units) Tj ET
+BT 0.616 0.129 0.153 rg /F2 5.6 Tf 1 0 0 1 261.4 568.5 Tm (UNPAID) Tj ET
+BT 0.15 g /F1 7.2 Tf 1 0 0 1 401.4 616.4 Tm (5,000.00) Tj ET
+BT 0.15 g /F1 7.2 Tf 1 0 0 1 463.7 616.4 Tm (\227) Tj ET
+BT 0.1 g /F2 7.4 Tf 1 0 0 1 529.8 616.4 Tm (70,000.00) Tj ET
+0.55 G 0.4 w 28.3 497.7 m 566.7 497.7 l S
+BT 0.2 g /F1 6.8 Tf 1 0 0 1 32.6 552.9 Tm (14-Oct-2026) Tj ET
+BT 0.12 g /F2 6.6 Tf 1 0 0 1 89.3 552.9 Tm (INV-0133) Tj ET
+BT 0.12 g /F2 6.6 Tf 1 0 0 1 89.3 543.9 Tm (Case DS-0133) Tj ET
+0.965 g 173.1 517.2 195.2 42.4 re f
+0.78 G 0.4 w 173.1 517.2 195.2 42.4 re S
+0.996 0.937 0.937 rg 255.9 501.2 29.7 11 re f
+0.976 0.804 0.804 RG 0.5 w 255.9 501.2 29.7 11 re S
+BT 0.45 g /F2 5.4 Tf 1 0 0 1 177.1 549.3 Tm (Patient:) Tj ET
+BT 0.15 g /F1 6.2 Tf 1 0 0 1 205.1 549.3 Tm (Demo Patient) Tj ET
+BT 0.45 g /F2 5.4 Tf 1 0 0 1 274.7 549.3 Tm (Procedure:) Tj ET
+BT 0.15 g /F1 6.2 Tf 1 0 0 1 302.7 549.3 Tm (Zirconia) Tj ET
+BT 0.45 g /F2 5.4 Tf 1 0 0 1 177.1 540.7 Tm (Teeth:) Tj ET
+BT 0.15 g /F1 6.2 Tf 1 0 0 1 205.1 540.7 Tm (#11, #21) Tj ET
+BT 0.45 g /F2 5.4 Tf 1 0 0 1 274.7 540.7 Tm (Shade:) Tj ET
+BT 0.15 g /F1 6.2 Tf 1 0 0 1 302.7 540.7 Tm (A2) Tj ET
+BT 0.45 g /F2 5.4 Tf 1 0 0 1 177.1 532.1 Tm (Received:) Tj ET
+BT 0.15 g /F1 6.2 Tf 1 0 0 1 205.1 532.1 Tm (Oct 1, 2026) Tj ET
+BT 0.45 g /F2 5.4 Tf 1 0 0 1 274.7 532.1 Tm (Delivery:) Tj ET
+BT 0.15 g /F1 6.2 Tf 1 0 0 1 302.7 532.1 Tm (Oct 12, 2026) Tj ET
+BT 0.45 g /F2 5.4 Tf 1 0 0 1 177.1 523.5 Tm (Units:) Tj ET
+BT 0.15 g /F1 6.2 Tf 1 0 0 1 205.1 523.5 Tm (2 units) Tj ET
+BT 0.616 0.129 0.153 rg /F2 5.6 Tf 1 0 0 1 261.4 504.9 Tm (UNPAID) Tj ET
+BT 0.15 g /F1 7.2 Tf 1 0 0 1 401.4 552.7 Tm (6,000.00) Tj ET
+BT 0.15 g /F1 7.2 Tf 1 0 0 1 463.7 552.7 Tm (\227) Tj ET
+BT 0.1 g /F2 7.4 Tf 1 0 0 1 529.8 552.7 Tm (76,000.00) Tj ET
+0.106 0.188 0.275 RG 1.1 w 28.3 493.7 m 566.7 493.7 l S
+BT 0.1 g /F2 7.2 Tf 1 0 0 1 32.6 482.7 Tm (TOTAL \(9 TRANSACTIONS\)) Tj ET
+BT 0.1 g /F2 7.2 Tf 1 0 0 1 397.4 482.7 Tm (76,000.00) Tj ET
+BT 0.1 g /F2 7.2 Tf 1 0 0 1 477.8 482.7 Tm (0.00) Tj ET
+BT 0.05 g /F2 7.6000000000000005 Tf 1 0 0 1 528.9 482.7 Tm (76,000.00) Tj ET
+0.106 0.188 0.275 RG 0.8 w 28.3 478.7 m 566.7 478.7 l S
+0.55 G 0.6 w 297.4 405.7 269.3 62 re S
+BT 0.106 0.188 0.275 rg /F2 6.5 Tf 1 0 0 1 303 457.7 Tm (ACCOUNT SUMMARY \267 Accounts Receivable) Tj ET
+BT 0.35 g /F1 6.5 Tf 1 0 0 1 303 449.7 Tm (OPENING BALANCE) Tj ET
+BT 0.1 g /F1 7 Tf 1 0 0 1 533.7 449.7 Tm (PKR 0.00) Tj ET
+BT 0.35 g /F1 6.5 Tf 1 0 0 1 303 438.7 Tm (TOTAL DEBITS) Tj ET
+BT 0.1 g /F1 7 Tf 1 0 0 1 516.2 438.7 Tm (PKR 76,000.00) Tj ET
+BT 0.35 g /F1 6.5 Tf 1 0 0 1 303 427.7 Tm (TOTAL CREDITS) Tj ET
+BT 0.1 g /F1 7 Tf 1 0 0 1 533.7 427.7 Tm (PKR 0.00) Tj ET
+BT 0.35 g /F1 6.5 Tf 1 0 0 1 303 416.7 Tm (CLOSING BALANCE) Tj ET
+BT 0.1 g /F2 7 Tf 1 0 0 1 516.2 416.7 Tm (PKR 76,000.00) Tj ET
+BT 0.42 g /F1 6 Tf 1 0 0 1 32.6 397.7 Tm (Verification: opening PKR 0.00 + debits PKR 76,000.00 - credits PKR 0.00 = closing PKR 76,000.00.) Tj ET
+0.55 G 0.4 w 28.3 752.3 m 28.3 497.7 l S
+0.55 G 0.4 w 566.7 752.3 m 566.7 497.7 l S
+0.55 G 0.4 w 85 752.3 m 85 497.7 l S
+0.55 G 0.4 w 170.1 752.3 m 170.1 497.7 l S
+0.55 G 0.4 w 371.3 752.3 m 371.3 497.7 l S
+0.55 G 0.4 w 433.7 752.3 m 433.7 497.7 l S
+0.55 G 0.4 w 496.1 752.3 m 496.1 497.7 l S
+0.55 G 0.5 w 28.3 42 m 566.7 42 l S
+BT 0.5 g /F1 6 Tf 1 0 0 1 28.3 34 Tm (Dental Solution \267 General Ledger \267 Arif Dental Clinic) Tj ET
+BT 0.4 g /F2 6.5 Tf 1 0 0 1 532.3 34 Tm (Page 2 of 2) Tj ET
+endstream
+endobj
+9 0 obj
+<< /Title (General Ledger - Arif Dental Clinic - All Time) /Author (Dental Solution) /Subject (Accounts receivable statement for Arif Dental Clinic) /Keywords (general ledger, accounts receivable, 1100, Arif Dental Clinic) /Creator (Dental Solutions) /Producer (Dental Solutions PDF Engine) /CreationDate (D:20261103000000Z) /ModDate (D:20261103000000Z) >>
+endobj
 xref
-0 7
+0 10
 0000000000 65535 f 
 0000000009 00000 n 
-0000000058 00000 n 
-0000000115 00000 n 
-0000000212 00000 n 
-0000000314 00000 n 
-0000000450 00000 n 
+0000000119 00000 n 
+0000000182 00000 n 
+0000000279 00000 n 
+0000000381 00000 n 
+0000000526 00000 n 
+0000010829 00000 n 
+0000010974 00000 n 
+0000019670 00000 n 
 trailer
-<< /Size 7 /Root 1 0 R >>
+<< /Size 10 /Root 1 0 R /Info 9 0 R >>
 startxref
-11564
+20042
 %%EOF

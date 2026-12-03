@@ -183,8 +183,9 @@ export const PrintInvoicesView: React.FC = () => {
 
   /* Every invoice for the chosen clinic inside the chosen period — NOT only the
      unpaid ones. The statement already carries Paid / Balance / Status columns,
-     so a settled invoice reads as evidence, not noise; the date range alone
-     decides what prints. Oldest first so the stack matches the ledger. */
+     so a settled invoice reads as evidence, not noise; the date range and the
+     status tab decide what prints. Oldest first so the stack matches the
+     ledger. */
   const periodInvoices = useMemo(() => {
     return invoices
       .filter((inv) => {
@@ -200,6 +201,24 @@ export const PrintInvoicesView: React.FC = () => {
       );
   }, [invoices, labId, from, to]);
 
+  /* The status tab chooses the BATCH; the search box only narrows the rows.
+     An operator who opens Paid is asking for a paid-only statement, so the
+     preview, the mask and the paper all follow that tab. `excluded` still
+     records every invoice unticked in All, so switching tabs never silently
+     brings one back: a tab can only remove invoices from the batch. */
+  const selected = useMemo(
+    () =>
+      periodInvoices.filter(
+        (inv) =>
+          (statusFilter === 'all' || invoiceSettlementStatus(inv) === statusFilter) &&
+          !excluded.includes(inv.id),
+      ),
+    [periodInvoices, statusFilter, excluded],
+  );
+
+  /* The rows list every invoice in the tab, ticked or not — an unticked row
+     has to stay visible or it could never be ticked again. Only search hides
+     a row. */
   const visibleInvoices = useMemo(() => {
     const q = listSearch.trim().toLowerCase();
     return periodInvoices.filter((inv) => {
@@ -211,12 +230,6 @@ export const PrintInvoicesView: React.FC = () => {
     });
   }, [periodInvoices, listSearch, statusFilter]);
 
-  /* The status tabs narrow the LIST only; they are not a statement filter.
-     What prints is the ticks: `excluded` records every unticked invoice, and
-     the money block below follows it no matter which tab is open. Ticking and
-     unticking in All therefore still prints everything ticked; a tab never
-     silently changes opening, receipts, credit/debit notes or closing. */
-  const selected = periodInvoices.filter((inv) => !excluded.includes(inv.id));
   const selectedTotal = selected.reduce((sum, inv) => sum + invoiceBalanceDue(inv), 0);
 
   const visibleIds = visibleInvoices.map((inv) => inv.id);
@@ -412,9 +425,10 @@ export const PrintInvoicesView: React.FC = () => {
             On screen it goes above the rows, where the operator chooses what
             to print — otherwise the invoices look unpaid for no stated reason
             even though the clinic's money is sitting in the advance wallet. */}
-        {/* A ticked subset narrows the whole money block, so its closing figure
-            is the selected invoices' balance — not the clinic's full account.
-            Saying so here stops the printout looking like a wrong balance. */}
+        {/* A ticked subset — or a status tab — narrows the whole money block,
+            so its closing figure is the printed invoices' balance, not the
+            clinic's full account. Saying so here stops the printout looking
+            like a wrong balance. */}
         {statementAccountPosition?.selectionScope && (
           <p className="border-b border-ds-line bg-indigo-50 px-4 py-2 text-[11px] font-semibold text-indigo-800">
             Only {selected.length} ticked invoice{selected.length === 1 ? ' is' : 's are'} covered: opening,
@@ -430,8 +444,9 @@ export const PrintInvoicesView: React.FC = () => {
           </p>
         )}
 
-        {/* Narrow the rows, not the selection: search and status are reading
-            aids for a long month, so they live in one quiet band. */}
+        {/* Search narrows the rows; the status tabs choose the batch. Both
+            live in one quiet band so the card's headline — "what prints" —
+            stays true of the numbers below. */}
         <div className="flex flex-wrap items-center gap-2 border-b border-ds-line px-4 py-2.5">
           <div className="relative min-w-[200px] flex-1">
             <Search className="pointer-events-none absolute left-2.5 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-ds-muted" />
@@ -478,7 +493,10 @@ export const PrintInvoicesView: React.FC = () => {
             title={listOpen ? 'Hide the invoice list' : 'Show the invoice list'}
           >
             <ChevronDown className={`h-3.5 w-3.5 transition-transform ${listOpen ? 'rotate-180' : ''}`} />
-            Invoices · {periodInvoices.length}
+            Invoices ·{' '}
+            {visibleInvoices.length === periodInvoices.length
+              ? periodInvoices.length
+              : `${visibleInvoices.length}/${periodInvoices.length}`}
           </button>
         </div>
 
@@ -623,7 +641,8 @@ export const PrintInvoicesView: React.FC = () => {
         <div className="flex flex-wrap items-center justify-between gap-2 border-t border-ds-line bg-ds-sunken/60 px-4 py-2">
           <p className="text-[11px] font-semibold text-ds-body" aria-live="polite">
             <span className="font-mono font-bold text-ds-ink">{selected.length}</span> of{' '}
-            {periodInvoices.length} invoice{periodInvoices.length === 1 ? '' : 's'} ·{' '}
+            {periodInvoices.length} invoice{periodInvoices.length === 1 ? '' : 's'}
+            {statusFilter !== 'all' ? ` (${STATUS_META[statusFilter].label})` : ''} ·{' '}
             <span className="font-mono font-bold text-ds-ink">{formatPKR(selectedTotal)}</span> balance due
           </p>
           <button
@@ -820,7 +839,9 @@ export const PrintInvoicesView: React.FC = () => {
                   <div className="py-20 text-center">
                     <FileSpreadsheet className="mx-auto mb-2 h-6 w-6 text-slate-300" />
                     <p className="text-xs font-semibold text-slate-500">
-                      Nothing selected — tick at least one invoice to see the statement.
+                      {statusFilter === 'all'
+                        ? 'Nothing selected — tick at least one invoice to see the statement.'
+                        : `No ${STATUS_META[statusFilter].label} invoice is in this batch — the ${STATUS_META[statusFilter].label} tab filters the statement. Pick All to print the others.`}
                     </p>
                   </div>
                 </div>

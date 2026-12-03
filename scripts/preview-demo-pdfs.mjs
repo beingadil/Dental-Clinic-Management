@@ -53,9 +53,22 @@ await build({
   logLevel: 'silent',
 });
 
+/* The settlement wording is the app's, not this script's, so the demo sheet
+   shows the same badge text the operator's export will print. */
+const financeBundle = path.join(CACHE, 'finance-domain.mjs');
+await build({
+  entryPoints: [path.join(ROOT, 'src', 'services', 'financeDomain.ts')],
+  bundle: true,
+  format: 'esm',
+  platform: 'neutral',
+  outfile: financeBundle,
+  logLevel: 'silent',
+});
+
 const { buildMonthlyStatementPdf } = await import(pathToFileURL(bundle).href);
 const { buildLedgerReport } = await import(pathToFileURL(reportBundle).href);
 const { buildLedgerReportPdf } = await import(pathToFileURL(ledgerBundle).href);
+const { settlementPill } = await import(pathToFileURL(financeBundle).href);
 
 /* ---------- demo data (the same shape the seeded demo install produces) ---------- */
 
@@ -91,6 +104,9 @@ const LEDGER_CASES = LEDGER_ENTRIES.map((e) => ({
   case_type_name: 'Zirconia',
   selected_teeth: ['11', '21'],
   shade: 'A2',
+  quantity: 2,
+  received_at: '2026-10-01',
+  delivery_date: '2026-10-12',
 }));
 const LEDGER_INVOICES = LEDGER_ENTRIES.map((e) => ({
   id: e.reference_id,
@@ -170,7 +186,21 @@ const monthlyPdf = buildMonthlyStatementPdf(
 );
 
 const ledgerReport = buildLedgerReport({ entries: LEDGER_ENTRIES, cases: LEDGER_CASES, invoices: LEDGER_INVOICES });
-const ledgerPdf = buildLedgerReportPdf(ledgerReport.rows, ledgerReport.summary, {
+
+/* One invoice per settlement state, so the rendered sheet shows the pill
+   printed under the capsule for Paid, Partial and Unpaid alike. The pill names
+   the state only; the money lives in its own columns. */
+const SETTLEMENT_DEMO = [
+  { paidAs: 'Bank · Ref: TX-9911', pill: settlementPill('paid', '06-Oct-2026') },
+  { paidAs: 'Cash', pill: settlementPill('partial') },
+  { paidAs: undefined, pill: settlementPill('unpaid') },
+];
+const ledgerRows = ledgerReport.rows.map((r, i) => {
+  const scenario = i === 1 ? SETTLEMENT_DEMO[0] : i === 2 ? SETTLEMENT_DEMO[1] : SETTLEMENT_DEMO[2];
+  return { ...r, paidAs: scenario.paidAs, settlement: scenario.pill };
+});
+
+const ledgerPdf = buildLedgerReportPdf(ledgerRows, ledgerReport.summary, {
   labName: LAB,
   clinicLabel: 'Arif Dental Clinic',
   periodLabel: 'All Time',
@@ -209,6 +239,18 @@ const grey = (g) => {
   return `rgb(${v},${v},${v})`;
 };
 
+/* The engine writes either a grey level (`0.4 g`) or an RGB triple
+   (`0.024 0.404 0.243 rg`). The renderer used to know only the grey form, so
+   every navy heading and every tinted settlement pill silently vanished from
+   the preview page while the real PDF printed them. */
+const colour = (greyPart, rgbPart) => {
+  if (rgbPart) {
+    const [r, g, b] = rgbPart.trim().split(/\s+/).map(Number);
+    return `rgb(${Math.round(r * 255)},${Math.round(g * 255)},${Math.round(b * 255)})`;
+  }
+  return grey(greyPart);
+};
+
 function pagesToSvg(pdf, scale) {
   const pages = [];
   const pageRe = /\/MediaBox \[0 0 ([\d.]+) ([\d.]+)\][\s\S]*?\/Length (\d+) >>\nstream\n([\s\S]*?)\nendstream/g;
@@ -221,26 +263,34 @@ function pagesToSvg(pdf, scale) {
     parts.push(`<rect x="0" y="0" width="${W}" height="${H}" fill="#ffffff"/>`);
     for (const line of body.split('\n')) {
       let r;
-      if ((r = /^BT ([\d.]+) g (\/F1|\/F2) ([\d.]+) Tf 1 0 0 1 ([\d.-]+) ([\d.-]+) Tm \((.*)\) Tj ET$/.exec(line))) {
-        const [, g, font, size, x, y, text] = r;
+      if (
+        (r = /^BT (?:([\d.]+) g|([\d.]+ [\d.]+ [\d.]+) rg) (\/F1|\/F2) ([\d.]+) Tf 1 0 0 1 ([\d.-]+) ([\d.-]+) Tm \((.*)\) Tj ET$/.exec(line))
+      ) {
+        const [, g, rgb, font, size, x, y, text] = r;
         parts.push(
           `<text x="${x}" y="${(H - Number(y)).toFixed(2)}" font-family="Helvetica, Arial, sans-serif" ` +
-            `font-size="${size}" font-weight="${font === '/F2' ? 700 : 400}" fill="${grey(g)}">${escXml(unescapePdfText(text))}</text>`
+            `font-size="${size}" font-weight="${font === '/F2' ? 700 : 400}" fill="${colour(g, rgb)}">${escXml(unescapePdfText(text))}</text>`
         );
-      } else if ((r = /^([\d.]+) g ([\d.-]+) ([\d.-]+) ([\d.-]+) ([\d.-]+) re f$/.exec(line))) {
-        const [, g, x, y, w, h] = r;
-        parts.push(`<rect x="${x}" y="${(H - Number(y) - Number(h)).toFixed(2)}" width="${w}" height="${h}" fill="${grey(g)}"/>`);
-      } else if ((r = /^([\d.]+) G ([\d.]+) w ([\d.-]+) ([\d.-]+) ([\d.-]+) ([\d.-]+) re S$/.exec(line))) {
-        const [, g, sw, x, y, w, h] = r;
+      } else if (
+        (r = /^(?:([\d.]+) g|([\d.]+ [\d.]+ [\d.]+) rg) ([\d.-]+) ([\d.-]+) ([\d.-]+) ([\d.-]+) re f$/.exec(line))
+      ) {
+        const [, g, rgb, x, y, w, h] = r;
+        parts.push(`<rect x="${x}" y="${(H - Number(y) - Number(h)).toFixed(2)}" width="${w}" height="${h}" fill="${colour(g, rgb)}"/>`);
+      } else if (
+        (r = /^(?:([\d.]+) G|([\d.]+ [\d.]+ [\d.]+) RG) ([\d.]+) w ([\d.-]+) ([\d.-]+) ([\d.-]+) ([\d.-]+) re S$/.exec(line))
+      ) {
+        const [, g, rgb, sw, x, y, w, h] = r;
         parts.push(
           `<rect x="${x}" y="${(H - Number(y) - Number(h)).toFixed(2)}" width="${w}" height="${h}" fill="none" ` +
-            `stroke="${grey(g)}" stroke-width="${sw}"/>`
+            `stroke="${colour(g, rgb)}" stroke-width="${sw}"/>`
         );
-      } else if ((r = /^([\d.]+) G ([\d.]+) w ([\d.-]+) ([\d.-]+) m ([\d.-]+) ([\d.-]+) l S$/.exec(line))) {
-        const [, g, sw, x1, y1, x2, y2] = r;
+      } else if (
+        (r = /^(?:([\d.]+) G|([\d.]+ [\d.]+ [\d.]+) RG) ([\d.]+) w ([\d.-]+) ([\d.-]+) m ([\d.-]+) ([\d.-]+) l S$/.exec(line))
+      ) {
+        const [, g, rgb, sw, x1, y1, x2, y2] = r;
         parts.push(
           `<line x1="${x1}" y1="${(H - Number(y1)).toFixed(2)}" x2="${x2}" y2="${(H - Number(y2)).toFixed(2)}" ` +
-            `stroke="${grey(g)}" stroke-width="${sw}"/>`
+            `stroke="${colour(g, rgb)}" stroke-width="${sw}"/>`
         );
       }
     }

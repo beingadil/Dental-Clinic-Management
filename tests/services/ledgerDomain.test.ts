@@ -477,6 +477,44 @@ describe('buildLedgerEntries', () => {
     expect(payment.notes).toContain('Cheque drop');
     expect(payment.notes).toContain('Ref: TX-9911');
   });
+
+  it('prints a multi-invoice receipt’s reference once, not once per allocation', () => {
+    /* One receipt, typed reference and all, split across two invoices — the
+       merged ledger line repeated the reference for every slice it summed. */
+    const typed = 'Ref. Kamalia Khaddar House Peyment Drop';
+    const ledger = buildLedgerEntries({
+      invoices: [
+        invWith({
+          id: 'inv-1',
+          invoice_number: 'INV-0001',
+          payments: [payWith({ id: 'p1', payment_number: 'PAY-2026-0100-1', amount: 60, reference_number: typed })],
+        }),
+        invWith({
+          id: 'inv-2',
+          invoice_number: 'INV-0002',
+          payments: [payWith({ id: 'p2', payment_number: 'PAY-2026-0100-2', amount: 40, reference_number: typed })],
+        }),
+      ],
+      advancePayments: [],
+      accountAdjustments: [],
+    });
+
+    const payment = ledger.find((e) => e.entry_type === 'payment')!;
+    expect(payment.reference_number).toBe('PAY-2026-0100');
+    /* The cashier's own "Ref." is not labelled a second time, and the merged
+       line carries the reference once. */
+    expect(payment.notes).toBe('Ref: Kamalia Khaddar House Peyment Drop');
+  });
+
+  it('leaves a reference that merely starts with those letters alone', () => {
+    const ledger = buildLedgerEntries({
+      invoices: [invWith({ payments: [payWith({ reference_number: 'Refund-1234' })] })],
+      advancePayments: [],
+      accountAdjustments: [],
+    });
+
+    expect(ledger.find((e) => e.entry_type === 'payment')!.notes).toBe('Ref: Refund-1234');
+  });
 });
 
 describe('adjustment numbers and opening vouchers', () => {

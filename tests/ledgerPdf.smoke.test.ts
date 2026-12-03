@@ -1,6 +1,7 @@
 import { describe, it, expect } from 'vitest';
 import { buildLedgerReportPdf, planLedgerPagination } from '../src/lib/ledgerPdf';
 import type { LedgerReportRow, LedgerReportSummary } from '../src/services/ledgerReport';
+import { settlementPill } from '../src/services/financeDomain';
 
 const row = (overrides: Partial<LedgerReportRow> = {}): LedgerReportRow => ({
   id: 'x', date: '2026-01-01', dateLabel: '01-Jan-2026', type: 'invoice', typeLabel: 'Invoice', voucherNumber: 'INV-0001',
@@ -37,6 +38,45 @@ describe('buildLedgerReportPdf', () => {
     expect(pdf).toContain('DS-0002');
   });
 
+  it('prints the case capsule and its settlement pill under it for an invoice', () => {
+    const { pdf } = buildLedgerReportPdf(
+      [row({ paidAs: 'Bank · Ref: TX-9911', settlement: settlementPill('partial') })],
+      summary,
+      meta,
+    );
+    /* The block the screen draws in its detail box, then the pill the screen
+       shows beneath it — the sheet has to read the same as the preview. Label
+       and value are separate text runs, as they are on screen. */
+    expect(pdf).toContain('Patient:');
+    expect(pdf).toContain('Farzana Yaseen');
+    expect(pdf).toContain('Procedure:');
+    expect(pdf).toContain('Zirconia');
+    expect(pdf).toContain('Teeth:');
+    expect(pdf).toContain('#11,#12');
+    expect(pdf).toContain('Shade:');
+    expect(pdf).toContain('Paid as:');
+    /* The middot is written as the WinAnsi byte, so the raw stream carries
+       the label and the reference around it rather than the literal symbol. */
+    expect(pdf).toContain('Bank');
+    expect(pdf).toContain('Ref: TX-9911');
+    /* The pill is the state word, upper-case like the screen's chip. */
+    expect(pdf).toContain('PARTIAL');
+    /* The strip under the capsule names the state only: the outstanding
+       amount is a money-column question, not a badge. */
+    expect(pdf).not.toContain('outstanding');
+  });
+
+  it('keeps a payment reference whole when the paid-as value has to wrap', () => {
+    const { pdf } = buildLedgerReportPdf(
+      [row({ paidAs: 'Mobile Wallet · Ref: TX-9911-0042', settlement: settlementPill('paid') })],
+      summary,
+      meta,
+    );
+    /* "Ref:" never ends a line with its reference on the next one: the unit
+       moves to the next line intact, so the value stays one fact. */
+    expect(pdf).toContain('Ref: TX-9911-0042');
+  });
+
   it('contains closing balance and grand total once', () => {
     const { pdf } = buildLedgerReportPdf([row(), row({ id: 'p1', type: 'payment', debit: 0, credit: 1000, balance: 2000 })], summary, meta);
     expect(pdf).toContain('3,000.00');
@@ -57,8 +97,10 @@ describe('buildLedgerReportPdf', () => {
       id: `r${i}`,
       voucherNumber: i % 3 === 0 ? 'INV-0054' : `PAY-2026-${String(i).padStart(4, '0')}`,
       caseNumber: i % 3 === 0 ? 'DS-0027' : 'DS-0092',
-      type: i % 3 === 0 ? 'invoice' : 'payment',
-      typeLabel: i % 3 === 0 ? 'Invoice' : 'Cash Receipt',
+      /* Settlement capsules make invoice rows much taller; this fixture is
+         about pagination, so it prints plain receipt rows. */
+      type: 'payment',
+      typeLabel: 'Cash Receipt',
       debit: i % 3 === 0 ? 1000 : 0,
       credit: i % 3 === 0 ? 0 : 1000,
       balance: 1000,
