@@ -1,4 +1,4 @@
-import React, { useState, useMemo } from 'react';
+import React, { useState, useEffect, useMemo } from 'react';
 import {
   ACCOUNT_CODES,
   formatPKR,
@@ -197,6 +197,12 @@ export const GeneralLedgerView: React.FC<GeneralLedgerViewProps> = ({ lockedClin
   // the period totals and all exports still cover every entry.
   const [pageSize, setPageSize] = useState<number>(50);
   const [pageIndex, setPageIndex] = useState<number>(0);
+
+  /* Changing the clinic re-slices the statement, so go back to the first
+     page of the new window. */
+  useEffect(() => {
+    setPageIndex(0);
+  }, [pickedClinicId]);
 
   // Preview state: hidden until the user clicks Preview.
   const [isPreviewActive, setIsPreviewActive] = useState<boolean>(false);
@@ -721,10 +727,7 @@ export const GeneralLedgerView: React.FC<GeneralLedgerViewProps> = ({ lockedClin
             <ClinicPicker
               clinics={labs}
               value={selectedClinicId || null}
-              onChange={(id) => {
-                setPickedClinicId(id);
-                setPageIndex(0);
-              }}
+              onChange={setPickedClinicId}
               tone="blue"
               compact
               className="flex-1 min-w-[220px]"

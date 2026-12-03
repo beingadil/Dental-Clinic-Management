@@ -46,6 +46,12 @@ const renderLongLedger = () => {
   fireEvent.click(screen.getByRole('button', { name: /^today$/i }));
   fireEvent.click(screen.getByRole('button', { name: 'All Time' }));
   fireEvent.click(screen.getByRole('button', { name: /preview/i }));
+  /* The windowing tests need every row: choose 'All' in the page-size
+     selector so the table receives the full statement. */
+  const sizeSelect = view.container.querySelector('select[aria-label="Rows per page"]');
+  if (sizeSelect) {
+    fireEvent.change(sizeSelect, { target: { value: '0' } });
+  }
   return view;
 };
 
