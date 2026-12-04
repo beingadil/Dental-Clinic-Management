@@ -322,6 +322,27 @@
        hence the calc in the base rule. */
     padding: 0.75rem 1rem !important;
   }
+
+  /* The card that wraps the statement preview is screen chrome. In dark mode
+     it paints near-black (rgb(20 22 28)); the native Save-as-PDF capture has
+     backgrounds ON, so the saved file carried a black border around every
+     sheet. On paper the sheet sits on white. */
+  .print-flow .ds-glass-card {
+    background: #ffffff !important;
+    background-image: none !important;
+    border-color: transparent !important;
+    box-shadow: none !important;
+  }
+
+  /* The document's own trailing margin (16px under the last table or the
+     balance block) is not in the paginator's row budget. A sheet filled to
+     its budget therefore measured ~16px past the printable area: the printer
+     pushed its last line to a fresh page, and the forced break before the
+     next sheet turned that into an almost-blank page between every pair of
+     sheets. Paper has no use for the margin; the sheet box already ends. */
+  .print-doc-page .print-doc > :last-child {
+    margin-bottom: 0 !important;
+  }
 }
 
 @media print {
