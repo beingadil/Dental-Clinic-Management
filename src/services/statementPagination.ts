@@ -1,9 +1,6 @@
 import { Invoice, DentalCase } from '../types';
 import type { InvoiceAccountPosition } from './invoiceAccount';
 import {
-  caseDetailInlineText,
-  findCaseForInvoice,
-  STATEMENT_DETAIL_OMIT,
 } from './ledgerCaseDetail';
 
 /**
@@ -201,7 +198,7 @@ export const DETAIL_LINE_PX = 12;
  * 762px table that no printer ever produced, so long details printed a line
  * taller than the paginator had paid for.
  */
-const DETAIL_CHARS_PER_LINE = 54;
+// DETAIL_CHARS_PER_LINE removed - detail now clamped to one line in renderer
 
 /**
  * Ceiling on the detail allowance.
@@ -210,7 +207,7 @@ const DETAIL_CHARS_PER_LINE = 54;
  * row still prints every line, and the sheet keeps a known bound instead of a
  * single runaway row stealing the rest of the paper.
  */
-const MAX_DETAIL_LINES = 3;
+// MAX_DETAIL_LINES removed - detail now clamped to one line in renderer
 
 /** The zoom applied by `.print-fs-*`; a zoomed-out sheet fits more rows. */
 const FONT_SCALE: Record<string, number> = {
@@ -230,24 +227,8 @@ const FONT_SCALE: Record<string, number> = {
  * prints a tooth list, so the paginator was pricing a shorter line than the one
  * that reached the paper — and a longer line wraps.
  */
-export const rowHeightPx = (inv: Invoice, cases: DentalCase[]): number => {
-  const linked = findCaseForInvoice(inv, cases);
-  const text = linked
-    ? caseDetailInlineText(linked, { omit: STATEMENT_DETAIL_OMIT })
-    : '';
-  const lines = text
-    ? Math.min(
-        MAX_DETAIL_LINES,
-        Math.max(1, Math.ceil(text.length / DETAIL_CHARS_PER_LINE)),
-      )
-    : 0;
-  /* The first detail line sits inside ROW_PX_BARE's two text lines; only each
-     line beyond the first grows the row. A partly paid invoice prints its
-     shortfall above the struck-through total, and those two lines are already
-     inside the base height - no separate charge, so the cell can never grow a
-     line the sheet did not pay for. */
-  const extraLines = lines > 1 ? lines - 1 : 0;
-  return ROW_PX_BARE + DETAIL_LINE_PX * extraLines;
+export const rowHeightPx = (_inv: Invoice, _cases: DentalCase[]): number => {
+  return ROW_PX_BARE;
 };
 
 /** Zoom factor for a font-scale setting. */

@@ -233,8 +233,8 @@ const AccountBalanceBlock: React.FC<{
         </table>
         {position.selectionLimited ? (
           <p className="mt-1 text-[8px] leading-snug text-slate-500">
-            The invoice line covers only the invoices selected to print; opening, cash and
-            closing balances still cover this period in full.
+            This block covers only the invoices ticked to print, so its closing balance is
+            those invoices’ position. Opening balance is the clinic’s balance brought forward.
           </p>
         ) : null}
         {show('cashPaid') && position.advanceApplied > 0 && (
@@ -908,16 +908,32 @@ export const PrintDocument: React.FC<PrintDocumentProps> = ({
                happened to be bigger — height the paginator could not see.
                These percentages are the printable width split so every
                column's widest value stays on one line at 626–701px; Case
-               takes the remainder and drives the detail-line count. */
+               takes the remainder and drives the detail-line count.
+
+               Price and Total are sized to hold a money figure on ONE line,
+               because a wrapped "PKR 5,000" was what made every row two text
+               lines tall: at A4/12mm the text sets at 54px (60px bold) and the
+               cells had 49px and 56px of content. Price 10→11% and Total
+               11→12% came off Date and Invoice # (12→11% each), which still
+               clear "Oct 17, 2026" (61px) and a five-digit invoice number
+               (63px). The numeric cells also carry px-1 instead of px-2: 8px
+               of padding per cell was half the deficit. Case keeps its 35%,
+               so DETAIL_CHARS_PER_LINE still describes the cell that wraps.
+
+               The cells are deliberately NOT nowrap: at the wide 18mm margin
+               there is not room for a six-figure total, and a figure that
+               wraps costs a line the paginator has already paid for (rows are
+               priced at two text lines), while a figure that cannot wrap
+               spills over the next cell's border. */
             <table className="w-full table-fixed border-collapse text-[11px] mb-4">
               <colgroup>
                 <col style={{ width: '4%' }} />
-                <col style={{ width: '12%' }} />
-                <col style={{ width: '12%' }} />
-                <col style={{ width: '35%' }} />
-                <col style={{ width: '10%' }} />
-                <col style={{ width: '6%' }} />
                 <col style={{ width: '11%' }} />
+                <col style={{ width: '11%' }} />
+                <col style={{ width: '35%' }} />
+                <col style={{ width: '11%' }} />
+                <col style={{ width: '6%' }} />
+                <col style={{ width: '12%' }} />
                 <col style={{ width: '10%' }} />
               </colgroup>
               <thead>
@@ -994,7 +1010,7 @@ export const PrintDocument: React.FC<PrintDocumentProps> = ({
                         Header and body moved together — the two are separate
                         maps, and swapping one alone would silently misalign
                         every column under it. */}
-                    <td className="border border-slate-400 px-2 py-0.5 align-top">
+                    <td className="border border-slate-400 px-1 py-0.5 align-top tabular-nums">
                       {/* The day the work came in. When there is no case to
                           read it from, fall back to the day the invoice was
                           BOOKED (`created_at`) — never `issue_date`, which a
@@ -1002,7 +1018,7 @@ export const PrintDocument: React.FC<PrintDocumentProps> = ({
                           so print a future date inside a past period. */}
                       {received || invoiceEntryDate(inv) || '—'}
                     </td>
-                    <td className="border border-slate-400 px-2 py-0.5 align-top font-bold whitespace-nowrap">{inv.invoice_number}</td>
+                    <td className="border border-slate-400 px-1 py-0.5 align-top font-bold whitespace-nowrap">{inv.invoice_number}</td>
                     {/* The job the invoice is against. The received date is NOT
                         repeated here: the `Date` column above already
                         carries it, and printing the same date twice on one row
@@ -1020,14 +1036,14 @@ export const PrintDocument: React.FC<PrintDocumentProps> = ({
                     <td className="border border-slate-400 px-2 py-0.5 align-top">
                       <span className="block font-semibold">{inv.case_number || '—'}</span>
                       {detailText && (
-                        <div className="text-[9px] leading-tight text-slate-700">
+                        <div className="text-[9px] leading-tight text-slate-700 overflow-hidden whitespace-nowrap">
                           {detailText}
                         </div>
                       )}
                     </td>
-                    <td className="border border-slate-400 px-2 py-0.5 text-right align-top">{money(pricePerUnit)}</td>
+                    <td className="border border-slate-400 px-1 py-0.5 text-right align-top tabular-nums">{money(pricePerUnit)}</td>
                     <td className="border border-slate-400 px-2 py-0.5 text-right align-top">{units}</td>
-                    <td className="border border-slate-400 px-2 py-0.5 text-right align-top font-bold">
+                    <td className="border border-slate-400 px-1 py-0.5 text-right align-top font-bold">
                       {waiting > 0 ? (
                         <>
                           {/* Both lines are one printed line each, so the row
@@ -1046,7 +1062,7 @@ export const PrintDocument: React.FC<PrintDocumentProps> = ({
                           </span>
                         </>
                       ) : (
-                        money(inv.final_amount)
+                        <span className="block tabular-nums">{money(inv.final_amount)}</span>
                       )}
                     </td>
                     {/* Status is coloured on the preview the same way the
