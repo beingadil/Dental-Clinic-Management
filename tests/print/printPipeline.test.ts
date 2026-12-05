@@ -149,13 +149,23 @@ describe('print CSS contract — generic pipeline (lab cards, invoices, batch)',
     expect(rule).toMatch(/display:\s*block !important/);
   });
 
-  it('allows a statement sheet to fragment instead of inserting blank pages', () => {
-    /* `break-inside: avoid` on a sheet that fills the page, combined with the
-       forced break on the next sheet, made Chromium put an empty page between
-       every pair: 4 sheets printed as 7 pages. The sheet is already row-
-       budgeted; the fragmenter needs to be allowed through. */
-    expect(genericCss).toMatch(/\.print-doc-page\s*\{[^}]*break-inside:\s*auto/);
-    expect(genericCss).not.toMatch(/\.print-doc-page\s*\{[^}]*break-inside:\s*avoid/);
+  it('keeps every statement sheet whole on its own page', () => {
+    /* The statement sheet is printed as the preview's exact box: the printable
+       area (paper minus the @page margins) with the same 12/16px inset, so the
+       content box the paginator budgets rows against is the one that prints.
+       `break-inside: avoid` then makes one sheet one page; it cannot reinstate
+       the blank pages an earlier `break-inside: avoid` caused, because a box
+       1px shorter than the page can never be pushed to an extra one. Without
+       the explicit geometry Chromium fragmented the table mid-page, repeated
+       the `thead` and left the boundary row alone on a fresh page. */
+    const printedSheet =
+      /\.print-invoices-stack \.print-preview-page \{[^}]*height:\s*calc\(var\(--sheet-h\) - 2 \* var\(--page-margin\) - 1px\)[^}]*\}/;
+    const sheet = genericCss.match(printedSheet);
+    expect(sheet).toBeTruthy();
+    expect(sheet![0]).toMatch(/width:\s*calc\(var\(--sheet-w\) - 2 \* var\(--page-margin\) - 1px\)/);
+    expect(sheet![0]).toMatch(/overflow:\s*hidden/);
+    expect(sheet![0]).toMatch(/break-inside:\s*avoid/);
+    expect(genericCss).toMatch(/\.print-doc-page \{[^}]*break-inside:\s*avoid/);
   });
 
   it('keeps the preview-only sheet gap off paper', () => {

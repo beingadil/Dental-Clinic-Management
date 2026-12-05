@@ -1,6 +1,5 @@
 import { Invoice, DentalCase } from '../types';
 import type { InvoiceAccountPosition } from './invoiceAccount';
-import { partlyPaidAmount } from './financeDomain';
 import {
   caseDetailInlineText,
   findCaseForInvoice,
@@ -67,16 +66,23 @@ const PAGE_PADDING_PX = 24;
  * statement-for grid, the period line, the table head, the table's bottom
  * margin, the footer — the padding above is counted separately.
  *
- * MEASURED on the live preview at A4/12mm (671px content width): the first
- * sheet's document is 849px with 601px of invoice rows, so its chrome is
- * 248px; a continued sheet is 845px with 568px of rows (277px, the extra
- * being the "Period (continued)" line). 250 keeps a couple of px of headroom.
+ * MEASURED on the live print layout at A4/12mm (671px content width):
+ * brand block 70 + title block 63 + statement-for grid 42 + period line 29 +
+ * table head 18 + the table's 16px bottom margin = 259px. 260 charges that
+ * measured chrome with a pixel of rounding headroom.
+ *
+ * The old 250 was a couple of px optimistic, and that was enough: a sheet the
+ * paginator had filled to its budget printed a few px past the printable area,
+ * so the browser moved its last row to a page of its own - the operator's
+ * "page three is just a header and one row". Continued sheets now print the
+ * "Period (continued)" line INSTEAD of the plain one (they used to print both,
+ * an unpriced second line), so their chrome is the same 257px.
  *
  * It used to be 310, measured against an older statement layout. That priced
  * every sheet ~60px short of the paper — roughly two rows of white space at
  * the bottom of every page, the operator's "there is so much space left".
  */
-const SHEET_CHROME_PX = 250;
+const SHEET_CHROME_PX = 260;
 
 /** The extra "Period (continued)" line that sheets after the first carry. */
 const CONTINUED_LINE_PX = 27;
@@ -150,14 +156,18 @@ export const balanceBlockPx = (
 };
 
 /**
- * A row with no detail line and a single-line date: one text line + padding.
+ * The height of a printed row before any wrapped case-detail line.
  *
- * MEASURED on the live preview: an 11px line at its 16.5px line-height plus
- * the cell's 2px top/bottom padding and the row border = 22px. It carried 26
- * (measured when the statement's cells were roomier), which overpriced every
- * row and left a page's worth of gaps across a long batch.
+ * MEASURED on the real paper width (A4/12mm, 671px content box): every row
+ * renders 38px, because the Price and Total cells wrap "PKR 5,000" onto two
+ * 11px lines at that width (53.7px of text in a 51px cell). The old 22 priced
+ * a single 13px line, so each row printed 4px taller than it was charged and a
+ * sheet filled to its budget spilled its last row onto a page of its own -
+ * the operator's "INV-0717 gets a whole page". 38 is the rendered height at
+ * the widest supported margin, so it is the safe end of the range; at the
+ * narrow margin a row prints ~33px and keeps 5px of headroom.
  */
-export const ROW_PX_BARE = 22;
+export const ROW_PX_BARE = 38;
 
 /**
  * The detail line under the case number, per printed line of it.
@@ -198,16 +208,6 @@ const FONT_SCALE: Record<string, number> = {
 };
 
 /**
- * The struck-through total printed under a partly paid invoice's shortfall.
- *
- * MEASURED at 12px: a 9px line at `leading-tight` is ~11px, and the cell's
- * 2px padding is already inside ROW_PX_BARE. The cell is `table-fixed` at 12%
- * of the printable width, so the figure itself never wraps — the struck total
- * is a single line whatever the amount.
- */
-const AMOUNT_NOTE_LINE_PX = 12;
-
-/**
  * Rendered height of one invoice row, in CSS pixels at 100% zoom.
  *
  * The cell's text comes from `caseDetailInlineText` with STATEMENT_DETAIL_OMIT —
@@ -229,15 +229,13 @@ export const rowHeightPx = (inv: Invoice, cases: DentalCase[]): number => {
         Math.max(1, Math.ceil(text.length / DETAIL_CHARS_PER_LINE)),
       )
     : 0;
-  const detailPx = ROW_PX_BARE + DETAIL_LINE_PX * lines;
-
-  /* A partly paid invoice prints what is still to receive ABOVE its struck
-     total in the amount cell. That cell is its own column, so the row is as
-     tall as the TALLER of the two — never the sum of them. Unpriced, the
-     second line would print past the bottom of a sheet the paginator had
-     filled to the brim. */
-  if (!partlyPaidAmount(inv)) return detailPx;
-  return Math.max(detailPx, ROW_PX_BARE + AMOUNT_NOTE_LINE_PX);
+  /* The first detail line sits inside ROW_PX_BARE's two text lines; only each
+     line beyond the first grows the row. A partly paid invoice prints its
+     shortfall above the struck-through total, and those two lines are already
+     inside the base height - no separate charge, so the cell can never grow a
+     line the sheet did not pay for. */
+  const extraLines = lines > 1 ? lines - 1 : 0;
+  return ROW_PX_BARE + DETAIL_LINE_PX * extraLines;
 };
 
 /** Zoom factor for a font-scale setting. */

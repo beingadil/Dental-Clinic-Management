@@ -312,15 +312,35 @@
     width: auto !important;
     margin: 0 !important;
   }
+  /* The printed sheet is the SAME box the preview draws, not a re-flowed
+     approximation of it.
+
+     The preview gives every sheet the full page (794x1123px A4, 816x1056
+     Letter) and pads it by the chosen page margin plus a 12/16px inset, so
+     its content box is exactly what `statementPagination` budgets rows
+     against. On paper this rule used to drop that geometry - `height: auto`,
+     `width: 100%` - which handed the sheet to the printer's fragmenter: a
+     long statement (Mir Dental, 44 rows) measured a few px over the box, the
+     table split mid-page, the `thead` repeated inside the page and the row at
+     the boundary (INV-0717) was pushed alone onto a fresh page with its cell
+     borders cut. Short statements never reach the boundary, so only big
+     clinics showed the fault.
+
+     Now the sheet is the printable area (paper minus the @page margins) and
+     keeps the 12/16px inset, so its content box equals the preview's; the
+     -1px keeps a box that fills the page from forcing a blank page of its own.
+     `break-inside: avoid` + `overflow: hidden` mean a sheet is one page and
+     can never be split, whatever the rows measure. */
   .print-invoices-stack .print-preview-page {
-    width: 100% !important;
-    max-width: 100% !important;
-    height: auto !important;
+    box-sizing: border-box !important;
+    width: calc(var(--sheet-w) - 2 * var(--page-margin) - 1px) !important;
+    max-width: none !important;
+    height: calc(var(--sheet-h) - 2 * var(--page-margin) - 1px) !important;
     min-height: 0 !important;
-    /* The @page margin already reserves the paper edge on paper; only the
-       12/16px sheet inset remains. This must equal the preview's content box,
-       hence the calc in the base rule. */
     padding: 0.75rem 1rem !important;
+    overflow: hidden !important;
+    break-inside: avoid !important;
+    page-break-inside: avoid !important;
   }
 
   /* The card that wraps the statement preview is screen chrome. In dark mode
@@ -346,19 +366,18 @@
 }
 
 @media print {
-  /* Each statement sheet is already row-budgeted to one page and the next
-     sheet forces a break. Marking the sheet `break-inside: avoid` as well
-     makes Chromium emit a BLANK page between every pair of sheets: a
-     monolithic box that fills (or just exceeds) the page cannot be moved
-     whole, so it consumes an extra page before the forced break. A 4-sheet
-     statement printed as 7 pages — the operator's "only one page prints"
-     with three empty sheets after it. The row budget is what prevents
-     mid-row splits; the fragmenter must be allowed to do its job.
-     `break-inside: auto` is explicit so a future global rule cannot bring
-     the blank pages back. */
+  /* Every sheet is now an exact, page-sized box (see the statement rule
+     above), so the fragmenter can be told to keep it whole. Without that, a
+     sheet whose rows measured a few px over the page had its table split
+     mid-page: the `thead` repeated inside the page and the boundary row
+     (INV-0717) landed alone on a fresh page with half its borders. `avoid`
+     plus a box that is 1px shorter than the printable area is what makes one
+     sheet one page - and cannot bring back the blank pages the old
+     `break-inside: auto` workaround was fighting, because nothing here can
+     exceed the page any more. */
   .print-doc-page {
-    break-inside: auto;
-    page-break-inside: auto;
+    break-inside: avoid;
+    page-break-inside: avoid;
   }
   .print-doc-page + .print-doc-page {
     break-before: page;

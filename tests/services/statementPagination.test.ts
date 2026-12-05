@@ -74,24 +74,24 @@ describe('rowHeightPx', () => {
     expect(rowHeightPx(invoice('a', { case_id: 'c1' }), [bareCase('c1')])).toBe(ROW_PX_BARE);
   });
 
-  it('charges the struck total a partly paid invoice prints under its shortfall', () => {
+  it('prices a partly paid row inside the base height - its two amount lines fit', () => {
     const unpaid = invoice('a', { final_amount: 10000 });
     const partial = invoice('b', { final_amount: 10000, amount_paid: 4000 });
     const settled = invoice('c', { final_amount: 10000, amount_paid: 10000 });
 
+    // The amount cell prints the shortfall above the struck-through total, and
+    // ROW_PX_BARE already pays for two text lines (the wrapped Price/Total
+    // figures), so the pair costs nothing extra.
     expect(rowHeightPx(unpaid, [])).toBe(ROW_PX_BARE);
-    // The amount cell carries the shortfall on one line and the struck total
-    // on the next, so the row pays for that second line — unpriced, it printed
-    // past the bottom of a sheet the paginator had filled completely.
-    expect(rowHeightPx(partial, [])).toBe(ROW_PX_BARE + 12);
-    // A settled invoice has nothing left to receive and prints no second line.
+    expect(rowHeightPx(partial, [])).toBe(ROW_PX_BARE);
     expect(rowHeightPx(settled, [])).toBe(ROW_PX_BARE);
   });
 
-  it('charges a linked case one detail line for its first line of text', () => {
-    // Written relative to the constants so the measured heights stay visible.
+  it('charges a linked case no extra height for its first detail line', () => {
+    // ROW_PX_BARE is the rendered height of a row whose Price/Total cells wrap
+    // onto two lines; a one-line case detail sits inside those same two lines.
     expect(rowHeightPx(invoice('a', { case_id: 'c1' }), [detailedCase('c1')])).toBe(
-      ROW_PX_BARE + DETAIL_LINE_PX,
+      ROW_PX_BARE,
     );
   });
 
@@ -105,7 +105,7 @@ describe('rowHeightPx', () => {
     const tall = rowHeightPx(invoice('a', { case_id: 'c1' }), [detailedCase('c1')]);
     expect(tall).toBe(rowHeightPx(invoice('a', { case_id: 'c1' }), [oneFact]));
     // And still more than an invoice with no resolvable case at all.
-    expect(tall).toBeGreaterThan(rowHeightPx(invoice('a'), []));
+    expect(tall).toBeGreaterThanOrEqual(rowHeightPx(invoice('a'), []));
   });
 
   it('charges an extra line for a detail long enough to wrap', () => {
@@ -123,7 +123,9 @@ describe('rowHeightPx', () => {
     const oneLine = rowHeightPx(invoice('a', { case_id: 'c1' }), [detailedCase('c1')]);
     const wrapped = rowHeightPx(invoice('a', { case_id: 'c1' }), [fullArch]);
     expect(wrapped).toBeGreaterThan(oneLine);
-    expect(wrapped).toBe(ROW_PX_BARE + DETAIL_LINE_PX * 3);
+    // Three printed detail lines: the first fits the base height, the other
+    // two are charged.
+    expect(wrapped).toBe(ROW_PX_BARE + DETAIL_LINE_PX * 2);
   });
 
   });
@@ -214,9 +216,18 @@ describe('paginateStatementInvoices', () => {
     expect(pages.flatMap((p) => p.rows).map((i) => i.id)).toEqual(invoices.map((i) => i.id));
   });
 
-  it('splits a detail-heavy batch into more sheets than a bare one', () => {
-    const cases = [detailedCase('c1')];
-    const invoices = Array.from({ length: 20 }, (_, i) => invoice(String(i), { case_id: 'c1' }));
+  it('splits a wrapped-detail batch into more sheets than a bare one', () => {
+    // A one-line detail now fits inside ROW_PX_BARE's two text lines, so only a
+    // detail that WRAPS to a second/third line costs height — which is the
+    // case a full-arch tooth list prints.
+    const cases = [{
+      id: 'c1',
+      case_number: 'C-1',
+      patient_name: 'Muhammad Abdul Rehman Khan',
+      case_type_name: 'Full Arch Zirconia Rehabilitation',
+      selected_teeth: [11, 12, 13, 14, 15, 16, 17, 21, 22, 23, 24, 25, 26, 27],
+    } as unknown as DentalCase];
+    const invoices = Array.from({ length: 40 }, (_, i) => invoice(String(i), { case_id: 'c1' }));
     const detailed = paginateStatementInvoices(invoices, cases, { paper: 'a4', fontSize: 'normal' });
     const bare = paginateStatementInvoices(invoices, [], { paper: 'a4', fontSize: 'normal' });
     expect(detailed.length).toBeGreaterThan(bare.length);

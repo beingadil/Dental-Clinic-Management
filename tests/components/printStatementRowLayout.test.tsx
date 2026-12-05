@@ -184,3 +184,41 @@ describe('printed statement rows', () => {
     expect(movementText).toContain('PKR 9,000');
   });
 });
+describe('continued statement sheets', () => {
+  const sheet = (page: number) =>
+    render(
+      <PrintDocument
+        kind="statement"
+        sections={['statementFor', 'period', 'invoiceTable']}
+        branding={branding}
+        invoices={[makeInvoice()]}
+        cases={[]}
+        labName="Cases Clinic"
+        period={{ from: '2026-10-01', to: '2026-10-31' }}
+        page={{ page, pageCount: 3 }}
+      />,
+    );
+
+  it('restates the period once: the continued line replaces the plain one', () => {
+    // The bug this pins: a continued sheet printed "Period: ..." AND "Period
+    // (continued): ...", a second 29px line the paginator never charged, so the
+    // sheet's last row spilled onto a page of its own.
+    const first = sheet(1);
+    expect(first.container.textContent).toContain('Period: ');
+    expect(first.container.textContent).not.toContain('Period (continued)');
+
+    const continued = sheet(2);
+    expect(continued.container.textContent).toContain('Period (continued): ');
+    expect(continued.container.textContent).not.toContain('Period: ');
+  });
+
+  it('keeps the invoice number on one line', () => {
+    // An 11% column was 53px of content at the wide 18mm margin; "INV-0040"
+    // needed 56px, wrapped, and grew the row height the paginator had priced.
+    const { container } = renderStatement([makeInvoice({ invoice_number: 'INV-0040' })]);
+    const cells = within(bodyRows(container)[0]).getAllByRole('cell');
+    expect(cells[2].className).toContain('whitespace-nowrap');
+    const cols = Array.from(container.querySelectorAll('col')).map((c) => c.getAttribute('style'));
+    expect(cols[2]).toContain('12%');
+  });
+});

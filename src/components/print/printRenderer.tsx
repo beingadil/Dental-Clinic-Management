@@ -865,7 +865,11 @@ export const PrintDocument: React.FC<PrintDocumentProps> = ({
               <Field label="Generated" value={getTodayStr()} />
             </div>
           )}
-          {on(sections, 'period') && period && (
+          {/* Continued sheets restate the period as "Period (continued)"
+              below; printing the plain line as well cost a second 29px line
+              the paginator never charged, and the last row of every run
+              spilled onto a page of its own. */}
+          {on(sections, 'period') && period && (!page || page.page === 1) && (
             <div className="mb-3 text-[11px]">
               <span className="font-bold">Period: </span>
               {period.from && period.to
@@ -909,12 +913,12 @@ export const PrintDocument: React.FC<PrintDocumentProps> = ({
               <colgroup>
                 <col style={{ width: '4%' }} />
                 <col style={{ width: '12%' }} />
-                <col style={{ width: '11%' }} />
-                <col style={{ width: '35%' }} />
-                <col style={{ width: '11%' }} />
-                <col style={{ width: '6%' }} />
                 <col style={{ width: '12%' }} />
-                <col style={{ width: '9%' }} />
+                <col style={{ width: '35%' }} />
+                <col style={{ width: '10%' }} />
+                <col style={{ width: '6%' }} />
+                <col style={{ width: '11%' }} />
+                <col style={{ width: '10%' }} />
               </colgroup>
               <thead>
                 <tr>
@@ -998,7 +1002,7 @@ export const PrintDocument: React.FC<PrintDocumentProps> = ({
                           so print a future date inside a past period. */}
                       {received || invoiceEntryDate(inv) || '—'}
                     </td>
-                    <td className="border border-slate-400 px-2 py-0.5 align-top font-bold">{inv.invoice_number}</td>
+                    <td className="border border-slate-400 px-2 py-0.5 align-top font-bold whitespace-nowrap">{inv.invoice_number}</td>
                     {/* The job the invoice is against. The received date is NOT
                         repeated here: the `Date` column above already
                         carries it, and printing the same date twice on one row
