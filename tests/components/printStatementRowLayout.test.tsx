@@ -213,12 +213,32 @@ describe('continued statement sheets', () => {
   });
 
   it('keeps the invoice number on one line', () => {
-    // An 11% column was 53px of content at the wide 18mm margin; "INV-0040"
-    // needed 56px, wrapped, and grew the row height the paginator had priced.
+    // At the wide 18mm margin the 11% column is 59px of content once the cell
+    // carries px-1; "INV-0040" needs 56px. The 8px of horizontal padding per
+    // cell was what an older 11% column could not clear.
     const { container } = renderStatement([makeInvoice({ invoice_number: 'INV-0040' })]);
     const cells = within(bodyRows(container)[0]).getAllByRole('cell');
     expect(cells[2].className).toContain('whitespace-nowrap');
     const cols = Array.from(container.querySelectorAll('col')).map((c) => c.getAttribute('style'));
-    expect(cols[2]).toContain('12%');
+    expect(cols[2]).toContain('11%');
+  });
+
+  it('reserves one line for a money figure in Price and Total', () => {
+    // A wrapped "PKR 5,000" made every row two text lines tall (38px), which
+    // is why Mir Dental's statement needed three sheets. Price and Total are
+    // now wide enough for the figure on one line, and the numeric cells carry
+    // px-1 instead of px-2 — the 8px of padding per cell was half the deficit.
+    const { container } = renderStatement([makeInvoice({ invoice_number: 'INV-0040' })]);
+    const cells = within(bodyRows(container)[0]).getAllByRole('cell');
+    expect(cells[4].className).toContain('px-1');
+    expect(cells[4].className).not.toContain('whitespace-nowrap');
+    expect(cells[6].className).toContain('px-1');
+
+    const cols = Array.from(container.querySelectorAll('col')).map((c) =>
+      Number(((c.getAttribute('style') || '').match(/(\d+)%/) || [])[1]),
+    );
+    expect(cols[4]).toBe(11); // Price
+    expect(cols[6]).toBe(12); // Total
+    expect(cols.reduce((s, n) => s + n, 0)).toBe(100);
   });
 });

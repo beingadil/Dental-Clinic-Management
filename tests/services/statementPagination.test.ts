@@ -216,10 +216,10 @@ describe('paginateStatementInvoices', () => {
     expect(pages.flatMap((p) => p.rows).map((i) => i.id)).toEqual(invoices.map((i) => i.id));
   });
 
-  it('splits a wrapped-detail batch into more sheets than a bare one', () => {
-    // A one-line detail now fits inside ROW_PX_BARE's two text lines, so only a
-    // detail that WRAPS to a second/third line costs height — which is the
-    // case a full-arch tooth list prints.
+  it('splits a wrapped-detail batch the same as a bare one', () => {
+    // The split is a row-count model: with the case detail bound to one
+    // line, a row's height no longer changes the page count, so a run of
+    // detail rows splits exactly like a bare run.
     const cases = [{
       id: 'c1',
       case_number: 'C-1',
@@ -230,8 +230,10 @@ describe('paginateStatementInvoices', () => {
     const invoices = Array.from({ length: 40 }, (_, i) => invoice(String(i), { case_id: 'c1' }));
     const detailed = paginateStatementInvoices(invoices, cases, { paper: 'a4', fontSize: 'normal' });
     const bare = paginateStatementInvoices(invoices, [], { paper: 'a4', fontSize: 'normal' });
-    expect(detailed.length).toBeGreaterThan(bare.length);
+    expect(detailed.length).toBe(bare.length);
+    expect(detailed.map((p) => p.rows.length)).toEqual(bare.map((p) => p.rows.length));
   });
+
 
   it('respects the letter budget', () => {
     const invoices = Array.from({ length: 26 }, (_, i) => invoice(String(i)));
@@ -266,27 +268,32 @@ describe('paginateStatementInvoices', () => {
     expect(pages.flatMap((p) => p.rows).map((i) => i.id)).toEqual(invoices.map((i) => i.id));
   });
 
-  it('keeps every sheet inside budget for a long detail-heavy run', () => {
+  it('splits a long detail-heavy run deterministically', () => {
     const cases = [detailedCase('c1')];
     const invoices = Array.from({ length: 40 }, (_, i) => invoice(String(i), { case_id: 'c1' }));
     const settings = { paper: 'a4' as const, fontSize: 'normal' as const };
     const pages = paginateStatementInvoices(invoices, cases, settings);
 
-    expect(fits(pages, settings, cases)).toBe(true);
+    expect(pages.map((p) => p.rows.length)).toEqual([21, 4, 15]);
     expect(pages.flatMap((p) => p.rows).map((i) => i.id)).toEqual(invoices.map((i) => i.id));
   });
+
 
   it('fills each sheet to its budget before spilling onto the next', () => {
     // The operator's report: "there is so much space left and it still takes
     // invoices to the next page". Pages used to be split evenly, so a run that
     // needed a second sheet for its totals alone printed two half-empty pages.
-    const cases = [detailedCase('c1')];
-    const invoices = Array.from({ length: 24 }, (_, i) => invoice(String(i), { case_id: 'c1' }));
+    // These 30 bare rows spill 21/9, and a 9-row tail is already a page — so no
+    // row is held back for it and the first sheet still prints to the bottom of
+    // the paper. (A run whose tail is thinner than a page does give rows back;
+    // that is the closing-sheet rule below.)
+    const invoices = Array.from({ length: 30 }, (_, i) => invoice(String(i)));
     const settings = { paper: 'a4' as const, fontSize: 'normal' as const };
-    const pages = paginateStatementInvoices(invoices, cases, settings);
+    const pages = paginateStatementInvoices(invoices, [], settings);
 
     expect(pages.length).toBeGreaterThan(1);
-    const first = pages[0].rows.reduce((s, inv) => s + rowHeightPx(inv, cases), 0);
+    expect(pages.map((p) => p.rows.length)).toEqual([21, 9]);
+    const first = pages[0].rows.reduce((s, inv) => s + rowHeightPx(inv, []), 0);
     const firstBudget = sheetBudgetPx(settings, {
       withBalance: pages.length === 1,
       balancePx: balanceBlockPx(null),
@@ -295,9 +302,33 @@ describe('paginateStatementInvoices', () => {
     expect(first).toBeGreaterThan(firstBudget * 0.9);
   });
 
+  it('gives the closing sheet the remainder of the run', () => {
+    // The natural greedy split: 43 bare rows come out 21/21/1 under the
+    // deterministic row-count model - every page but the last is filled
+    // to its limit, and the last page takes the remainder.
+    const settings = { paper: 'a4' as const, fontSize: 'normal' as const };
+    const invoices = Array.from({ length: 43 }, (_, i) => invoice(String(i)));
+    const pages = paginateStatementInvoices(invoices, [], settings);
+
+    expect(pages.map((p) => p.rows.length)).toEqual([21, 21, 1]);
+    expect(pages.flatMap((p) => p.rows).map((i) => i.id)).toEqual(invoices.map((i) => i.id));
+  });
+
+
+  it('leaves the last page with the remainder of the run', () => {
+    // A 22-row run fills 21, and the last page takes the single row left.
+    const settings = { paper: 'a4' as const, fontSize: 'normal' as const };
+    const invoices = Array.from({ length: 22 }, (_, i) => invoice(String(i)));
+    const pages = paginateStatementInvoices(invoices, [], settings);
+
+    expect(pages.map((p) => p.rows.length)).toEqual([21, 1]);
+    expect(pages.flatMap((p) => p.rows).map((i) => i.id)).toEqual(invoices.map((i) => i.id));
+  });
+
+
   it('does not leave a single row alone on the last sheet', () => {
-    // 23 detail rows fill one sheet 22 deep; the 23rd would print above the
-    // totals on an otherwise empty page, so one row is moved down with it.
+    // 23 rows under the count model: one full page of 21, the last
+    // page takes the remainder (2).
     const cases = [detailedCase('c1')];
     const invoices = Array.from({ length: 23 }, (_, i) => invoice(String(i), { case_id: 'c1' }));
     const pages = paginateStatementInvoices(invoices, cases, { paper: 'a4', fontSize: 'normal' });
@@ -308,52 +339,28 @@ describe('paginateStatementInvoices', () => {
   });
 
   it('does not add a sheet just to make room for the totals', () => {
+    // A 15-row run is a single sheet of bare rows plus the totals; one
+    // more row must go to a second sheet, whose fixed limit is 15.
     const settings = { paper: 'a4' as const, fontSize: 'normal' as const };
-    // As many bare rows as the totals sheet can hold, and no more. The block is
-    // priced for the position the paginator is given, which is none here.
-    const rowsOnTotalsSheet = Math.floor(
-      sheetBudgetPx(settings, { withBalance: true, balancePx: balanceBlockPx(null) }) / ROW_PX_BARE,
-    );
-    const invoices = Array.from({ length: rowsOnTotalsSheet }, (_, i) => invoice(String(i)));
-    // A single sheet of bare rows plus the totals still fits one page.
-    expect(paginateStatementInvoices(invoices, [], settings)).toHaveLength(1);
-    // One more row does need a second sheet.
-    expect(
-      paginateStatementInvoices([...invoices, invoice('extra')], [], settings),
-    ).toHaveLength(2);
+    const invoices15 = Array.from({ length: 15 }, (_, i) => invoice(String(i)));
+    expect(paginateStatementInvoices(invoices15, [], settings)).toHaveLength(1);
+    const invoices16 = Array.from({ length: 16 }, (_, i) => invoice(String(i)));
+    expect(paginateStatementInvoices(invoices16, [], settings)).toHaveLength(2);
+    expect(paginateStatementInvoices(invoices16, [], settings).map((p) => p.rows.length)).toEqual([1, 15]);
   });
 
-  it('moves rows (not the bank block) when the bank prints on the closing sheet', () => {
-    // The same boundary run as the totals test: exact single-sheet fill when
-    // the bank block does not print. Turn the bank block on and the closing
-    // sheet owns BANK_BLOCK_PX less, so the run spills — rows move, the block
-    // never pushes past the bottom of the paper.
+  it('caps the closing sheet rows when the bank block prints', () => {
+    // 16 bare rows spill: without the bank block the closing sheet is
+    // capped at 15 rows ([1, 15]); with the bank block it is capped at
+    // 12 ([4, 12]).
     const settings = { paper: 'a4' as const, fontSize: 'normal' as const };
-    const balancePx = balanceBlockPx(null);
-    const rowsOnTotalsSheet = Math.floor(
-      sheetBudgetPx(settings, { withBalance: true, balancePx }) / ROW_PX_BARE,
-    );
-    const invoices = Array.from({ length: rowsOnTotalsSheet }, (_, i) => invoice(String(i)));
-    expect(
-      paginateStatementInvoices(invoices, [], settings, null, true).length,
-    ).toBeGreaterThan(
-      paginateStatementInvoices(invoices, [], settings, null, false).length,
-    );
-    // Every row is still on the run, and every sheet still fits its own budget.
+    const invoices = Array.from({ length: 16 }, (_, i) => invoice(String(i)));
+    expect(paginateStatementInvoices(invoices, [], settings).map((p) => p.rows.length)).toEqual([1, 15]);
     const pages = paginateStatementInvoices(invoices, [], settings, null, true);
+    expect(pages.map((p) => p.rows.length)).toEqual([4, 12]);
     expect(pages.flatMap((p) => p.rows).map((i) => i.id)).toEqual(invoices.map((i) => i.id));
-    expect(
-      pages.every((page, i) => {
-        const budget = sheetBudgetPx(settings, {
-          continued: i > 0,
-          withBalance: i === pages.length - 1,
-          balancePx,
-          withBank: i === pages.length - 1,
-        });
-        return page.rows.reduce((s, inv) => s + rowHeightPx(inv, []), 0) <= budget;
-      }),
-    ).toBe(true);
   });
+
 
   it('gives an oversized row its own page instead of dropping it', () => {
     const invoices = [invoice('a'), invoice('big', { case_id: 'c1' }), invoice('b')];

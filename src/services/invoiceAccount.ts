@@ -66,11 +66,15 @@ export interface InvoiceAccountPosition {
   /** The window this position was measured over; null for a single invoice. */
   period?: { from: string; to: string } | null;
   /**
-   * True when the ticked invoices are narrower than the period's own: only the
-   * invoice line (and the advance applications against those invoices) is
-   * restricted. Opening, receipts and closing still cover the clinic's whole
-   * period position, so the closing figure is always the General Ledger's
-   * balance for that clinic and period.
+   * True when the ticked invoices are narrower than the period's own.
+   *
+   * The block covers the invoices it prints: the invoice line is what they
+   * were raised for, the receipts and notes are the postings against them, and
+   * the closing balance is those rows added up. Opening is the clinic's
+   * position brought forward. With every invoice of the period ticked the sum
+   * is the General Ledger's closing balance, so the two agree in the default
+   * case; a narrower statement says so in the footnote, because its closing
+   * figure is then the printed invoices' position rather than the ledger's.
    */
   selectionLimited?: boolean;
 }
@@ -423,11 +427,14 @@ export const buildInvoiceAccountPosition = ({
  * `[from, to]`, and `closingBalance` is the ledger at `to` — the same balance
  * the General Ledger shows for that clinic and period.
  *
- * The ticked invoices (`selectedInvoiceIds`) narrow ONLY the invoice line: the
- * amount this period and the advance applications against those invoices, so
- * the rows the operator chose are what that line reports. Opening, receipts and
- * closing never narrow, which is why a statement filtered to Paid or Unpaid
- * still closes on the clinic's ledger balance.
+ * The block follows the tick boxes (`selectedInvoiceIds`), because a statement
+ * is read as a document about the invoices it prints: untick December's
+ * invoice and the closing balance has to move with it. So the invoice line is
+ * those invoices' own charge, the receipts and notes lines are the postings
+ * against them (plus receipts this period against invoices from before the
+ * period, which no printed invoice can show), and the closing balance is those
+ * rows added up. When the whole period is ticked nothing is excluded and the
+ * sum is the General Ledger's closing balance for that clinic and period.
  */
 export const buildStatementAccountPosition = ({
   labId,
@@ -466,28 +473,30 @@ export const buildStatementAccountPosition = ({
   const openingBalance = from
     ? sumPostings(postings, (posting) => posting.day < from)
     : sumPostings(postings, (posting) => posting.type === 'opening');
-  const closingBalance = sumPostings(postings, (posting) => !to || posting.day <= to);
 
-  /* The invoice line states what is STILL TO RECEIVE on the ticked invoices,
-     not the amount they were raised for. The screen's footer already reports
-     exactly that as "balance due", and a 30,000 invoice with 23,500 received
-     printed 30,000 beside a closing balance of 6,500 — two readings of one
-     period that did not add up, and the reader had to do the subtraction
-     themselves to see what was still coming.
+  /* The invoice line is what the printed invoices were RAISED for, not what is
+     left on them. It used to print the outstanding figure with the receipts
+     netted inside it, which left no line to explain a partly paid reference —
+     and when only some invoices were ticked the numbers stopped adding up:
+     the block printed a narrowed invoice line beside a full-period closing
+     balance. Gross invoices + receipts + notes = closing is the arithmetic a
+     reader can check by eye, and with every invoice ticked the result is still
+     the ledger's own balance.
 
-     Only the PERIOD'S own money is netted. A receipt banked after `to` belongs
-     to a later statement, and an advance allocation is a 0/0 memo (the deposit
-     posted its credit when it was received); netting either here made the
-     invoice line disagree with the ledger the closing figure is taken from. */
+     Only the PERIOD'S own money counts. A receipt banked after `to` belongs to
+     a later statement, and an advance allocation is a 0/0 memo (the deposit
+     posted its credit when it was received). */
   const selection = (invoiceId?: string) =>
     selectedSet === null || selectedSet.has(invoiceId || '');
-  const selectedInvoiceRows = (invoices || []).filter((inv) => {
-    if (inv.lab_id !== labId || !selection(inv.id)) return false;
+  const periodInvoiceRows = (invoices || []).filter((inv) => {
+    if (inv.lab_id !== labId) return false;
     const day = invoiceDayOf(inv);
     if (from && day < from) return false;
     if (to && day > to) return false;
     return true;
   });
+  const selectedInvoiceRows = periodInvoiceRows.filter((inv) => selection(inv.id));
+  const untickedInvoiceRows = periodInvoiceRows.filter((inv) => !selection(inv.id));
   const receiptsOnInvoice = (inv: Invoice) =>
     roundMoney(
       (inv.payments || []).reduce((sum, payment) => {
@@ -498,40 +507,55 @@ export const buildStatementAccountPosition = ({
         return sum + (payment.amount || 0);
       }, 0),
     );
-  const notesOnInvoice = (inv: Invoice) =>
+  const creditNotesOnInvoice = (inv: Invoice) =>
     sumType(
       postings,
       'credit_note',
       (posting) => posting.invoiceId === inv.id && inPeriod(posting),
     );
-  const invoiceAmount = roundMoney(
-    selectedInvoiceRows.reduce(
-      (sum, inv) =>
-        sum + (inv.final_amount || 0) - receiptsOnInvoice(inv) - notesOnInvoice(inv),
-      0,
-    ),
-  );
+  const debitNotesOnInvoice = (inv: Invoice) =>
+    sumType(
+      postings,
+      'debit_note',
+      (posting) => posting.invoiceId === inv.id && inPeriod(posting),
+    );
+  const sumOf = (rows: Invoice[], of: (inv: Invoice) => number) =>
+    roundMoney(rows.reduce((sum, inv) => sum + of(inv), 0));
 
-  /* That money is already inside the invoice line above, so it is not counted
-     a second time on its own line — without this the block netted the same
-     cash twice and its rows no longer added up to the closing balance, which
-     stays the ledger's own figure. */
-  const receiptsOnSelection = roundMoney(
-    selectedInvoiceRows.reduce((sum, inv) => sum + receiptsOnInvoice(inv), 0),
-  );
+  const invoiceAmount = sumOf(selectedInvoiceRows, (inv) => inv.final_amount || 0);
+
+  /* Receipts and notes are everything this period posted against the account,
+     LESS the postings that belong to an invoice the statement does not print.
+     Unticking an invoice therefore takes its charge, its receipts and its
+     notes off the sheet together, and the closing moves by its own
+     contribution. A receipt against an invoice from BEFORE the period stays:
+     no printed invoice can account for it, and dropping it would hide money
+     the clinic actually paid this month. */
   const cashPaid = roundMoney(
-    sumType(postings, 'payment', inPeriod) - receiptsOnSelection,
+    sumType(postings, 'payment', inPeriod) -
+      sumOf(untickedInvoiceRows, receiptsOnInvoice),
   );
   const advanceReceived = sumType(postings, 'advance', inPeriod);
   const creditNotes = roundMoney(
     sumType(postings, 'credit_note', inPeriod) -
-      sumType(
-        postings,
-        'credit_note',
-        (posting) => inPeriod(posting) && selection(posting.invoiceId),
-      ),
+      sumOf(untickedInvoiceRows, creditNotesOnInvoice),
   );
-  const debitNotes = sumType(postings, 'debit_note', inPeriod);
+  const debitNotes = roundMoney(
+    sumType(postings, 'debit_note', inPeriod) -
+      sumOf(untickedInvoiceRows, debitNotesOnInvoice),
+  );
+
+  /* The closing is the block's own arithmetic - opening + invoices - receipts
+     - advances - credit notes + debit notes - so the printed rows always add
+     up to the printed closing, whatever is ticked. */
+  const closingBalance = roundMoney(
+    openingBalance +
+      invoiceAmount -
+      cashPaid -
+      advanceReceived -
+      creditNotes +
+      debitNotes,
+  );
 
   /* Applications are 0/0 memos, but the reader still needs to know how much of
      the period's invoices was settled from an earlier deposit. */
@@ -562,9 +586,10 @@ export const buildStatementAccountPosition = ({
     through: to || '',
   });
 
-  /* The tick boxes and the status tab narrow the invoice line only. Say so on
-     the paper only when that line is genuinely narrower than the period's
-     invoices — an All Time run that ticked everything prints no footnote. */
+  /* The tick boxes and the status tab choose which invoices the statement
+     covers, so its closing balance is those invoices' position. Say so on the
+     paper only when the run is genuinely narrower than the period's invoices —
+     an All Time run that ticked everything prints no footnote. */
   const selectionLimited =
     selectedSet !== null &&
     (invoices || [])

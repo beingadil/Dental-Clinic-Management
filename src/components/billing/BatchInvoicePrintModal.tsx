@@ -160,20 +160,20 @@ export const BatchInvoicePrintModal: React.FC<BatchInvoicePrintModalProps> = ({
 
   const selectedClinic = labs.find((l) => l.id === labId);
 
-  /* The printed statement has to reconcile with the clinic's account, not just
-     the selected invoices: an advance deposit already held (or earlier unpaid
-     invoices) belongs in the opening balance. The position is walked from the
-     period boundaries — opening is everything dated before `from`, closing is
-     the ledger at `to` — so a receipt banked in the period is printed as a
-     receipt and never folded into the opening. The rows are only the detail
-     the operator chose to print; the movement lines cover the whole period. */
+  /* The printed statement has to reconcile with the clinic's account and with
+     its own rows: an advance deposit already held (or earlier unpaid invoices)
+     belongs in the opening balance, and the closing is the block's arithmetic
+     over the invoices actually printed. Opening is everything dated before
+     `from`, so a receipt banked in the period is printed as a receipt and never
+     folded into the opening; untick an invoice and its charge, its receipts
+     and its notes leave the block together. */
   const statementAccountPosition = useMemo(() => {
     if (!selectedClinic || selected.length === 0) return null;
     return buildStatementAccountPosition({
       labId: selectedClinic.id,
       invoices,
-      /* The ticks and the status filter narrow the invoice line only; opening,
-         receipts and closing stay the clinic's General Ledger position. */
+      /* The ticks and the status filter choose which invoices the statement
+         covers — its receipts and closing balance follow them. */
       selectedInvoiceIds: selected.map((inv) => inv.id),
       advancePayments: advancePayments || [],
       accountAdjustments: accountAdjustments || [],

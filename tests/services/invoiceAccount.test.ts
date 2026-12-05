@@ -387,17 +387,20 @@ describe('statement account position — period dated opening and closing', () =
       period: over.period,
     });
 
-  it('pins the Mir Dental September statement: 0 + 149,500 − 0 − 50,000 = 99,500', () => {
+  it('pins the Mir Dental September statement: 0 + 172,500 − 23,000 − 50,000 = 99,500', () => {
     const position = buildPeriod({ period: { from: '2026-09-01', to: '2026-09-30' } });
 
     // Opening is a DATE, not today's balance: nothing was posted before
     // September, so the clinic starts at nil — not at 50,000 Cr.
     expect(position.openingBalance).toBe(0);
     expect(position.advanceDeposit).toBe(0);
-    // The invoice line is what is STILL TO RECEIVE: 172,500 raised less the
-    // 23,000 that got those invoices down to their outstanding figure.
-    expect(position.invoiceAmount).toBe(149500);
-    expect(position.cashPaid).toBe(0);
+    // The invoice line is what the printed invoices were raised for; the
+    // 23,000 that partly paid them is the receipt on its own line. 172,500 less
+    // 23,000 is the same 149,500 still to receive that the screen reports, but
+    // the sheet now shows the arithmetic instead of hiding it in the invoice
+    // line.
+    expect(position.invoiceAmount).toBe(172500);
+    expect(position.cashPaid).toBe(23000);
     // The deposit is its own receipt line. It is never netted into opening.
     expect(position.advanceReceived).toBe(50000);
     expect(position.advanceApplied).toBe(0);
@@ -435,9 +438,10 @@ describe('statement account position — period dated opening and closing', () =
     // Nothing is brought forward except the pre-system opening balance; the
     // invoices and the receipt are this period's movement, counted once.
     expect(position.openingBalance).toBe(15000);
-    // 10,000 raised less the 5,000 received: still to receive.
-    expect(position.invoiceAmount).toBe(5000);
-    expect(position.cashPaid).toBe(0);
+    // 10,000 raised, 5,000 received: the rows add up to the same 5,000 still
+    // to receive that the screen reports.
+    expect(position.invoiceAmount).toBe(10000);
+    expect(position.cashPaid).toBe(5000);
     expect(position.closingBalance).toBe(20000);
     // The reported bug: an unbounded start made these the same figure.
     expect(position.openingBalance).not.toBe(position.closingBalance);
@@ -446,7 +450,11 @@ describe('statement account position — period dated opening and closing', () =
     ).toBe(position.closingBalance);
   });
 
-  it('ticked subset narrows only the invoice line, never the clinic balance', () => {
+  it('unticking an invoice moves the closing balance with it', () => {
+    // The operator's question: on an All Time (or any dated) statement, untick
+    // one invoice — does the closing balance have to change too? It does, or
+    // the sheet claims a balance for work it does not list. The block used to
+    // narrow only the invoice line, so the printed rows stopped adding up.
     const kept = invoiceWith({
       id: 'keep',
       invoice_number: 'INV-0001',
@@ -476,49 +484,61 @@ describe('statement account position — period dated opening and closing', () =
       id: 'drop',
       invoice_number: 'INV-0002',
       final_amount: 9000,
-      amount_paid: 9000,
-      payment_status: 'paid',
+      amount_paid: 4000,
+      payment_status: 'partial',
       created_at: '2026-09-08',
       payments: [
         paymentWith({
           id: 'p-drop',
           invoice_id: 'drop',
-          amount: 9000,
+          amount: 4000,
           payment_method: 'bank',
           payment_date: '2026-09-09',
         }),
       ],
     });
 
-    const position = buildStatementAccountPosition({
-      labId: 'lab-1',
-      invoices: [kept, dropped],
-      selectedInvoiceIds: ['keep'],
-      advancePayments: [],
-      accountAdjustments: [],
-      // A clinic-level opening balance is not tied to a ticked invoice.
-      labs: [labWith({ id: 'lab-1', opening_balance: 5000 })],
-      period: { from: '2026-09-01', to: '2026-09-30' },
-    });
+    const build = (selected?: string[]) =>
+      buildStatementAccountPosition({
+        labId: 'lab-1',
+        invoices: [kept, dropped],
+        selectedInvoiceIds: selected,
+        advancePayments: [],
+        accountAdjustments: [],
+        // A clinic-level opening balance is not tied to a ticked invoice.
+        labs: [labWith({ id: 'lab-1', opening_balance: 5000 })],
+        period: { from: '2026-09-01', to: '2026-09-30' },
+      });
 
-    // The invoice line follows the tick box, and it states what is still to
-    // receive on that invoice: 10,000 less the 4,000 received in cash (the
-    // 2,000 advance allocation is a 0/0 memo — the deposit already posted
-    // its credit when it was banked, so netting it here would make this line
-    // disagree with the ledger the closing figure is taken from).
-    expect(position.selectionLimited).toBe(true);
-    expect(position.invoiceAmount).toBe(6000);
-    // …and so do the advance settlements against that invoice.
-    expect(position.advanceApplied).toBe(2000);
-    // The rest of the block is the clinic's ledger position: opening is the
-    // clinic's 5,000, and the receipts already netted into the invoice line
-    // are not counted twice — so the rows add up to the ledger's closing.
-    expect(position.openingBalance).toBe(5000);
-    // Only the ticked invoice's 4,000 is netted into the invoice line; the
-    // unticked invoice's 9,000 receipt is still this period's money.
-    expect(position.cashPaid).toBe(9000);
-    expect(position.closingBalance).toBe(11000);
-    expect(position.closingBalance).not.toBe(4000);
+    // Whole period: 5,000 + 19,000 raised − 8,000 received = 16,000, which is
+    // also the General Ledger's balance for the clinic and period.
+    const whole = build();
+    expect(whole.selectionLimited).toBe(false);
+    expect(whole.invoiceAmount).toBe(19000);
+    expect(whole.cashPaid).toBe(8000);
+    expect(whole.closingBalance).toBe(16000);
+
+    // One invoice unticked: its charge, its 4,000 receipt and its 2,000 advance
+    // allocation leave the sheet together, so the closing drops by exactly its
+    // 5,000 outstanding — not by nothing, and not by its gross charge.
+    const subset = build(['keep']);
+    expect(subset.selectionLimited).toBe(true);
+    expect(subset.invoiceAmount).toBe(10000);
+    expect(subset.cashPaid).toBe(4000);
+    expect(subset.advanceApplied).toBe(2000);
+    expect(subset.closingBalance).toBe(11000);
+    expect(whole.closingBalance - subset.closingBalance).toBe(5000);
+
+    // And the block's own rows still add up to its own closing, whatever is
+    // ticked — the property the narrow-the-invoice-line-only version broke.
+    expect(
+      subset.openingBalance +
+        subset.invoiceAmount -
+        subset.cashPaid -
+        subset.advanceReceived -
+        subset.creditNotes +
+        subset.debitNotes,
+    ).toBe(subset.closingBalance);
   });
 
   it('every clinic invoice ticked keeps the clinic period position', () => {
@@ -556,9 +576,10 @@ describe('statement account position — period dated opening and closing', () =
 
     expect(position.selectionLimited).toBe(false);
     expect(position.openingBalance).toBe(5000);
-    // 19,000 raised less the 13,000 received on both invoices.
-    expect(position.invoiceAmount).toBe(6000);
-    expect(position.cashPaid).toBe(0);
+    // 19,000 raised, 13,000 received on those invoices: the same 11,000
+    // closing, now as the arithmetic the reader can check.
+    expect(position.invoiceAmount).toBe(19000);
+    expect(position.cashPaid).toBe(13000);
     expect(position.closingBalance).toBe(11000);
   });
 
@@ -665,7 +686,8 @@ describe('statement account position — period dated opening and closing', () =
       period: { from: '2026-09-01', to: '2026-09-30' },
       invoices: [...mirInvoices(), later],
     });
-    expect(september.invoiceAmount).toBe(149500);
+    expect(september.invoiceAmount).toBe(172500);
+    expect(september.cashPaid).toBe(23000);
     expect(september.closingBalance).toBe(99500);
 
     const october = buildPeriod({
@@ -673,10 +695,10 @@ describe('statement account position — period dated opening and closing', () =
       invoices: [...mirInvoices(), later],
     });
     expect(october.openingBalance).toBe(99500);
-    // The October invoice less the 20,000 received on it in October; the
+    // The October invoice's own charge and the 20,000 received on it; the
     // September invoice is not this period's invoice line.
-    expect(october.invoiceAmount).toBe(30000);
-    expect(october.cashPaid).toBe(0);
+    expect(october.invoiceAmount).toBe(50000);
+    expect(october.cashPaid).toBe(20000);
     expect(october.closingBalance).toBe(129500);
   });
 
@@ -714,10 +736,11 @@ describe('statement account position — period dated opening and closing', () =
       ],
     });
 
-    // The credit note is inside the invoice line (it reduced what is still to
-    // receive on that invoice), so it is not printed a second time.
-    expect(position.invoiceAmount).toBe(144500);
-    expect(position.creditNotes).toBe(0);
+    // The notes are their own rows now that the invoice line prints the gross
+    // charge: 172,500 − 23,000 − 50,000 − 5,000 + 2,000.
+    expect(position.invoiceAmount).toBe(172500);
+    expect(position.cashPaid).toBe(23000);
+    expect(position.creditNotes).toBe(5000);
     expect(position.debitNotes).toBe(2000);
     // 172,500 − 23,000 − 50,000 − 5,000 + 2,000
     expect(position.closingBalance).toBe(96500);

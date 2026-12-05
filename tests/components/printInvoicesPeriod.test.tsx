@@ -242,7 +242,7 @@ describe('Print Invoices period follows the booking day', () => {
     expect(container.textContent).toContain('3 of 3 invoices');
   });
 
-  it('derives “Invoices this period” from the ticks while the closing stays the clinic ledger', () => {
+  it('moves the closing balance with the ticks', () => {
     store.invoices = [
       mkInvoice({ id: 'inv-unpaid', invoice_number: 'INV-0801' }),
       mkInvoice({ id: 'inv-paid', invoice_number: 'INV-0802', amount_paid: 2000, payment_status: 'paid' }),
@@ -252,22 +252,23 @@ describe('Print Invoices period follows the booking day', () => {
     const { container } = render(<PrintInvoicesView />);
     openPreset('Today');
 
-    // Unticking an invoice narrows the printed ROWS only. The money block is
-    // the clinic's General Ledger position for the period, so it still covers
-    // both invoices and the receipt — the closing balance never follows the
-    // tick boxes or the status tab.
+    // Unticking an invoice takes it off the whole block, not just the rows: the
+    // statement is a document about the invoices it prints, so its invoice
+    // line, its receipts and its closing balance cover those invoices. Before
+    // this, the block printed a narrowed invoice line beside the clinic's
+    // full-period closing balance and the printed rows stopped adding up.
     const row = within(pickerTable(container)).getByText('INV-0801').closest('tr') as HTMLElement;
     fireEvent.click(row);
 
     expect(container.textContent).not.toContain('Only 1 ticked invoice');
     const paper = (container.querySelector('#batch-print-preview') as HTMLElement).textContent || '';
-    // The tick box removes INV-0801 from the batch, so the invoice line now
-    // reports only the ticked 2,000 …
+    // Only the ticked INV-0802 prints, so the block reports that invoice alone …
     expect(paper).toContain('Invoices this periodPKR 2,000');
-    expect(paper).toContain('The invoice line covers only the invoices selected to print');
-    // … while the closing balance is still the clinic's ledger at period end
-    // (both invoices, 4,000) — never the ticked rows' balance.
-    expect(paper).toContain('Closing Balance (Dr)PKR 4,000');
+    expect(paper).toContain('This block covers only the invoices ticked to print');
+    // … and the closing follows it: 2,000, not the clinic's 4,000 ledger
+    // balance for the period.
+    expect(paper).toContain('Closing Balance (Dr)PKR 2,000');
+    expect(paper).not.toContain('Closing Balance (Dr)PKR 4,000');
   });
 
   it('warns on screen when an unallocated advance is held', () => {

@@ -242,20 +242,22 @@ export const PrintInvoicesView: React.FC = () => {
 
   const selectedClinic = labs.find((l) => l.id === labId);
 
-  /* The account block is the clinic's period position, not a re-derivation of
-     today's balance: opening is every posting before `from`, closing is the
-     ledger at `to`. A deposit banked in the period is a receipt on its own
-     line — the old version removed the selected invoices from today's net
-     balance and printed the remainder as a credit opening. */
+  /* The account block is dated, not a re-derivation of today's balance:
+     opening is every posting before `from`, and a deposit banked in the period
+     is a receipt on its own line — the old version removed the selected
+     invoices from today's net balance and printed the remainder as a credit
+     opening. The closing is the block's own arithmetic over the printed
+     invoices, so unticking one moves it (see buildStatementAccountPosition). */
   const statementAccountPosition = useMemo(() => {
     if (!selectedClinic || selected.length === 0) return null;
     return buildStatementAccountPosition({
       labId: selectedClinic.id,
       invoices,
-      /* The ticked rows — and the status tab that chose them — narrow the
-         "Invoices this period" line only. Opening, receipts and the closing
-         balance stay the clinic's General Ledger position for the period, so
-         the closing figure can never disagree with the ledger. */
+      /* The ticked rows — and the status tab that chose them — are the
+         statement: its invoices, its receipts and its closing balance all
+         cover those rows, so unticking an invoice moves the closing with it.
+         Tick the whole period and the sum is the General Ledger's balance for
+         that clinic and period. */
       selectedInvoiceIds: selected.map((inv) => inv.id),
       advancePayments: advancePayments || [],
       accountAdjustments: accountAdjustments || [],
@@ -441,10 +443,10 @@ export const PrintInvoicesView: React.FC = () => {
             On screen it goes above the rows, where the operator chooses what
             to print — otherwise the invoices look unpaid for no stated reason
             even though the clinic's money is sitting in the advance wallet. */}
-        {/* The money block below the table is the clinic's General Ledger
-            position for the period, so it never narrows to the ticked rows or
-            the selected status tab — the closing figure means the same thing
-            on every statement printed for that clinic. */}
+        {/* The money block below the table reads the SAME account position the
+            paper prints: the block the ticked rows cover, not the clinic's
+            whole ledger. So this warning, the block and the statement's
+            closing balance move together when a row is unticked. */}
         {statementAccountPosition && statementAccountPosition.unallocatedAdvance > 0 && (
           <p className="border-b border-ds-line bg-amber-50 px-4 py-2 text-[11px] font-semibold text-amber-800">
             {formatPKR(statementAccountPosition.unallocatedAdvance)} is held on account and is not
