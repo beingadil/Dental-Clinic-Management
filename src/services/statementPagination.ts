@@ -1,7 +1,5 @@
 import { Invoice, DentalCase } from '../types';
 import type { InvoiceAccountPosition } from './invoiceAccount';
-import {
-} from './ledgerCaseDetail';
 
 /**
  * Pagination for the batch account statement.
@@ -14,12 +12,15 @@ import {
  * totals block.
  *
  * We cannot measure the sheet before it renders, but the sheet's geometry is
- * fixed and measurable from the stylesheet, so the budget is expressed in CSS
- * pixels at 96dpi and the constants below are measured against the rendered
- * document (see `tests/services/statementPagination.test.ts`, which pins them).
- * A pixel budget is used rather than "lines per page" because the two failure
- * modes are both dimensional: the detail block adds ~64px to a single row, and
- * the totals block costs ~84px on whichever sheet carries it.
+ * fixed and measurable from the stylesheet, so the limits below are derived
+ * from CSS pixels at 96dpi measured against the rendered document (see
+ * `tests/services/statementPagination.test.ts`, which pins them).
+ *
+ * Pagination is a ROW-COUNT model: every invoice row is one fixed slot, a full
+ * sheet holds `rowsPerPage`, and the closing sheet holds `closingRowsPerPage`
+ * beside the totals (and bank) block. The limits are computed once from the
+ * measured constants, never per run, so the same selection always splits the
+ * same way and no sheet is drained to make the next one look fuller.
  */
 
 /** Usable sheet height per paper at 96dpi, after the page margins. */
@@ -178,36 +179,6 @@ export const balanceBlockPx = (
  */
 export const ROW_PX_BARE = 38;
 
-/**
- * The detail line under the case number, per printed line of it.
- *
- * Measured at 12px (9px type, `leading-tight`) for each line the cell wraps
- * to. It was a flat 11px for the FIRST line only, with no allowance for the
- * second — and a long tooth list genuinely wraps.
- */
-export const DETAIL_LINE_PX = 12;
-
-/**
- * Characters that fit on one line of the Case cell.
- *
- * The statement table is now `table-layout: fixed` with the Case column at
- * 35% of the printable width: 236px at A4/12mm, less 18px of cell padding,
- * with the 9px detail type setting at ~3.96px per character — ~55 characters.
- * 54 is used so a line that wraps at the wide margin (626px table, ~50
- * characters) is still charged its second line. The old 96 was measured on a
- * 762px table that no printer ever produced, so long details printed a line
- * taller than the paginator had paid for.
- */
-// DETAIL_CHARS_PER_LINE removed - detail now clamped to one line in renderer
-
-/**
- * Ceiling on the detail allowance.
- *
- * A pathological tooth list that wraps past three lines is priced at three: the
- * row still prints every line, and the sheet keeps a known bound instead of a
- * single runaway row stealing the rest of the paper.
- */
-// MAX_DETAIL_LINES removed - detail now clamped to one line in renderer
 
 /** The zoom applied by `.print-fs-*`; a zoomed-out sheet fits more rows. */
 const FONT_SCALE: Record<string, number> = {
@@ -264,6 +235,65 @@ export const sheetBudgetPx = (
   return Math.floor(budget / fontScale(printSettings?.fontSize));
 };
 
+/** Print geometry shared by the preview and the paginator. */
+type PrintGeometry = {
+  paper?: 'a4' | 'letter';
+  margin?: 'narrow' | 'normal' | 'wide';
+  fontSize?: 'compact' | 'normal' | 'large';
+};
+
+/**
+ * Rendered height of one row per margin.
+ *
+ * 34px at the narrow and normal margins; 38px at the wide one, where the
+ * narrower table makes the Price and Total figures wrap onto a second line.
+ * A static table is the point of the row-count model: the limit never changes
+ * per run, only per print setting.
+ */
+const ROW_PX: Record<string, number> = { narrow: 34, normal: 34, wide: 38 };
+const rowPxFor = (settings?: PrintGeometry): number =>
+  ROW_PX[settings?.margin || 'normal'] ?? ROW_PX.normal;
+
+/**
+ * Rows on a sheet that carries only the table.
+ *
+ * DERIVED from the measured constants, not counted by hand:
+ * A4/12mm/normal = (1032 - 7 - 24 - 260) / 34 = 21.8 -> 21.
+ */
+export const rowsPerPage = (printSettings?: PrintGeometry): number =>
+  Math.max(
+    1,
+    Math.floor(
+      (pageHeightPx(printSettings?.paper, printSettings?.margin) -
+        PRINT_SLACK_PX - PAGE_PADDING_PX - SHEET_CHROME_PX) /
+        fontScale(printSettings?.fontSize) /
+        rowPxFor(printSettings),
+    ),
+  );
+
+/**
+ * Rows on the closing sheet, beside the totals block and (optionally) the bank
+ * block. The continued line is always reserved: the closing sheet is usually a
+ * later one, and a row over the limit would push the totals off the paper.
+ *
+ * A4/12mm/normal = (741 - 27 - 173) / 34 = 15.9 -> 15 (12 with the bank block).
+ */
+export const closingRowsPerPage = (
+  printSettings?: PrintGeometry,
+  opts?: { balancePx?: number; withBank?: boolean },
+): number =>
+  Math.max(
+    1,
+    Math.floor(
+      (pageHeightPx(printSettings?.paper, printSettings?.margin) -
+        PRINT_SLACK_PX - PAGE_PADDING_PX - SHEET_CHROME_PX - CONTINUED_LINE_PX -
+        (opts?.balancePx ?? BALANCE_BLOCK_PX) -
+        (opts?.withBank ? BANK_BLOCK_PX : 0)) /
+        fontScale(printSettings?.fontSize) /
+        rowPxFor(printSettings),
+    ),
+  );
+
 /** One printed sheet: its rows plus the 1-based sheet number. */
 export interface StatementPage<T> {
   rows: T[];
@@ -271,101 +301,20 @@ export interface StatementPage<T> {
 }
 
 /**
- * The fewest rows a final sheet may hold before rows are moved down to it.
- *
- * One row sitting above an otherwise empty sheet, with the totals block under
- * it, reads as a printing failure. Two is the smallest tail that looks
- * deliberate. Only ever costs the previous sheet one row of fill.
- */
-const MIN_TAIL_ROWS = 2;
-
-/**
- * Fill `pageCount` sheets to their own budgets, in order.
- *
- * This replaced an even split. Evenness was chosen so a run of 7 rows would not
- * print 6 on one sheet and 1 on the next — but it achieved that by capping every
- * sheet at `total / pages`, so a run that needed a second sheet for its totals
- * block alone printed two half-empty pages: the operator's report was "there is
- * so much space left and it still takes invoices to the next page". Paging now
- * behaves the way paper does: each sheet is filled to its budget, and only the
- * overflow continues.
- *
- * The one deliberate exception is the anti-orphan rule below: a final sheet
- * with a single row gives one row back, so the tail reads as a page rather than
- * as a stray line plus totals. A row taller than a whole sheet is given its own
- * page rather than looped on — the browser clips that one row instead of the
- * batch silently dropping an invoice.
- */
-const fillSheets = <T>(
-  rows: T[],
-  weightOf: (row: T) => number,
-  budgets: number[],
-): StatementPage<T>[] => {
-  const weights = rows.map((row) => Math.max(1, weightOf(row)));
-  const pages: StatementPage<T>[] = [];
-  let index = 0;
-
-  for (let p = 0; p < budgets.length && index < rows.length; p++) {
-    const budget = budgets[p];
-    const pagesLeft = budgets.length - p - 1;
-    const pageRows: T[] = [];
-    let pageWeight = 0;
-
-    while (index < rows.length && rows.length - index > pagesLeft) {
-      const w = weights[index];
-      if (pageRows.length > 0 && pageWeight + w > budget) break;
-      pageRows.push(rows[index]);
-      pageWeight += w;
-      index += 1;
-    }
-
-    if (pageRows.length === 0 && index < rows.length) {
-      // Oversized row: it gets the page to itself and clips on paper.
-      pageRows.push(rows[index]);
-      index += 1;
-    }
-
-    pages.push({ rows: pageRows, pageNumber: p + 1 });
-  }
-
-  // Anti-orphan: move rows down off the previous sheet while the final sheet is
-  // still too thin, and only where they still fit its (smaller) budget.
-  const last = pages[pages.length - 1];
-  if (last && pages.length > 1) {
-    let prev = pages[pages.length - 2];
-    let lastWeight = last.rows.reduce((s, r) => s + weightOf(r), 0);
-    const lastBudget = budgets[budgets.length - 1];
-    while (
-      last.rows.length < MIN_TAIL_ROWS &&
-      prev.rows.length > 1 &&
-      lastWeight + weightOf(prev.rows[prev.rows.length - 1]) <= lastBudget
-    ) {
-      const moved = prev.rows.pop()!;
-      last.rows.unshift(moved);
-      lastWeight += weightOf(moved);
-    }
-  }
-
-  return pages;
-};
-
-/**
  * Split the batch's selected invoices into printable sheets, using the live
  * print settings so the sheet count matches the paper the operator chose.
  *
- * Sheet count is the smallest that fits the run: each candidate count is laid
- * out and accepted only when every row lands inside its sheet's pixel budget,
- * the final sheet included. Each sheet is filled to its own budget, so a run
- * that spills leaves the minimum paper behind rather than halving itself.
+ * Every invoice row is one fixed slot: full sheets take `rowsPerPage`, and the
+ * closing sheet takes at most `closingRowsPerPage` so its totals (and bank)
+ * block always has room. Serial order is preserved and no sheet is drained to
+ * feed the next one - the old anti-orphan rule moved rows off sheet two until
+ * the tail looked deliberate, which is the operator's "there is so much space
+ * left and it still takes invoices to the next page".
  */
 export const paginateStatementInvoices = (
   invoices: Invoice[],
-  cases: DentalCase[],
-  printSettings?: {
-    paper?: 'a4' | 'letter';
-    margin?: 'narrow' | 'normal' | 'wide';
-    fontSize?: 'compact' | 'normal' | 'large';
-  },
+  _cases: DentalCase[],
+  printSettings?: PrintGeometry,
   /**
    * The clinic's account position, when the caller has one. It only exists to
    * size the totals block exactly: the block grows a line for an advance
@@ -375,31 +324,29 @@ export const paginateStatementInvoices = (
   accountPosition?: InvoiceAccountPosition | null,
   /**
    * The bank transfer block prints on the closing sheet (section on and bank
-   * details saved). Charged only on that sheet, exactly like the totals
-   * block, so the budget never pays for a block that does not print.
+   * details saved), so the closing sheet holds fewer rows when it does.
    */
   withBank = false,
 ): StatementPage<Invoice>[] => {
   if (invoices.length === 0) return [];
-  const weightOf = (inv: Invoice) => rowHeightPx(inv, cases);
-  const balancePx = balanceBlockPx(accountPosition);
+  const perPage = rowsPerPage(printSettings);
+  const closing = closingRowsPerPage(printSettings, {
+    balancePx: balanceBlockPx(accountPosition),
+    withBank,
+  });
 
-  for (let pageCount = 1; pageCount <= invoices.length; pageCount++) {
-    const budgets = Array.from({ length: pageCount }, (_, p) =>
-      sheetBudgetPx(printSettings, {
-        continued: p > 0,
-        withBalance: p === pageCount - 1,
-        balancePx,
-        withBank: withBank && p === pageCount - 1,
-      })
-    );
-    const pages = fillSheets(invoices, weightOf, budgets);
-    const fits = pages.reduce((s, p) => s + p.rows.length, 0) === invoices.length &&
-      pages.every((p, i) => p.rows.reduce((s, inv) => s + weightOf(inv), 0) <= budgets[i]);
-    if (fits) return pages;
+  const pages: StatementPage<Invoice>[] = [];
+  for (let i = 0; i < invoices.length; i += perPage) {
+    pages.push({ rows: invoices.slice(i, i + perPage), pageNumber: pages.length + 1 });
   }
 
-  // Unreachable: one sheet per invoice always places every row. Kept so the
-  // function returns something rather than undefined on a pathological run.
-  return invoices.map((inv, i) => ({ rows: [inv], pageNumber: i + 1 }));
+  // The closing sheet prints the totals block under its rows. When the last
+  // sheet holds more than that block leaves room for, the overflow moves onto
+  // a new closing sheet; the sheets before it keep their full limit.
+  const last = pages[pages.length - 1];
+  if (last.rows.length > closing) {
+    const moved = last.rows.splice(last.rows.length - closing, closing);
+    pages.push({ rows: moved, pageNumber: pages.length + 1 });
+  }
+  return pages;
 };

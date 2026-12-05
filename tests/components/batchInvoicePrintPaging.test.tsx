@@ -1,7 +1,6 @@
 // @vitest-environment jsdom
 import { describe, it, expect, afterEach, vi } from 'vitest';
 import { render, cleanup, within } from '@testing-library/react';
-import type { DentalCase, Invoice } from '../../src/types';
 
 
 
@@ -99,47 +98,17 @@ vi.mock('../../src/context/AppContext', () => {
 });
 
 import { BatchInvoicePrintModal } from '../../src/components/billing/BatchInvoicePrintModal';
-import { sheetBudgetPx, rowHeightPx } from '../../src/services/statementPagination';
+import {
+  rowsPerPage,
+  closingRowsPerPage,
+  balanceBlockPx,
+} from '../../src/services/statementPagination';
 
 afterEach(cleanup);
 
 const renderModal = () => render(<BatchInvoicePrintModal onClose={() => {}} />);
 
-/**
- * The same fixture the mocked context hands the modal, rebuilt here so the test
- * can measure a printed row. Kept in step by the shared COUNT below.
- */
-const cases = () =>
-  Array.from({ length: COUNT }, (_, i) => ({
-    id: `case-${i}`,
-    case_number: `DS-${1000 + i}`,
-    patient_name: `Patient ${i}`,
-    lab_id: 'lab-1',
-    lab_name: 'Cases Clinic',
-    case_type_name: 'Zirconia Crown',
-    doctor_name: 'Tariq Mahmood',
-    selected_teeth: [21],
-    shade: 'A2',
-    material: 'Zirconia',
-    received_date: '2026-10-01',
-    delivery_date: '2026-11-01',
-    status: 'received',
-    history: [],
-  })) as unknown as DentalCase[];
 
-const invoices = () =>
-  cases().map((c, i) => ({
-    id: `inv-${i}`,
-    invoice_number: `INV-${2000 + i}`,
-    case_id: c.id,
-    case_number: c.case_number,
-    lab_id: 'lab-1',
-    final_amount: 10000,
-    amount_paid: 0,
-    payment_status: 'unpaid',
-  })) as unknown as Invoice[];
-
-const invoiceByNumber = new Map(invoices().map((inv) => [inv.invoice_number, inv]));
 
 /*
  * Every cell of every printed row, in document order.
@@ -159,29 +128,25 @@ const sheets = (container: HTMLElement) =>
   Array.from(container.querySelectorAll('.print-doc-page')) as HTMLElement[];
 
 describe('BatchInvoicePrintModal sheet splitting', () => {
-  it('spreads a long batch over sheets that each stay inside the paper budget', () => {
+  it('spreads a long batch over sheets that each stay inside the row limit', () => {
     const { container } = renderModal();
     const pages = sheets(container);
 
     expect(pages.length).toBeGreaterThan(1);
 
-    // The invariant, not a magic count: every sheet's rows, plus the chrome
-    // the sheet carries, must fit the printable height of the paper. The final
-    // sheet also pays for the totals block. Padding a sheet past its budget is
-    // exactly the bug this guards.
+    // The invariant, not a magic count: every full sheet holds at most the
+    // rows-per-page limit, and the closing sheet (which also pays for the
+    // totals block) holds at most its smaller limit. The row-count model is
+    // what makes this deterministic: no sheet is drained to feed the next.
     const settings = { paper: 'a4' as const, fontSize: 'normal' as const };
-    const allCases = cases();
+    const perPage = rowsPerPage(settings);
+    // The mocked clinic has no advance or notes, so the totals block is the
+    // base shape - the same figure the modal's paginator charges.
+    const closing = closingRowsPerPage(settings, { balancePx: balanceBlockPx(null) });
     pages.forEach((p, i) => {
-      const budget = sheetBudgetPx(settings, {
-        continued: i > 0,
-        withBalance: i === pages.length - 1,
-      });
       const printed = rowCells(p).flat().filter((t) => /^INV-/.test(t));
-      const height = printed.reduce(
-        (sum, number) => sum + rowHeightPx(invoiceByNumber.get(number)!, allCases),
-        0,
-      );
-      expect(height).toBeLessThanOrEqual(budget);
+      expect(printed.length).toBeGreaterThan(0);
+      expect(printed.length).toBeLessThanOrEqual(i === pages.length - 1 ? closing : perPage);
     });
   });
 

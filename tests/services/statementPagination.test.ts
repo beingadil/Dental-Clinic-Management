@@ -6,7 +6,6 @@ import {
   fontScale,
   pageMarginPx,
   ROW_PX_BARE,
-  DETAIL_LINE_PX,
   BALANCE_BLOCK_PX,
   BANK_BLOCK_PX,
   balanceBlockPx,
@@ -108,11 +107,12 @@ describe('rowHeightPx', () => {
     expect(tall).toBeGreaterThanOrEqual(rowHeightPx(invoice('a'), []));
   });
 
-  it('charges an extra line for a detail long enough to wrap', () => {
-    // A full-arch tooth list does not fit the Case cell on one line, and the
-    // old model had no allowance for the second — which is how a sheet that
-    // "fits" ended up printing past the bottom of the paper. At the fixed
-    // 37% Case column this one wraps to three lines (the paginator's ceiling).
+  it('prices a wrapped detail as one slot - the renderer clamps it', () => {
+    // The row-count model bounds every row to one slot: printRenderer keeps
+    // the case detail to a single line (overflow-hidden + nowrap), so a
+    // full-arch tooth list prices exactly like a one-line detail. Charging it
+    // extra height would budget rows taller than the sheet can print, which is
+    // how a sheet that "fits" used to spill onto a fresh page.
     const fullArch = {
       id: 'c1',
       case_number: 'C-1',
@@ -122,10 +122,8 @@ describe('rowHeightPx', () => {
     } as unknown as DentalCase;
     const oneLine = rowHeightPx(invoice('a', { case_id: 'c1' }), [detailedCase('c1')]);
     const wrapped = rowHeightPx(invoice('a', { case_id: 'c1' }), [fullArch]);
-    expect(wrapped).toBeGreaterThan(oneLine);
-    // Three printed detail lines: the first fits the base height, the other
-    // two are charged.
-    expect(wrapped).toBe(ROW_PX_BARE + DETAIL_LINE_PX * 2);
+    expect(wrapped).toBe(oneLine);
+    expect(wrapped).toBe(ROW_PX_BARE);
   });
 
   });
