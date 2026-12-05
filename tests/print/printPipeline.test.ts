@@ -159,7 +159,7 @@ describe('print CSS contract — generic pipeline (lab cards, invoices, batch)',
        the explicit geometry Chromium fragmented the table mid-page, repeated
        the `thead` and left the boundary row alone on a fresh page. */
     const printedSheet =
-      /\.print-invoices-stack \.print-preview-page \{[^}]*height:\s*calc\(var\(--sheet-h\) - 2 \* var\(--page-margin\) - 1px\)[^}]*\}/;
+      /\.print-invoices-stack \.print-preview-page \{[^}]*height:\s*calc\(var\(--sheet-h\) - 2 \* var\(--page-margin\) - 7px\)[^}]*\}/;
     const sheet = genericCss.match(printedSheet);
     expect(sheet).toBeTruthy();
     expect(sheet![0]).toMatch(/width:\s*calc\(var\(--sheet-w\) - 2 \* var\(--page-margin\) - 1px\)/);

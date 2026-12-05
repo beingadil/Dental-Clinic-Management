@@ -62,6 +62,18 @@ const pageHeightPx = (paper?: string, margin?: string): number => {
 const PAGE_PADDING_PX = 24;
 
 /**
+ * Slack the printed sheet keeps under the page's printable height.
+ *
+ * The sheet is a fixed box on paper, so it has to be measurably shorter than
+ * the page: at A4/12mm the printable area is 1031.8px while the px-rounded
+ * sheet was 1032, and a box that meets the edge by 0.2px cannot be placed
+ * whole - Chromium puts it on the next page and leaves the current one blank.
+ * printStyles.css subtracts the same 7px from the box height; the rows must
+ * come out of it too, or a full sheet would clip its last row.
+ */
+const PRINT_SLACK_PX = 7;
+
+/**
  * Everything on a sheet that is not an invoice row: brand header, title, the
  * statement-for grid, the period line, the table head, the table's bottom
  * margin, the footer — the padding above is counted separately.
@@ -263,7 +275,7 @@ export const sheetBudgetPx = (
     withBank?: boolean;
   },
 ): number => {
-  const height = pageHeightPx(printSettings?.paper, printSettings?.margin);
+  const height = pageHeightPx(printSettings?.paper, printSettings?.margin) - PRINT_SLACK_PX;
   let budget = height - PAGE_PADDING_PX - SHEET_CHROME_PX;
   if (opts?.continued) budget -= CONTINUED_LINE_PX;
   if (opts?.withBalance) budget -= opts.balancePx ?? BALANCE_BLOCK_PX;

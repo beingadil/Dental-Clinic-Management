@@ -327,15 +327,21 @@
      clinics showed the fault.
 
      Now the sheet is the printable area (paper minus the @page margins) and
-     keeps the 12/16px inset, so its content box equals the preview's; the
-     -1px keeps a box that fills the page from forcing a blank page of its own.
-     `break-inside: avoid` + `overflow: hidden` mean a sheet is one page and
-     can never be split, whatever the rows measure. */
+     keeps the 12/16px inset, so its content box equals the preview's.
+
+     The box is deliberately SHORTER than the printable area, not exactly as
+     tall: a sheet that meets the page edge to the sub-pixel (1123 - 2 x 45px
+     is 1032, while 12mm of real paper leaves 1031.8) cannot be placed whole,
+     and `break-inside: avoid` then answers with a blank page - the operator's
+     "3 sheets print as 5 pages, page 2 and page 5 empty". 7px of slack (6 +
+     the old rounding pixel) keeps every sheet demonstrably inside the page.
+     `statementPagination` subtracts the same 7px from its row budget so the
+     rows still fit the shorter box. */
   .print-invoices-stack .print-preview-page {
     box-sizing: border-box !important;
     width: calc(var(--sheet-w) - 2 * var(--page-margin) - 1px) !important;
     max-width: none !important;
-    height: calc(var(--sheet-h) - 2 * var(--page-margin) - 1px) !important;
+    height: calc(var(--sheet-h) - 2 * var(--page-margin) - 7px) !important;
     min-height: 0 !important;
     padding: 0.75rem 1rem !important;
     overflow: hidden !important;
@@ -350,8 +356,15 @@
   .print-flow .ds-glass-card {
     background: #ffffff !important;
     background-image: none !important;
-    border-color: transparent !important;
+    /* Not `border-color: transparent`: the 1.6px border stayed in the flow and
+       pushed the first sheet's 1032px box past the 1031.8px printable area,
+       which is a blank page per sheet. The border is removed, not hidden. */
+    border: 0 !important;
     box-shadow: none !important;
+    /* `overflow: hidden` here would clip the sheets into a fragmentation
+       context of their own; the card is off paper's business entirely. */
+    overflow: visible !important;
+    border-radius: 0 !important;
   }
 
   /* The document's own trailing margin (16px under the last table or the
