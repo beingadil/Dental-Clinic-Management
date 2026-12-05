@@ -1,3 +1,19 @@
+## [2.43.0] - 2026-12-05
+
+### Fixed
+- **Printed statements keep every sheet on its own page.** The preview's sheet
+  is the box the paginator fills, and printing now uses that same box (the
+  printable area, with the same inset) instead of letting the browser re-flow
+  the table: no repeated header inside a page, no cut cell borders at a break,
+  and no invoice pushed alone onto a page of its own. Only clinics with enough
+  invoices to reach the bottom of a sheet were affected.
+- **Rows are priced at the height they actually print.** The Price and Total
+  cells wrap at the real paper width, so each row printed 4px taller than the
+  paginator had budgeted and a filled sheet spilled its last row. Every row is
+  now charged its measured height, which is what makes a sheet fit its paper.
+- **Continued sheets print one period line** instead of both the plain and the
+  "(continued)" line, and invoice numbers no longer wrap on the statement.
+
 ## [2.42.0] - 2026-12-03
 
 ### Added
