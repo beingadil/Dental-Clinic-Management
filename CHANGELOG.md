@@ -1,3 +1,13 @@
+## [2.43.1] - 2026-12-05
+
+### Fixed
+- **A statement no longer prints blank pages between or after its sheets.** A
+  sheet sized to the printable area exactly could not be placed whole (12mm of
+  real paper leaves 1031.8px where the rounded sheet measured 1032), and the
+  preview card still carried its border into the page flow - so a 3-sheet
+  statement printed as 5 pages with page 2 and the final page empty. Sheets now
+  keep a few pixels of clearance and the card is off paper entirely.
+
 ## [2.43.0] - 2026-12-05
 
 ### Fixed
