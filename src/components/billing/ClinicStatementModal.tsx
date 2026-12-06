@@ -212,6 +212,9 @@ export const ClinicStatementModal: React.FC<ClinicStatementModalProps> = ({
             </button>
             <SavePdfButton
               suggestedName={`Statement_${clinic?.name?.replace(/\s+/g, '_') || 'Clinic'}_${getTodayStr()}.pdf`}
+              /* Same page box as the @page rule the statement below emits. */
+              marginMm={PRINT_MARGIN_MM[printSettings.margin || 'normal'] ?? PRINT_MARGIN_MM.normal}
+              paper={printSettings.paper}
               className="px-4 py-1.5 ds-glass-pill font-bold text-xs flex items-center gap-1.5 disabled:cursor-not-allowed disabled:opacity-50"
             />
             <button

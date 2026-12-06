@@ -16,9 +16,23 @@ interface SavePdfButtonProps {
   suggestedName: string;
   disabled?: boolean;
   className?: string;
+  /**
+   * Page margin in millimetres and paper size, when the surface has print
+   * settings. Passing them keeps the saved PDF's page box identical to the
+   * `@page` rule the print CSS emits; omitting them keeps WebView2's default
+   * margin for documents with their own geometry (job slips, receipts).
+   */
+  marginMm?: number;
+  paper?: 'a4' | 'letter';
 }
 
-export function SavePdfButton({ suggestedName, disabled = false, className = '' }: SavePdfButtonProps) {
+export function SavePdfButton({
+  suggestedName,
+  disabled = false,
+  className = '',
+  marginMm,
+  paper,
+}: SavePdfButtonProps) {
   const [available, setAvailable] = useState(false);
   const [busy, setBusy] = useState(false);
   const [done, flashDone] = useTransientFlag(4000);
@@ -60,7 +74,7 @@ export function SavePdfButton({ suggestedName, disabled = false, className = '' 
 
     let result: Awaited<ReturnType<typeof saveAsPdf>>;
     try {
-      result = await saveAsPdf(suggestedName);
+      result = await saveAsPdf(suggestedName, { marginMm, paper });
     } catch (err) {
       result = { status: 'error', message: err instanceof Error ? err.message : String(err) };
     } finally {

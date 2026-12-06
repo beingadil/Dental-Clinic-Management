@@ -9,7 +9,7 @@ import { getTodayStr } from '../../utils/dateUtils';
 import { formatDoctorName } from '../../utils/doctorName';
 import { findCaseForInvoice } from '../../services/ledgerCaseDetail';
 import { compareInvoiceNumbers, invoiceEntryDate } from '../../services/invoiceOrder';
-import { paginateStatementInvoices, pageMarginPx } from '../../services/statementPagination';
+import { paginateStatementInvoices, pageMarginPx, PRINT_MARGIN_MM } from '../../services/statementPagination';
 import { PrintDocument, PRINT_SECTIONS, DEFAULT_ENABLED } from '../print/printRenderer';
 import { SavePdfButton } from '../print/SavePdfButton';
 import { loadPrintSettings, saveDocumentSections, loadStatementSectionsAdoptingBank, setStatementBankExcluded, isStatementBankExcluded } from '../../services/printSettings';
@@ -375,6 +375,10 @@ export const PrintInvoicesView: React.FC = () => {
             <SavePdfButton
               suggestedName={`Invoices-${getTodayStr()}.pdf`}
               disabled={selected.length === 0}
+              /* Same page box as the preview and the printed sheet: the
+                 margin here is the one PrintDocument writes into @page. */
+              marginMm={PRINT_MARGIN_MM[printSettings.margin || 'normal'] ?? PRINT_MARGIN_MM.normal}
+              paper={printSettings.paper}
               className="px-4 py-1.5 ds-glass-pill font-bold text-xs flex items-center gap-1.5 disabled:cursor-not-allowed disabled:opacity-50"
             />
             <button

@@ -44,11 +44,25 @@ export type SaveAsPdfResult =
 
 const DEFAULT_FILE_NAME = 'document.pdf';
 
+export interface SaveAsPdfOptions {
+  /**
+   * Page margin in millimetres, matching the `@page { margin }` the print
+   * CSS emits. WebView2 lays the page out with its own margin setting, so
+   * without this the saved PDF uses ~0.4in while Print uses the CSS box.
+   */
+  marginMm?: number;
+  /** Paper the document was paginated for. Defaults to A4. */
+  paper?: 'a4' | 'letter';
+}
+
 /**
  * Ask where to save, then print the current document to that file.
  * `suggestedName` should include the .pdf extension.
  */
-export async function saveAsPdf(suggestedName: string = DEFAULT_FILE_NAME): Promise<SaveAsPdfResult> {
+export async function saveAsPdf(
+  suggestedName: string = DEFAULT_FILE_NAME,
+  options: SaveAsPdfOptions = {},
+): Promise<SaveAsPdfResult> {
   const ok = await loadTauriApis();
   if (!ok || !dialogApi || !invokeFn) return { status: 'unsupported' };
 
@@ -61,7 +75,11 @@ export async function saveAsPdf(suggestedName: string = DEFAULT_FILE_NAME): Prom
     if (!path) return { status: 'cancelled' };
     const safePath = path.toLowerCase().endsWith('.pdf') ? path : `${path}.pdf`;
 
-    await invokeFn('save_webview_as_pdf', { path: safePath });
+    await invokeFn('save_webview_as_pdf', {
+      path: safePath,
+      marginMm: options.marginMm ?? null,
+      paper: options.paper ?? null,
+    });
     return { status: 'saved', path: safePath };
   } catch (err) {
     return { status: 'error', message: err instanceof Error ? err.message : String(err) };

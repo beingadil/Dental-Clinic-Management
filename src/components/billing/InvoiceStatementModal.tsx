@@ -12,7 +12,7 @@ import {
   DEFAULT_ENABLED,
   PrintDocument,
 } from '../print/printRenderer';
-import { pageMarginPx } from '../../services/statementPagination';
+import { pageMarginPx, PRINT_MARGIN_MM } from '../../services/statementPagination';
 import { loadPrintSettings,
   loadInvoiceSectionsAdoptingSummary,
   saveDocumentSections,
@@ -194,6 +194,10 @@ export const InvoiceStatementModal: React.FC<InvoiceStatementModalProps> = ({
             </button>
             <SavePdfButton
               suggestedName={`Invoice_${invoice.invoice_number || 'statement'}.pdf`}
+              /* Same page box as the preview and the printed sheet: the
+                 margin here is the one PrintDocument writes into @page. */
+              marginMm={PRINT_MARGIN_MM[printSettings.margin || 'normal'] ?? PRINT_MARGIN_MM.normal}
+              paper={printSettings.paper}
               className="px-4 py-1.5 ds-glass-pill font-bold text-xs flex items-center gap-1.5 disabled:cursor-not-allowed disabled:opacity-50"
             />
             <button

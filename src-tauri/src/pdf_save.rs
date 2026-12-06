@@ -4,8 +4,16 @@
 //! `PrintToPdfStream`, which renders the current document — including the
 //! active `@media print` layout — into an in-memory PDF stream. One command
 //! therefore serves every print surface: what the browser print dialog would
-//! produce is what lands in the user's chosen file. Page margins come from
-//! the shared print CSS (`printStyles.css` / `index.css` `@page` rules).
+//! produce is what lands in the user's chosen file.
+//!
+//! Page geometry is passed IN by the caller, because a print setting is only
+//! half-applied by CSS: `@page { size; margin }` styles the document, but
+//! WebView2's print pipeline lays the page out with its own page-size and
+//! margin settings, which take precedence over the CSS box. A statement whose
+//! `@page` says 12 mm while the settings say the 0.4 in default prints rows in
+//! a different box than the preview drew. The callers therefore send the same
+//! millimetre margin (`PRINT_MARGIN_MM`) the print CSS writes, and this module
+//! converts it to the inches `ICoreWebView2PrintSettings` expects.
 //!
 //! Threading: WebView2 objects have thread affinity to the main STA where
 //! the controller was created. The flow therefore runs entirely on the main
@@ -28,19 +36,58 @@ use windows_core::{Error as WinError, HRESULT, Interface as _, PCWSTR};
 
 const SAVE_TIMEOUT: Duration = Duration::from_secs(30);
 
-/// A4 in inches — WebView2's default paper otherwise follows the (absent)
-/// default printer, which can yield Letter. The app's documents are A4.
+/// Paper sizes in inches — WebView2's default paper otherwise follows the
+/// (absent) default printer, which can yield Letter. A4 is the app default,
+/// but Settings → Print can select Letter, and the saved PDF has to be the
+/// paper the preview drew.
 const A4_WIDTH_IN: f64 = 8.27;
 const A4_HEIGHT_IN: f64 = 11.69;
+const LETTER_WIDTH_IN: f64 = 8.5;
+const LETTER_HEIGHT_IN: f64 = 11.0;
+
+/// The largest page margin accepted from the caller, in millimetres. The
+/// print settings offer 8/12/18 mm; this bound only stops a corrupted value
+/// from producing a zero-width printable area.
+const MAX_MARGIN_MM: f64 = 50.0;
 
 const E_FAIL: HRESULT = HRESULT(-2147467259i32); // 0x80004005
 
+/// Page dimensions in inches for the chosen paper.
+fn page_size_inches(paper: Option<&str>) -> (f64, f64) {
+    match paper {
+        Some("letter") => (LETTER_WIDTH_IN, LETTER_HEIGHT_IN),
+        _ => (A4_WIDTH_IN, A4_HEIGHT_IN),
+    }
+}
+
+/// The print-settings margin in INCHES, from the same millimetre value the
+/// print CSS writes into `@page { margin }`.
+///
+/// `None` leaves WebView2's own default untouched, which is what every print
+/// surface that does not pass a margin (job slips, receipts) expects.
+fn margin_inches(margin_mm: Option<f64>) -> Result<Option<f64>, String> {
+    let Some(mm) = margin_mm else {
+        return Ok(None);
+    };
+    if !mm.is_finite() || mm < 0.0 || mm > MAX_MARGIN_MM {
+        return Err(format!(
+            "Invalid page margin {mm}mm (expected 0–{MAX_MARGIN_MM}mm)"
+        ));
+    }
+    Ok(Some(mm / 25.4))
+}
+
 /// Blocking `PrintToPdfStream` for the given platform handles. Must run on
 /// the main thread (the closure of `with_webview` guarantees that).
+///
+/// `page_in` is (width, height) in inches and `margin_in` is the page margin
+/// in inches; both are already validated by the command.
 fn print_to_pdf_blocking(
     controller: webview2_com::Microsoft::Web::WebView2::Win32::ICoreWebView2Controller,
     environment: webview2_com::Microsoft::Web::WebView2::Win32::ICoreWebView2Environment,
     pdf_path: String,
+    page_in: (f64, f64),
+    margin_in: Option<f64>,
 ) -> Result<(), String> {
     unsafe {
         let webview: ICoreWebView2 = controller
@@ -63,14 +110,33 @@ fn print_to_pdf_blocking(
             .map_err(|e| format!("CreatePrintSettings: {e}"))?;
 
         settings
-            .SetPageWidth(A4_WIDTH_IN)
+            .SetPageWidth(page_in.0)
             .map_err(|e| format!("page width: {e}"))?;
         settings
-            .SetPageHeight(A4_HEIGHT_IN)
+            .SetPageHeight(page_in.1)
             .map_err(|e| format!("page height: {e}"))?;
         settings
             .SetOrientation(COREWEBVIEW2_PRINT_ORIENTATION_PORTRAIT)
             .map_err(|e| format!("orientation: {e}"))?;
+        /* The margin the document's `@page` rule names. WebView2 lays the
+           page out with these settings, so leaving them at the 0.4 in default
+           while the CSS says 12 mm shifts every row out of the box the preview
+           drew. Only set when the caller supplied one: surfaces with their own
+           @page geometry (job slips) keep the runtime default. */
+        if let Some(margin) = margin_in {
+            settings
+                .SetMarginTop(margin)
+                .map_err(|e| format!("margin top: {e}"))?;
+            settings
+                .SetMarginBottom(margin)
+                .map_err(|e| format!("margin bottom: {e}"))?;
+            settings
+                .SetMarginLeft(margin)
+                .map_err(|e| format!("margin left: {e}"))?;
+            settings
+                .SetMarginRight(margin)
+                .map_err(|e| format!("margin right: {e}"))?;
+        }
         settings
             .SetScaleFactor(1.0)
             .map_err(|e| format!("scale: {e}"))?;
@@ -159,10 +225,18 @@ unsafe fn copy_stream_to_file(src: &IStream, path: &str) -> windows_core::Result
 /// PDF timed out". Declaring it `async` moves the wait onto the async runtime,
 /// leaving the UI thread free to run the capture, which is what the handler
 /// needs in order to complete.
+///
+/// `margin_mm` and `paper` mirror the live print settings: the print CSS
+/// writes them into `@page`, and the WebView2 print settings below apply the
+/// same box, so Save PDF and Print agree with the in-app preview. Omit
+/// `margin_mm` to keep WebView2's own default margin (surfaces with their own
+/// `@page` geometry, such as job slips).
 #[tauri::command]
 pub async fn save_webview_as_pdf(
     webview: tauri::Webview<tauri::Wry>,
     path: String,
+    margin_mm: Option<f64>,
+    paper: Option<String>,
 ) -> Result<String, String> {
     let target = std::path::PathBuf::from(&path);
     if target.is_dir() {
@@ -177,6 +251,11 @@ pub async fn save_webview_as_pdf(
         return Err("File name must end with .pdf".into());
     }
 
+    // Validate before scheduling any WebView2 work: a bad margin is a caller
+    // bug, and failing here reports it instead of after a print attempt.
+    let margin_in = margin_inches(margin_mm)?;
+    let page_in = page_size_inches(paper.as_deref());
+
     let (tx, rx) = mpsc::channel::<Result<(), String>>();
     let pdf_path = path.clone();
 
@@ -186,6 +265,8 @@ pub async fn save_webview_as_pdf(
                 platform.controller(),
                 platform.environment(),
                 pdf_path,
+                page_in,
+                margin_in,
             );
             let _ = tx.send(result);
         })
@@ -195,6 +276,45 @@ pub async fn save_webview_as_pdf(
         Ok(Ok(())) => Ok(path),
         Ok(Err(e)) => Err(e),
         Err(_) => Err("Saving the PDF timed out".into()),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn page_size_defaults_to_a4() {
+        assert_eq!(page_size_inches(None), (A4_WIDTH_IN, A4_HEIGHT_IN));
+        assert_eq!(page_size_inches(Some("a4")), (A4_WIDTH_IN, A4_HEIGHT_IN));
+    }
+
+    #[test]
+    fn page_size_follows_the_letter_setting() {
+        assert_eq!(
+            page_size_inches(Some("letter")),
+            (LETTER_WIDTH_IN, LETTER_HEIGHT_IN)
+        );
+    }
+
+    #[test]
+    fn margin_is_converted_from_millimetres_to_inches() {
+        // 25.4 mm is exactly one inch; the three offered margins land where
+        // the print CSS puts them.
+        assert_eq!(margin_inches(Some(25.4)).unwrap(), Some(1.0));
+        let normal = margin_inches(Some(12.0)).unwrap().unwrap();
+        assert!((normal - 0.472_441).abs() < 1e-6);
+        assert_eq!(margin_inches(None).unwrap(), None);
+    }
+
+    #[test]
+    fn margin_rejects_values_the_print_settings_cannot_produce() {
+        assert!(margin_inches(Some(-1.0)).is_err());
+        assert!(margin_inches(Some(f64::NAN)).is_err());
+        assert!(margin_inches(Some(MAX_MARGIN_MM + 1.0)).is_err());
+        // The extremes are still accepted.
+        assert!(margin_inches(Some(0.0)).is_ok());
+        assert!(margin_inches(Some(MAX_MARGIN_MM)).is_ok());
     }
 }
 

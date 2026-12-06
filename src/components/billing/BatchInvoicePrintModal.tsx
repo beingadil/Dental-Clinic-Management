@@ -20,7 +20,7 @@ import { getTodayStr } from '../../utils/dateUtils';
 import { formatDoctorName } from '../../utils/doctorName';
 import { findCaseForInvoice } from '../../services/ledgerCaseDetail';
 import { compareInvoiceNumbers, invoiceEntryDate } from '../../services/invoiceOrder';
-import { paginateStatementInvoices } from '../../services/statementPagination';
+import { paginateStatementInvoices, PRINT_MARGIN_MM } from '../../services/statementPagination';
 import { PrintDocument, DEFAULT_ENABLED } from '../print/printRenderer';
 import { SavePdfButton } from '../print/SavePdfButton';
 import { loadPrintSettings, loadDocumentSections } from '../../services/printSettings';
@@ -187,8 +187,15 @@ export const BatchInvoicePrintModal: React.FC<BatchInvoicePrintModalProps> = ({
      print settings — switch to Letter or Large text and it re-paginates — and
      is sized against the totals block this clinic's position actually prints. */
   const pages = useMemo(
-    () => paginateStatementInvoices(selected, cases, printSettings, statementAccountPosition),
-    [selected, cases, printSettings, statementAccountPosition]
+    () =>
+      paginateStatementInvoices(
+        selected, cases, printSettings, statementAccountPosition,
+        /* Same flag PrintInvoicesView passes: the bank block only prints on
+           the closing sheet, so it only costs rows there. Paginating without
+           it here split the same batch differently in the two views. */
+        statementSections.includes('bank') && Boolean(brandingSettings?.bankName)
+      ),
+    [selected, cases, printSettings, statementAccountPosition, statementSections, brandingSettings?.bankName]
   );
   const pageCount = pages.length;
 
@@ -258,6 +265,10 @@ export const BatchInvoicePrintModal: React.FC<BatchInvoicePrintModalProps> = ({
             <SavePdfButton
               suggestedName={`Invoices-${getTodayStr()}.pdf`}
               disabled={selected.length === 0}
+              /* Same page box as the preview and the printed sheet: the
+                 margin here is the one PrintDocument writes into @page. */
+              marginMm={PRINT_MARGIN_MM[printSettings.margin || 'normal'] ?? PRINT_MARGIN_MM.normal}
+              paper={printSettings.paper}
               className="flex cursor-pointer items-center gap-1.5 rounded-lg bg-white border border-slate-300 px-4 py-1.5 text-xs font-bold text-slate-700 shadow-xs transition-colors hover:bg-slate-50 disabled:cursor-not-allowed disabled:opacity-50"
             />
             <button
