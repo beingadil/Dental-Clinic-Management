@@ -40,7 +40,7 @@ vi.mock('../../src/services/printSettings', () => ({
     logoPosition: 'left',
     jobSlipStyle: 'full',
   }),
-  loadDocumentSections: (_kind: string, fallback: string[]) => [...fallback],
+  loadStatementSectionsAdoptingBank: (fallback: string[]) => [...fallback],
 }));
 
 vi.mock('../../src/context/AppContext', () => {

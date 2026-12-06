@@ -37,7 +37,7 @@ vi.mock('../../src/services/printSettings', () => ({
     logoPosition: 'left',
     jobSlipStyle: 'full',
   }),
-  loadDocumentSections: (_kind: string, fallback: string[]) => [...fallback],
+  loadStatementSectionsAdoptingBank: (fallback: string[]) => [...fallback],
 }));
 
 /* One unpaid invoice per clinic, all dated today so they clear the modal's

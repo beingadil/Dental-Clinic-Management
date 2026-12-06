@@ -389,6 +389,45 @@ fn open_external(app: AppHandle, url: String) -> Result<(), String> {
         .map_err(|e| e.to_string())
 }
 
+/// Shows a saved file in the OS file manager. Used by the print surfaces'
+/// "Open folder" after Save PDF, so the operator does not have to remember the
+/// path they picked in the save dialog.
+///
+/// Windows selects the file itself (`explorer /select,`); elsewhere the
+/// containing folder is opened through the opener plugin. The path arrives
+/// from the webview, so it is only acted on when it names an existing FILE -
+/// this never launches an arbitrary path.
+#[tauri::command]
+fn reveal_saved_file(app: AppHandle, path: String) -> Result<(), String> {
+    let target = std::path::PathBuf::from(&path);
+    if !target.is_file() {
+        return Err("That file no longer exists.".into());
+    }
+
+    #[cfg(target_os = "windows")]
+    {
+        let _ = &app;
+        // explorer.exe returns a non-zero exit code even on success, so only
+        // the spawn itself can be checked.
+        std::process::Command::new("explorer.exe")
+            .arg(format!("/select,{}", target.display()))
+            .spawn()
+            .map_err(|e| e.to_string())?;
+    }
+    #[cfg(not(target_os = "windows"))]
+    {
+        let parent = target
+            .parent()
+            .ok_or("The file has no containing folder.")?
+            .to_string_lossy()
+            .into_owned();
+        app.opener()
+            .open_path(parent, None::<&str>)
+            .map_err(|e| e.to_string())?;
+    }
+    Ok(())
+}
+
 /// Raw-githubhost names. Every entry here can be used to download — you'd
 /// review any new host carefully.
 const TRUSTED_UPDATE_HOSTS: [&str; 4] = [
@@ -1359,6 +1398,8 @@ pub fn run() {
             jarvis_ai::jarvis_chat,
             jarvis_ai::jarvis_transcribe,
             pdf_save::save_webview_as_pdf,
+            pdf_save::print_webview_as_pdf,
+            reveal_saved_file,
             file_export::save_file_bytes
         ])
         // MUST stay above every other plugin: the single-instance hook has to

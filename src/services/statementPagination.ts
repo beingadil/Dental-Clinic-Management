@@ -69,7 +69,7 @@ const PAGE_PADDING_PX = 24;
  * printStyles.css subtracts the same 7px from the box height; the rows must
  * come out of it too, or a full sheet would clip its last row.
  */
-const PRINT_SLACK_PX = 7;
+export const PRINT_SLACK_PX = 7;
 
 /**
  * Everything on a sheet that is not an invoice row: brand header, title, the

@@ -30,7 +30,7 @@ vi.mock('../../src/services/printSettings', () => ({
     logoPosition: 'left',
     jobSlipStyle: 'full',
   }),
-  loadDocumentSections: (_kind: string, fallback: string[]) => [...fallback],
+  loadStatementSectionsAdoptingBank: (fallback: string[]) => [...fallback],
 }));
 
 const store = vi.hoisted(() => ({ invoices: [] as unknown[], cases: [] as unknown[] }));

@@ -72,7 +72,7 @@ vi.mock('../../src/services/printSettings', () => ({
     logoPosition: 'left',
     jobSlipStyle: 'full',
   }),
-  loadDocumentSections: (_kind: string, fallback: string[]) => [...fallback],
+  loadStatementSectionsAdoptingBank: (fallback: string[]) => [...fallback],
 }));
 
 // Mutable so a test can swap the case list to exercise the fallback path,

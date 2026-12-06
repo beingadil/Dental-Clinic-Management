@@ -995,3 +995,21 @@
     animation-duration: 2.4s !important;
   }
 }
+
+/* =========================================================================
+   Large print previews
+   ========================================================================= */
+
+@media screen {
+  /* A statement batch keeps EVERY sheet in the DOM because print needs all of
+     them, but an offscreen sheet does not need layout or paint. content-
+     visibility lets Chromium skip those until they scroll near the viewport;
+     the intrinsic size keeps the scroll height stable (A4 sheet height, the
+     Letter sheets remember their own size once rendered). Screen only - on
+     paper every sheet must render.
+  */
+  .print-doc-page {
+    content-visibility: auto;
+    contain-intrinsic-size: auto 1123px;
+  }
+}

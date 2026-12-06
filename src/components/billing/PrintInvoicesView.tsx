@@ -5,14 +5,14 @@ import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { useApp } from '../../context/AppContext';
 import { Invoice } from '../../types';
 import { DatePickerRange, describeQuickRange, todayISO } from '../common/DatePickerRange';
-import { getTodayStr } from '../../utils/dateUtils';
+import { statementFileName } from '../../utils/printFileName';
 import { formatDoctorName } from '../../utils/doctorName';
 import { findCaseForInvoice } from '../../services/ledgerCaseDetail';
 import { compareInvoiceNumbers, invoiceEntryDate } from '../../services/invoiceOrder';
 import { paginateStatementInvoices, pageMarginPx, PRINT_MARGIN_MM } from '../../services/statementPagination';
 import { PrintDocument, PRINT_SECTIONS, DEFAULT_ENABLED } from '../print/printRenderer';
 import { SavePdfButton } from '../print/SavePdfButton';
-import { loadPrintSettings, saveDocumentSections, loadStatementSectionsAdoptingBank, setStatementBankExcluded, isStatementBankExcluded } from '../../services/printSettings';
+import { loadPrintSettings, savePrintSettings, saveDocumentSections, loadStatementSectionsAdoptingBank, setStatementBankExcluded, isStatementBankExcluded, type PrintSettings } from '../../services/printSettings';
 import '../print/printStyles.css';
 import { PrintSectionPicker } from '../common/PrintSectionPicker';
 
@@ -113,7 +113,15 @@ export const PrintInvoicesView: React.FC = () => {
   const [matBox, setMatBox] = useState({ w: 0, h: 0 });
   const [zoomMode, setZoomMode] = useState<ZoomMode>('fit');
 
-  const [printSettings] = useState(() => loadPrintSettings());
+  /* LIVE, not a mount snapshot: the paper and margin controls in the sections
+     band edit these, and the preview, the `@page` rule, the paginator and the
+     Save PDF page box all read the same values. */
+  const [printSettings, setPrintSettings] = useState(() => loadPrintSettings());
+  const updatePrintSettings = (patch: Partial<PrintSettings>) => {
+    const next = { ...printSettings, ...patch };
+    setPrintSettings(next);
+    savePrintSettings(next);
+  };
   /* Live state, not a mount snapshot: the layout band further down edits the
      same stored list Settings → Print owns (saveDocumentSections), so the
      preview, the printed sheet and the settings tab cannot drift apart.
@@ -331,7 +339,12 @@ export const PrintInvoicesView: React.FC = () => {
         notes: `Batch print (${selected.length} invoices) ${from || 'start'} — ${to || 'today'} · Paid: PKR ${(inv.amount_paid || 0).toLocaleString()} | Balance: PKR ${due.toLocaleString()}`,
       });
     });
-    void printCurrentDocument();
+    /* Same page box as the preview: on desktop this prints the A4 PDF
+       instead of handing the sheet to the printer's default paper. */
+    void printCurrentDocument({
+      marginMm: PRINT_MARGIN_MM[printSettings.margin || 'normal'] ?? PRINT_MARGIN_MM.normal,
+      paper: printSettings.paper,
+    });
   };
 
   /* The three states are independent toggles, so any pair or all three can
@@ -373,7 +386,7 @@ export const PrintInvoicesView: React.FC = () => {
         actions={
           <>
             <SavePdfButton
-              suggestedName={`Invoices-${getTodayStr()}.pdf`}
+              suggestedName={statementFileName(selectedClinic?.name, from, to)}
               disabled={selected.length === 0}
               /* Same page box as the preview and the printed sheet: the
                  margin here is the one PrintDocument writes into @page. */
@@ -730,6 +743,61 @@ export const PrintInvoicesView: React.FC = () => {
             </div>
             <PrintSectionPicker kind="statement" value={statementSections} onChange={applySections} />
 
+            {/* Paper and margin, edited where the paper is made. They used to
+                live only in Settings → Print, and this view read them once on
+                mount - so an operator who changed the margin there saw nothing
+                move here until a reload. Changing either re-paginates, redraws
+                the preview, rewrites the @page rule and sets the Save PDF box. */}
+            <div className="flex flex-wrap items-center gap-x-4 gap-y-2 border-t border-ds-line pt-2.5">
+              <span className="text-[11px] font-bold uppercase tracking-wider text-ds-muted">Paper</span>
+              <div
+                className="inline-flex items-center gap-0.5 rounded-lg border border-ds-line bg-ds-surface p-0.5"
+                role="group"
+                aria-label="Paper size"
+              >
+                {(['a4', 'letter'] as const).map((id) => (
+                  <button
+                    key={id}
+                    type="button"
+                    aria-pressed={printSettings.paper === id}
+                    onClick={() => updatePrintSettings({ paper: id })}
+                    className={`cursor-pointer rounded-[6px] px-2.5 py-1 text-[11px] font-semibold transition-colors ${
+                      printSettings.paper === id
+                        ? 'bg-ds-sunken text-ds-ink shadow-2xs'
+                        : 'text-ds-muted hover:text-ds-ink'
+                    }`}
+                  >
+                    {id === 'a4' ? 'A4' : 'Letter'}
+                  </button>
+                ))}
+              </div>
+              <span className="text-[11px] font-bold uppercase tracking-wider text-ds-muted">Margin</span>
+              <div
+                className="inline-flex items-center gap-0.5 rounded-lg border border-ds-line bg-ds-surface p-0.5"
+                role="group"
+                aria-label="Page margin"
+              >
+                {(['narrow', 'normal', 'wide'] as const).map((id) => (
+                  <button
+                    key={id}
+                    type="button"
+                    aria-pressed={printSettings.margin === id}
+                    onClick={() => updatePrintSettings({ margin: id })}
+                    className={`cursor-pointer rounded-[6px] px-2.5 py-1 text-[11px] font-semibold capitalize transition-colors ${
+                      printSettings.margin === id
+                        ? 'bg-ds-sunken text-ds-ink shadow-2xs'
+                        : 'text-ds-muted hover:text-ds-ink'
+                    }`}
+                  >
+                    {id}
+                  </button>
+                ))}
+              </div>
+              <span className="text-[11px] font-semibold text-ds-body" aria-live="polite">
+                {PRINT_MARGIN_MM[printSettings.margin] ?? PRINT_MARGIN_MM.normal} mm · saved automatically
+              </span>
+            </div>
+
             <div className="flex flex-wrap items-center justify-between gap-2 border-t border-ds-line pt-2.5">
               <div className="flex flex-wrap items-center gap-2">
                 <button
@@ -749,7 +817,7 @@ export const PrintInvoicesView: React.FC = () => {
                 )}
               </div>
               <p className="max-w-[26rem] text-[10px] leading-snug text-ds-muted">
-                Letterhead and footer come from the branding record (Settings → Branding); paper, margins and type size are in Settings → Print &amp; Documents.
+                Letterhead and footer come from the branding record (Settings → Branding); type size and logo are in Settings → Print &amp; Documents.
               </p>
             </div>
 

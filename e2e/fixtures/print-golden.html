@@ -1,0 +1,15 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>Print golden fixture</title>
+  </head>
+  <body>
+    <!-- Renders the REAL print pipeline (shared components + app CSS) for one
+         document kind per page load. Used by e2e/print-golden.spec.ts; never
+         part of the app. ?kind=statement|invoice|receipt|job_slip -->
+    <div id="root"></div>
+    <script type="module" src="./printGolden.tsx"></script>
+  </body>
+</html>

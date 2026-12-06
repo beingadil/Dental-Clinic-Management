@@ -126,7 +126,12 @@ export const InvoiceStatementModal: React.FC<InvoiceStatementModalProps> = ({
     }
 
     flashSavedSuccess();
-    void printCurrentDocument();
+    /* Same page box as the preview: on desktop this prints the A4 PDF
+       instead of handing the sheet to the printer's default paper. */
+    void printCurrentDocument({
+      marginMm: PRINT_MARGIN_MM[printSettings.margin || 'normal'] ?? PRINT_MARGIN_MM.normal,
+      paper: printSettings.paper,
+    });
   };
 
   /* The note under the printed statement has to describe the balance printed

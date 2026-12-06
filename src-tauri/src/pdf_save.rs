@@ -23,7 +23,9 @@
 //! thread blocks on a channel with a 30 s timeout.
 
 use std::sync::mpsc;
-use std::time::Duration;
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use tauri::Manager as _;
+use tauri_plugin_opener::OpenerExt;
 use webview2_com::Microsoft::Web::WebView2::Win32::{
     ICoreWebView2, ICoreWebView2_16, ICoreWebView2Environment6, ICoreWebView2PrintSettings,
     COREWEBVIEW2_PRINT_ORIENTATION_PORTRAIT,
@@ -255,9 +257,22 @@ pub async fn save_webview_as_pdf(
     // bug, and failing here reports it instead of after a print attempt.
     let margin_in = margin_inches(margin_mm)?;
     let page_in = page_size_inches(paper.as_deref());
+    render_current_document(&webview, path.clone(), page_in, margin_in).await?;
+    Ok(path)
+}
 
+/// Render the CURRENT document into `pdf_path` with the given page box.
+///
+/// The WebView2 capture is scheduled onto the UI thread by `with_webview`;
+/// this waits on a channel for its result. Shared by Save PDF and Print so
+/// the two outputs cannot differ in page geometry.
+async fn render_current_document(
+    webview: &tauri::Webview<tauri::Wry>,
+    pdf_path: String,
+    page_in: (f64, f64),
+    margin_in: Option<f64>,
+) -> Result<(), String> {
     let (tx, rx) = mpsc::channel::<Result<(), String>>();
-    let pdf_path = path.clone();
 
     webview
         .with_webview(move |platform| {
@@ -273,10 +288,45 @@ pub async fn save_webview_as_pdf(
         .map_err(|e| format!("cannot access webview: {e}"))?;
 
     match rx.recv_timeout(SAVE_TIMEOUT) {
-        Ok(Ok(())) => Ok(path),
+        Ok(Ok(())) => Ok(()),
         Ok(Err(e)) => Err(e),
         Err(_) => Err("Saving the PDF timed out".into()),
     }
+}
+
+/// Tauri command backing the Print button on statement surfaces: render the
+/// document with the SAME paper size and margins Save PDF uses, then open the
+/// PDF in the system viewer so its print dialog prints that exact page box.
+///
+/// Why not `window.print()`: the print dialog takes its paper from the
+/// selected printer (often Letter), and CSS `@page` can only request a size -
+/// so the printed sheet could disagree with the preview no matter what the
+/// stylesheet says. A PDF carries its own page box, so what the operator
+/// prints from it is what the preview drew.
+#[tauri::command]
+pub async fn print_webview_as_pdf(
+    webview: tauri::Webview<tauri::Wry>,
+    margin_mm: Option<f64>,
+    paper: Option<String>,
+) -> Result<String, String> {
+    let margin_in = margin_inches(margin_mm)?;
+    let page_in = page_size_inches(paper.as_deref());
+
+    let stamp = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_millis())
+        .unwrap_or(0);
+    let path = std::env::temp_dir().join(format!("dental-solutions-print-{stamp}.pdf"));
+    let path_str = path.to_string_lossy().into_owned();
+
+    render_current_document(&webview, path_str.clone(), page_in, margin_in).await?;
+
+    webview
+        .app_handle()
+        .opener()
+        .open_path(path_str.clone(), None::<&str>)
+        .map_err(|e| format!("PDF saved to {path_str} but could not be opened: {e}"))?;
+    Ok(path_str)
 }
 
 #[cfg(test)]

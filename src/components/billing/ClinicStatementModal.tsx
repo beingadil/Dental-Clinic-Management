@@ -159,7 +159,12 @@ export const ClinicStatementModal: React.FC<ClinicStatementModalProps> = ({
   if (!isOpen || !clinic) return null;
 
   const handlePrint = () => {
-    void printCurrentDocument();
+    /* Same page box as the @page rule the statement emits: on desktop this
+       prints the A4 PDF instead of the printer's default paper. */
+    void printCurrentDocument({
+      marginMm: PRINT_MARGIN_MM[printSettings.margin || 'normal'] ?? PRINT_MARGIN_MM.normal,
+      paper: printSettings.paper,
+    });
   };
 
   const handleExportCSV = () => {

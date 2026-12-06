@@ -30,7 +30,7 @@ vi.mock('../../src/services/printSettings', () => ({
     logoPosition: 'left',
     jobSlipStyle: 'full',
   }),
-  loadDocumentSections: (_kind: string, fallback: string[]) => [...fallback],
+  loadStatementSectionsAdoptingBank: (fallback: string[]) => [...fallback],
 }));
 
 /* A small store: one invoice in each settlement state, so the filter change is

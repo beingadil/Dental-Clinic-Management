@@ -16,14 +16,14 @@ import {
   standardQuickRanges,
   todayISO,
 } from '../common/DatePickerRange';
-import { getTodayStr } from '../../utils/dateUtils';
+import { statementFileName } from '../../utils/printFileName';
 import { formatDoctorName } from '../../utils/doctorName';
 import { findCaseForInvoice } from '../../services/ledgerCaseDetail';
 import { compareInvoiceNumbers, invoiceEntryDate } from '../../services/invoiceOrder';
 import { paginateStatementInvoices, PRINT_MARGIN_MM } from '../../services/statementPagination';
 import { PrintDocument, DEFAULT_ENABLED } from '../print/printRenderer';
 import { SavePdfButton } from '../print/SavePdfButton';
-import { loadPrintSettings, loadDocumentSections } from '../../services/printSettings';
+import { loadPrintSettings, loadStatementSectionsAdoptingBank } from '../../services/printSettings';
 
 import '../print/printStyles.css';
 import { Printer, X, FileSpreadsheet, Building2, ChevronDown, Search } from 'lucide-react';
@@ -69,9 +69,12 @@ export const BatchInvoicePrintModal: React.FC<BatchInvoicePrintModalProps> = ({
   const thisMonth = presets.find((p) => p.label === 'This Month');
   const [printSettings] = useState(() => loadPrintSettings());
   /* Statement section list for the one-sheet batch summary. Read-only here: the
-     rows tick themselves on the Print Invoices page (Settings → Print). */
+     rows tick themselves on the Print Invoices page (Settings → Print).
+     Loaded through the SAME adopting reader PrintInvoicesView uses - a plain
+     load left a pre-bank list without `bank` in this modal while the Print
+     Invoices screen had adopted it, so one statement printed two ways. */
   const [statementSections] = useState<string[]>(() =>
-    loadDocumentSections('statement', DEFAULT_ENABLED.statement)
+    loadStatementSectionsAdoptingBank(DEFAULT_ENABLED.statement, Boolean(brandingSettings?.bankName))
   );
 
 /* The clinic chooser is the shared <ClinicPicker>: a plain <select> listed every
@@ -217,7 +220,12 @@ export const BatchInvoicePrintModal: React.FC<BatchInvoicePrintModalProps> = ({
         notes: `Batch print (${selected.length} invoices) ${from || 'start'} → ${to || 'today'} — Paid: PKR ${(inv.amount_paid || 0).toLocaleString()} | Balance: PKR ${due.toLocaleString()}`,
       });
     });
-    void printCurrentDocument();
+    /* Same page box as the preview: on desktop this prints the A4 PDF
+       instead of handing the sheet to the printer's default paper. */
+    void printCurrentDocument({
+      marginMm: PRINT_MARGIN_MM[printSettings.margin || 'normal'] ?? PRINT_MARGIN_MM.normal,
+      paper: printSettings.paper,
+    });
   };
 
   return (
@@ -263,7 +271,7 @@ export const BatchInvoicePrintModal: React.FC<BatchInvoicePrintModalProps> = ({
           </div>
           <div className="flex items-center gap-2">
             <SavePdfButton
-              suggestedName={`Invoices-${getTodayStr()}.pdf`}
+              suggestedName={statementFileName(selectedClinic?.name, from, to)}
               disabled={selected.length === 0}
               /* Same page box as the preview and the printed sheet: the
                  margin here is the one PrintDocument writes into @page. */

@@ -86,6 +86,44 @@ export async function saveAsPdf(
   }
 }
 
+/**
+ * The Print action's desktop path: render the current document with the same
+ * page box as Save PDF, then open it in the system viewer so its print dialog
+ * prints that exact box (a PDF carries its own paper size; the browser print
+ * dialog only sees the printer's default).
+ *
+ * @returns the temp PDF path, or null when unsupported/failed - the caller
+ *   then falls back to `window.print()`.
+ */
+export async function printAsPdf(options: SaveAsPdfOptions = {}): Promise<string | null> {
+  const ok = await loadTauriApis();
+  if (!ok || !invokeFn) return null;
+  try {
+    const path = await invokeFn('print_webview_as_pdf', {
+      marginMm: options.marginMm ?? null,
+      paper: options.paper ?? null,
+    });
+    return typeof path === 'string' ? path : null;
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * Show a saved PDF in the OS file manager (selects it on Windows). Best
+ * effort: the file may have been moved since it was saved, and failing to
+ * reveal it must not turn a successful save into an error.
+ */
+export async function revealSavedFile(path: string): Promise<void> {
+  const ok = await loadTauriApis();
+  if (!ok || !invokeFn) return;
+  try {
+    await invokeFn('reveal_saved_file', { path });
+  } catch {
+    /* The save succeeded; only the reveal failed. */
+  }
+}
+
 /** True when the current environment can actually save (desktop build). */
 export async function canSaveAsPdf(): Promise<boolean> {
   return loadTauriApis();

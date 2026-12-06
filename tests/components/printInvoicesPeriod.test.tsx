@@ -40,6 +40,7 @@ vi.mock('../../src/services/printSettings', () => ({
   }),
   loadDocumentSections: (_kind: string, fallback: string[]) => [...fallback],
   loadStatementSectionsAdoptingBank: (fallback: string[]) => [...fallback],
+  savePrintSettings: () => {},
   saveDocumentSections: () => {},
   isStatementBankExcluded: () => false,
   setStatementBankExcluded: () => {},
