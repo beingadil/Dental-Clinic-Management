@@ -304,12 +304,20 @@ export interface StatementPage<T> {
  * Split the batch's selected invoices into printable sheets, using the live
  * print settings so the sheet count matches the paper the operator chose.
  *
- * Every invoice row is one fixed slot: full sheets take `rowsPerPage`, and the
- * closing sheet takes at most `closingRowsPerPage` so its totals (and bank)
- * block always has room. Serial order is preserved and no sheet is drained to
- * feed the next one - the old anti-orphan rule moved rows off sheet two until
- * the tail looked deliberate, which is the operator's "there is so much space
- * left and it still takes invoices to the next page".
+ * GREEDY is the rule for invoice rows: every sheet but the closing one takes
+ * exactly `rowsPerPage`, and no sheet is ever drained to make a later one look
+ * fuller. The old anti-orphan rule did that, and it is the operator's "there
+ * is so much space left and it still takes invoices to the next page".
+ *
+ * The closing block is the one thing that cannot share freely: it needs the
+ * space of `closingRowsPerPage` rows beside it. When the last sheet holds
+ * more rows than that, the block prints ALONE on a final sheet - rows are
+ * never pushed back to make room for it. That was the 40-invoice bug: the
+ * overflow shift left sheet two with 5 rows, and the statement looked like
+ * it had lost invoices.
+ *
+ * A closing-only sheet carries no invoice rows; the renderer hides the empty
+ * table there so the block does not print under "No invoices in this period".
  */
 export const paginateStatementInvoices = (
   invoices: Invoice[],
@@ -340,13 +348,12 @@ export const paginateStatementInvoices = (
     pages.push({ rows: invoices.slice(i, i + perPage), pageNumber: pages.length + 1 });
   }
 
-  // The closing sheet prints the totals block under its rows. When the last
-  // sheet holds more than that block leaves room for, the overflow moves onto
-  // a new closing sheet; the sheets before it keep their full limit.
+  // The closing block prints under the last sheet's rows when they leave it
+  // room. If they do not, it gets a sheet of its own: the rows stay where
+  // greedy fill put them.
   const last = pages[pages.length - 1];
   if (last.rows.length > closing) {
-    const moved = last.rows.splice(last.rows.length - closing, closing);
-    pages.push({ rows: moved, pageNumber: pages.length + 1 });
+    pages.push({ rows: [], pageNumber: pages.length + 1 });
   }
   return pages;
 };

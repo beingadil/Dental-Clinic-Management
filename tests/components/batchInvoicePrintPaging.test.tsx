@@ -138,6 +138,10 @@ describe('BatchInvoicePrintModal sheet splitting', () => {
     // rows-per-page limit, and the closing sheet (which also pays for the
     // totals block) holds at most its smaller limit. The row-count model is
     // what makes this deterministic: no sheet is drained to feed the next.
+    //
+    // The closing sheet MAY be empty: with 40 invoices, greedy fill leaves 19
+    // on sheet two, which is more than the totals block can share a page
+    // with, so the block prints alone. No other sheet may be empty.
     const settings = { paper: 'a4' as const, fontSize: 'normal' as const };
     const perPage = rowsPerPage(settings);
     // The mocked clinic has no advance or notes, so the totals block is the
@@ -145,9 +149,15 @@ describe('BatchInvoicePrintModal sheet splitting', () => {
     const closing = closingRowsPerPage(settings, { balancePx: balanceBlockPx(null) });
     pages.forEach((p, i) => {
       const printed = rowCells(p).flat().filter((t) => /^INV-/.test(t));
-      expect(printed.length).toBeGreaterThan(0);
-      expect(printed.length).toBeLessThanOrEqual(i === pages.length - 1 ? closing : perPage);
+      const isClosing = i === pages.length - 1;
+      expect(printed.length).toBeLessThanOrEqual(isClosing ? closing : perPage);
+      if (!isClosing) expect(printed.length).toBeGreaterThan(0);
     });
+    // Greedy fill: the first sheet is full, and the closing-only sheet only
+    // exists because the second sheet could not share with the totals.
+    expect(rowCells(pages[0]).flat().filter((t) => /^INV-/.test(t))).toHaveLength(perPage);
+    // The closing-only sheet hides the invoice table (it keeps the balance table).
+    expect(pages[pages.length - 1].querySelector('thead')).toBeNull();
   });
 
   it('prints every selected invoice exactly once, in order, across the sheets', () => {

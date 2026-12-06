@@ -470,6 +470,12 @@ export const PrintDocument: React.FC<PrintDocumentProps> = ({
   /* The balance block must total the whole run even when the table is split
      across sheets, so it sums `balanceInvoices` when the caller supplies it. */
   const balanceRows = balanceInvoices ?? statementInvoices;
+  /* A closing-only sheet: every invoice row fit on earlier sheets and this
+     one carries just the totals (and bank) block. The table is hidden there -
+     otherwise the block printed under an empty header and the "No invoices in
+     this period" line, which means the period really has none. On a genuinely
+     empty statement balanceRows is empty too, so that line still shows. */
+  const closingOnlySheet = statementInvoices.length === 0 && balanceRows.length > 0;
   /* The printed serial numbers the WHOLE run, so a batch split across sheets
      numbers 1…n continuously instead of restarting on every page. */
   const serialByInvoiceId = new Map(balanceRows.map((row, index) => [row.id, index + 1]));
@@ -900,7 +906,7 @@ export const PrintDocument: React.FC<PrintDocumentProps> = ({
                 : '—'}
             </div>
           )}
-          {on(sections, 'invoiceTable') && (
+          {on(sections, 'invoiceTable') && !closingOnlySheet && (
             /* Fixed column widths, not auto layout. Auto layout sizes the
                columns from the rows: a run with large amounts widened the
                money columns and squeezed Date until "Oct 13, 2026" wrapped,

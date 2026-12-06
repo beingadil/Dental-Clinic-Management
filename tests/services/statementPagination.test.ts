@@ -272,7 +272,9 @@ describe('paginateStatementInvoices', () => {
     const settings = { paper: 'a4' as const, fontSize: 'normal' as const };
     const pages = paginateStatementInvoices(invoices, cases, settings);
 
-    expect(pages.map((p) => p.rows.length)).toEqual([21, 4, 15]);
+    // Greedy rows (21 + 19), then the closing block alone: 19 leaves no room
+    // for the totals beside it.
+    expect(pages.map((p) => p.rows.length)).toEqual([21, 19, 0]);
     expect(pages.flatMap((p) => p.rows).map((i) => i.id)).toEqual(invoices.map((i) => i.id));
   });
 
@@ -336,27 +338,41 @@ describe('paginateStatementInvoices', () => {
     expect(pages.flatMap((p) => p.rows).map((i) => i.id)).toEqual(invoices.map((i) => i.id));
   });
 
-  it('does not add a sheet just to make room for the totals', () => {
-    // A 15-row run is a single sheet of bare rows plus the totals; one
-    // more row must go to a second sheet, whose fixed limit is 15.
+  it('keeps greedy fill and prints the closing block alone when the last sheet is full', () => {
+    // The operator's 40-invoice report: sheet one printed 21, sheet two only
+    // 5, with most of the paper empty. The old overflow shift moved rows onto
+    // a new closing sheet, draining the one before it. Now the rows stay
+    // greedy (21 + 19) and the closing block takes a sheet of its own.
     const settings = { paper: 'a4' as const, fontSize: 'normal' as const };
-    const invoices15 = Array.from({ length: 15 }, (_, i) => invoice(String(i)));
-    expect(paginateStatementInvoices(invoices15, [], settings)).toHaveLength(1);
-    const invoices16 = Array.from({ length: 16 }, (_, i) => invoice(String(i)));
-    expect(paginateStatementInvoices(invoices16, [], settings)).toHaveLength(2);
-    expect(paginateStatementInvoices(invoices16, [], settings).map((p) => p.rows.length)).toEqual([1, 15]);
+    const invoices = Array.from({ length: 40 }, (_, i) => invoice(String(i)));
+    const pages = paginateStatementInvoices(invoices, [], settings);
+
+    expect(pages.map((p) => p.rows.length)).toEqual([21, 19, 0]);
+    // The closing-only sheet carries no invoice, and no invoice is lost.
+    expect(pages.flatMap((p) => p.rows).map((i) => i.id)).toEqual(invoices.map((i) => i.id));
   });
 
-  it('caps the closing sheet rows when the bank block prints', () => {
-    // 16 bare rows spill: without the bank block the closing sheet is
-    // capped at 15 rows ([1, 15]); with the bank block it is capped at
-    // 12 ([4, 12]).
+  it('shares the last sheet with the totals when they fit', () => {
+    // 15 bare rows + the totals block fit one sheet; the 16th row leaves too
+    // little room, so the block prints alone instead of pushing the row back.
     const settings = { paper: 'a4' as const, fontSize: 'normal' as const };
-    const invoices = Array.from({ length: 16 }, (_, i) => invoice(String(i)));
-    expect(paginateStatementInvoices(invoices, [], settings).map((p) => p.rows.length)).toEqual([1, 15]);
-    const pages = paginateStatementInvoices(invoices, [], settings, null, true);
-    expect(pages.map((p) => p.rows.length)).toEqual([4, 12]);
-    expect(pages.flatMap((p) => p.rows).map((i) => i.id)).toEqual(invoices.map((i) => i.id));
+    const rows = (n: number) => Array.from({ length: n }, (_, i) => invoice(String(i)));
+    expect(paginateStatementInvoices(rows(15), [], settings).map((p) => p.rows.length)).toEqual([15]);
+    expect(paginateStatementInvoices(rows(16), [], settings).map((p) => p.rows.length)).toEqual([16, 0]);
+  });
+
+  it('reserves the bank block by moving the closing block, not the rows', () => {
+    // With the bank block the closing sheet holds 12 rows beside it, so a
+    // 12-row run still fits one sheet and a 13-row run prints the block
+    // alone. Rows are never pushed back to make room.
+    const settings = { paper: 'a4' as const, fontSize: 'normal' as const };
+    const rows = (n: number) => Array.from({ length: n }, (_, i) => invoice(String(i)));
+    expect(
+      paginateStatementInvoices(rows(12), [], settings, null, true).map((p) => p.rows.length),
+    ).toEqual([12]);
+    const pages = paginateStatementInvoices(rows(13), [], settings, null, true);
+    expect(pages.map((p) => p.rows.length)).toEqual([13, 0]);
+    expect(pages.flatMap((p) => p.rows).map((i) => i.id)).toEqual(rows(13).map((i) => i.id));
   });
 
 
