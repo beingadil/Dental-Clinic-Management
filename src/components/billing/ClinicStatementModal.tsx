@@ -207,7 +207,10 @@ export const ClinicStatementModal: React.FC<ClinicStatementModalProps> = ({
               <Download className="w-3.5 h-3.5 text-slate-500" />
               Export CSV
             </button>
-            <SavePdfButton suggestedName={`Statement_${clinic?.name?.replace(/\s+/g, '_') || 'Clinic'}_${getTodayStr()}.pdf`} />
+            <SavePdfButton
+              suggestedName={`Statement_${clinic?.name?.replace(/\s+/g, '_') || 'Clinic'}_${getTodayStr()}.pdf`}
+              className="px-4 py-1.5 ds-glass-pill font-bold text-xs flex items-center gap-1.5 disabled:cursor-not-allowed disabled:opacity-50"
+            />
             <button
               onClick={handlePrint}
               className="px-3.5 py-1.5 text-xs font-semibold ds-glass-pill flex items-center gap-1.5 transition-colors cursor-pointer"

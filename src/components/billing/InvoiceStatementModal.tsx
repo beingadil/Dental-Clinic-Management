@@ -12,8 +12,8 @@ import {
   DEFAULT_ENABLED,
   PrintDocument,
 } from '../print/printRenderer';
-import {
-  loadPrintSettings,
+import { pageMarginPx } from '../../services/statementPagination';
+import { loadPrintSettings,
   loadInvoiceSectionsAdoptingSummary,
   saveDocumentSections,
   setInvoiceSummaryExcluded,
@@ -192,7 +192,10 @@ export const InvoiceStatementModal: React.FC<InvoiceStatementModalProps> = ({
             >
               Reset sections
             </button>
-            <SavePdfButton suggestedName={`Invoice_${invoice.invoice_number || 'statement'}.pdf`} />
+            <SavePdfButton
+              suggestedName={`Invoice_${invoice.invoice_number || 'statement'}.pdf`}
+              className="px-4 py-1.5 ds-glass-pill font-bold text-xs flex items-center gap-1.5 disabled:cursor-not-allowed disabled:opacity-50"
+            />
             <button
               type="button"
               onClick={handleSaveAndPrint}
@@ -231,10 +234,20 @@ export const InvoiceStatementModal: React.FC<InvoiceStatementModalProps> = ({
 
         {/* Live preview — this IS the paper output (the card above carries
             print-area). Deliberately NOT `.no-print`: that class is
-            `display:none` on paper and used to print a blank invoice. */}
-        <div className="print-preview-shell">
-          <div className={printSettings?.paper === 'letter' ? 'print-preview-page paper-letter' : 'print-preview-page'}>
-            <div>
+            `display:none` on paper and used to print a blank invoice.
+            Uses the SAME fixed A4/Letter geometry as the statement preview
+            in PrintInvoicesView so the two documents cannot drift apart. */}
+        <div className="print-invoices-mat">
+          <div
+            className={`print-invoices-stack${printSettings?.paper === 'letter' ? ' print-invoices-stack--letter' : ''}`}
+            style={
+              {
+                ['--sheet-zoom' as string]: 1,
+                ['--page-margin' as string]: `${pageMarginPx(printSettings?.margin)}px`,
+              } as React.CSSProperties
+            }
+          >
+            <div className={`print-preview-page print-doc-page${printSettings?.paper === 'letter' ? ' paper-letter' : ''}`}>
               <PrintDocument
                 kind={KIND}
                 sections={enabled}
