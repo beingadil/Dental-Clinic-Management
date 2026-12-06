@@ -150,20 +150,20 @@ describe('printed statement rows', () => {
     expect(cells(paidRow)[7].textContent).toBe('Paid');
   });
 
-  it('prints credit / debit notes only when their own section is ticked', () => {
+  it('prints the notes as one adjustments row only when its section is ticked', () => {
     const notes = position({ creditNotes: 1500, debitNotes: 500, closingBalance: 9000 });
 
-    // Both notes are their own tick boxes on the statement and the invoice.
+    // A single combined row on the statement and the invoice - the old
+    // separate credit/debit ids are gone from the catalog.
     const statementIds = PRINT_SECTIONS.statement.map((s) => s.id);
     const invoiceIds = PRINT_SECTIONS.invoice.map((s) => s.id);
-    expect(statementIds).toContain('creditNotes');
-    expect(statementIds).toContain('debitNotes');
-    expect(invoiceIds).toContain('creditNotes');
-    expect(invoiceIds).toContain('debitNotes');
+    expect(statementIds).toContain('adjustments');
+    expect(invoiceIds).toContain('adjustments');
+    expect(statementIds).not.toContain('creditNotes');
+    expect(statementIds).not.toContain('debitNotes');
 
     // Closing balance on its own: the closing figure, and nothing the operator
-    // did not tick. This is the bug where a closing-only sheet still carried a
-    // Credit Notes line, a Debit Notes line, or both.
+    // did not tick.
     const { container: closingOnly } = renderStatement([makeInvoice()], {
       sections: ['closingBalance'],
       accountPosition: notes,
@@ -172,18 +172,18 @@ describe('printed statement rows', () => {
     // The side now rides on the amount, not the label.
     expect(closingText).toContain('Closing Balance');
     expect(closingText).toContain('PKR 9,000 Dr');
-    expect(closingText).not.toContain('Credit Notes');
-    expect(closingText).not.toContain('Debit Notes');
+    expect(closingText).not.toContain('Adjustments');
 
-    // Ticking the notes shows the notes that make up the closing figure.
+    // Ticking adjustments shows the NET of the notes: 1,500 credit - 500
+    // debit = 1,000 credit, printed as a deduction.
     const { container: withMovement } = renderStatement([makeInvoice()], {
-      sections: ['creditNotes', 'debitNotes', 'closingBalance'],
+      sections: ['adjustments', 'closingBalance'],
       accountPosition: notes,
     });
     const movementText = withMovement.textContent || '';
-    expect(movementText).toContain('Credit Notes');
-    expect(movementText).toContain('Debit Notes');
-    expect(movementText).toContain('PKR 9,000');
+    expect(movementText).toContain('Adjustments (notes)');
+    expect(movementText).toContain('-PKR 1,000');
+    expect(movementText).toContain('PKR 9,000 Dr');
   });
 });
 describe('continued statement sheets', () => {

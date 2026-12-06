@@ -84,10 +84,16 @@ export function loadDocumentSections(kind: string, fallback: string[]): string[]
     }
     if (Array.isArray(stored)) {
       // Lists written before the account summary was split into rows carry the
-      // retired `balanceSummary` id; expand it onto the four rows in catalog
-      // order (the filter below dedupes and orders to the document's order).
+      // retired `balanceSummary` id; expand it onto the rows in catalog order
+      // (the filter below dedupes and orders to the document's order). The
+      // separate credit/debit note rows are now one `adjustments` row - a list
+      // that printed either printed both figures, so it keeps printing them.
       const expanded = stored.flatMap((id) =>
-        id === 'balanceSummary' ? [...ACCOUNT_BALANCE_ROWS] : [id],
+        id === 'balanceSummary'
+          ? [...ACCOUNT_BALANCE_ROWS]
+          : id === 'creditNotes' || id === 'debitNotes'
+            ? ['adjustments']
+            : [id],
       );
       // Keep the stored order of known sections; unknown ids are dropped.
       return fallback.filter((id) => expanded.includes(id));

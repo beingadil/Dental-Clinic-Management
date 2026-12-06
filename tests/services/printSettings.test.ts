@@ -248,4 +248,15 @@ describe('account summary migration (retired single id)', () => {
     saveDocumentSections('invoice', partial);
     expect(loadDocumentSections('invoice', FALLBACK)).toEqual(partial);
   });
+
+  it('collapses the old separate credit / debit note ids onto one adjustments row', () => {
+    // A list saved when the notes were two rows printed both figures; the
+    // combined row keeps printing them, netted.
+    const modern = ['brand', 'totals', 'adjustments', 'closingBalance'];
+    saveDocumentSections('invoice', ['brand', 'totals', 'creditNotes', 'debitNotes', 'closingBalance']);
+    expect(loadDocumentSections('invoice', modern)).toEqual(modern);
+    // Either legacy id alone is enough - the net covers both.
+    saveDocumentSections('invoice', ['brand', 'totals', 'debitNotes', 'closingBalance']);
+    expect(loadDocumentSections('invoice', modern)).toEqual(modern);
+  });
 });

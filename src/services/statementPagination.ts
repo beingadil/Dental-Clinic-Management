@@ -161,8 +161,8 @@ export const balanceBlockPx = (
   let height = BALANCE_BASE_PX + BALANCE_ROW_PX;
   if (position.advanceDeposit > 0) height += BALANCE_ROW_PX;
   if ((position.advanceReceived || 0) > 0) height += BALANCE_ROW_PX;
-  if (position.creditNotes > 0) height += BALANCE_ROW_PX;
-  if ((position.debitNotes || 0) > 0) height += BALANCE_ROW_PX;
+  /* Notes print as one combined row. */
+  if (position.creditNotes > 0 || (position.debitNotes || 0) > 0) height += BALANCE_ROW_PX;
   if (position.advanceApplied > 0) height += BALANCE_NOTE_PX;
   if ((position.unallocatedAdvance || 0) > 0) height += BALANCE_WARNING_PX;
   return height;

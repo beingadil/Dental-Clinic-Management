@@ -2,8 +2,12 @@
 import { describe, it, expect, afterEach } from 'vitest';
 import { render, cleanup } from '@testing-library/react';
 import type { BrandingSettings, Invoice } from '../../src/types';
-import { PrintDocument } from '../../src/components/print/printRenderer';
+import { PrintDocument, DEFAULT_ENABLED } from '../../src/components/print/printRenderer';
 import type { InvoiceAccountPosition } from '../../src/services/invoiceAccount';
+import {
+  ACCOUNT_DETAIL_ROWS,
+  isAccountBalanceRow,
+} from '../../src/services/printSections';
 
 afterEach(cleanup);
 
@@ -185,9 +189,16 @@ describe('printed invoice account balance', () => {
     expect(text).not.toContain('Closing Balance');
   });
 
+  /* Detailed level: every movement row plus the net-movement bridge. */
+  const DETAIL_SECTIONS = [
+    'totals', 'openingBalance', 'invoiceAmount', 'cashPaid',
+    'advanceReceived', 'adjustments', 'netMovement', 'closingBalance',
+  ];
+
   it('signs every movement so a Dr opening is visibly reduced by a receipt', () => {
     const { container } = renderInvoice(
       position({ openingBalance: 10000, advanceDeposit: 0, invoiceAmount: 5000, cashPaid: 3000, closingBalance: 12000 }),
+      DETAIL_SECTIONS,
     );
     const text = textOf(container);
 
@@ -202,6 +213,7 @@ describe('printed invoice account balance', () => {
   it('nets an invoice against a credit opening instead of adding to it', () => {
     const { container } = renderInvoice(
       position({ openingBalance: -5000, advanceDeposit: 5000, invoiceAmount: 3000, cashPaid: 0, closingBalance: -2000 }),
+      DETAIL_SECTIONS,
     );
     const text = textOf(container);
 
@@ -223,8 +235,17 @@ describe('printed invoice account balance', () => {
     expect(receiptsOnly).not.toContain('Advance received this period');
   });
 
+  it('defaults a new invoice to the standard level - a bill, not a ledger', () => {
+    expect(DEFAULT_ENABLED.invoice.filter(isAccountBalanceRow)).toEqual([
+      ...ACCOUNT_DETAIL_ROWS.standard,
+    ]);
+  });
+
   it('prints the held advance as a memo row that does not move the closing', () => {
-    const { container } = renderInvoice(position({ unallocatedAdvance: 5000, closingBalance: 5000 }));
+    const { container } = renderInvoice(
+      position({ unallocatedAdvance: 5000, closingBalance: 5000 }),
+      DETAIL_SECTIONS,
+    );
     const text = textOf(container);
 
     expect(text).toContain('Advance held c/f — not applied');

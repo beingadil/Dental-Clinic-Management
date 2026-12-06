@@ -22,7 +22,7 @@ import {
   STATEMENT_DETAIL_OMIT,
 } from '../../services/ledgerCaseDetail';
 import type { InvoiceAccountPosition } from '../../services/invoiceAccount';
-import { ACCOUNT_BALANCE_ROWS } from '../../services/printSections';
+import { ACCOUNT_BALANCE_ROWS, applyAccountDetail } from '../../services/printSections';
 import { invoiceEntryDate } from '../../services/invoiceOrder';
 import { PRINT_MARGIN_MM } from '../../services/statementPagination';
 
@@ -59,8 +59,8 @@ export const PRINT_SECTIONS: Record<DocumentKind, PrintSectionDef[]> = {
     { id: 'invoiceAmount', label: 'This invoice amount', hint: 'Amount billed on this invoice' },
     { id: 'cashPaid', label: 'Paid (cash / bank)', hint: 'Cash, bank & cheque received' },
     { id: 'advanceReceived', label: 'Advance received', hint: 'Advance deposits banked in the period' },
-    { id: 'creditNotes', label: 'Credit notes', hint: 'Credit notes posted (non-cash)' },
-    { id: 'debitNotes', label: 'Debit notes', hint: 'Debit adjustments posted (non-cash)' },
+    { id: 'adjustments', label: 'Adjustments', hint: 'Credit notes minus debit notes' },
+    { id: 'netMovement', label: 'Net movement', hint: 'The period movement, before closing' },
     { id: 'closingBalance', label: 'Closing balance', hint: 'Carried forward (c/f)' },
     { id: 'paymentHistory', label: 'Payment history', hint: 'Recorded payments (hidden when none)' },
     { id: 'bank', label: 'Bank payment details', hint: 'From Settings > Branding' },
@@ -87,8 +87,8 @@ export const PRINT_SECTIONS: Record<DocumentKind, PrintSectionDef[]> = {
     { id: 'invoiceAmount', label: 'This period’s invoices', hint: 'Invoices raised in the period' },
     { id: 'cashPaid', label: 'Paid (cash / bank)', hint: 'Cash, bank & cheque received in the period' },
     { id: 'advanceReceived', label: 'Advance received', hint: 'Advance deposits banked in the period' },
-    { id: 'creditNotes', label: 'Credit notes', hint: 'Credit notes posted in the period (non-cash)' },
-    { id: 'debitNotes', label: 'Debit notes', hint: 'Debit adjustments posted in the period (non-cash)' },
+    { id: 'adjustments', label: 'Adjustments', hint: 'Credit notes minus debit notes' },
+    { id: 'netMovement', label: 'Net movement', hint: 'The period movement, before closing' },
     { id: 'closingBalance', label: 'Closing balance', hint: 'Carried forward (c/f)' },
     { id: 'bank', label: 'Bank payment details', hint: 'Closing page · edited on the print screen' },
     { id: 'footer', label: 'Page footer', hint: 'Contact line' },
@@ -97,7 +97,10 @@ export const PRINT_SECTIONS: Record<DocumentKind, PrintSectionDef[]> = {
 
 export const DEFAULT_ENABLED: Record<DocumentKind, string[]> = {
   job_slip: PRINT_SECTIONS.job_slip.map((s) => s.id),
-  invoice: PRINT_SECTIONS.invoice.map((s) => s.id),
+  /* An invoice is a BILL: what this job cost, what was paid, what is left,
+     plus the balance brought forward. The full account block belongs to the
+     statement, which keeps every row. */
+  invoice: applyAccountDetail(PRINT_SECTIONS.invoice.map((s) => s.id), 'standard'),
   receipt: PRINT_SECTIONS.receipt.map((s) => s.id),
   statement: PRINT_SECTIONS.statement.map((s) => s.id),
 };
@@ -145,10 +148,8 @@ const AccountBalanceBlock: React.FC<{
   rows: string[];
 }> = ({ position, amountLabel, paidLabel, appliedNote, heldNote, rows }) => {
   const show = (id: string) => rows.includes(id);
-  /* Credit and debit notes are their own tickable rows in the section bar.
-     They used to follow `closingBalance`, so a sheet with just the closing
-     row ticked still printed a "Credit Notes" line, a "Debit Notes" line, or
-     both — figures the operator had deliberately switched off. */
+  /* Each row is its own tick in the section bar, so a sheet with just the
+     closing row ticked never prints a figure the operator switched off. */
   if (!ACCOUNT_BALANCE_ROWS.some((row) => rows.includes(row))) return null;
   /* The block's own movement, debit side positive: opening + this = closing,
      so a reader can check the sheet in one addition instead of re-deriving
@@ -160,6 +161,8 @@ const AccountBalanceBlock: React.FC<{
       position.creditNotes +
       (position.debitNotes || 0),
   );
+  /* Notes as one row: positive = net credit (reduces the balance). */
+  const adjustmentsNet = roundMoney(position.creditNotes - (position.debitNotes || 0));
   return (
     <div className="mb-4 flex justify-end">
       {/* 320px, not 288px: at 288 the closing row could not hold "CLOSING BALANCE
@@ -181,14 +184,14 @@ const AccountBalanceBlock: React.FC<{
             {show('advanceReceived') && position.advanceReceived > 0
               ? ` Advance received this period ${money(position.advanceReceived)} credit.`
               : ''}
-            {show('creditNotes') && position.creditNotes > 0
-              ? ` Credit notes ${money(position.creditNotes)} credit.`
+            {show('adjustments') && adjustmentsNet !== 0
+              ? ` Adjustments ${money(Math.abs(adjustmentsNet))} ${
+                  adjustmentsNet > 0 ? 'credit' : 'debit'
+                }.`
               : ''}
-            {show('debitNotes') && position.debitNotes > 0
-              ? ` Debit notes ${money(position.debitNotes)} debit.`
-              : ''}
+            {show('netMovement') && ` Net movement ${signedMoney(netMovement)}.`}
             {show('closingBalance') &&
-              ` Net movement ${signedMoney(netMovement)}. Closing balance${
+              ` Closing balance${
                 position.closingBalance === 0
                   ? ' nil'
                   : ` ${money(Math.abs(position.closingBalance))} ${position.closingBalance < 0 ? 'credit' : 'debit'}`
@@ -237,23 +240,23 @@ const AccountBalanceBlock: React.FC<{
                 </td>
               </tr>
             )}
-            {show('creditNotes') && position.creditNotes > 0 && (
+            {/* Notes as ONE row, signed by their net: a credit reduces the
+                balance, a debit raises it. Two separate lines read as two more
+                things to add, when both correct the same figure. */}
+            {show('adjustments') && adjustmentsNet !== 0 && (
               <tr className="border border-slate-300">
-                <td className="px-3 py-1 text-slate-600">Credit Notes</td>
-                <td className="whitespace-nowrap px-3 py-1 text-right text-ink-success">
-                  -{money(position.creditNotes)}
+                <td className="px-3 py-1 text-slate-600">Adjustments (notes)</td>
+                <td
+                  className={`whitespace-nowrap px-3 py-1 text-right ${
+                    adjustmentsNet > 0 ? 'text-ink-success' : ''
+                  }`}
+                >
+                  {adjustmentsNet > 0 ? '-' : '+'}
+                  {money(Math.abs(adjustmentsNet))}
                 </td>
               </tr>
             )}
-            {show('debitNotes') && (position.debitNotes || 0) > 0 && (
-              <tr className="border border-slate-300">
-                <td className="px-3 py-1 text-slate-600">Debit Notes</td>
-                <td className="whitespace-nowrap px-3 py-1 text-right">
-                  +{money(position.debitNotes)}
-                </td>
-              </tr>
-            )}
-            {show('closingBalance') && (
+            {show('netMovement') && (
               <tr className="border border-slate-300 bg-slate-50">
                 <td className="px-3 py-1 font-semibold text-slate-700">Net movement this period</td>
                 <td className="whitespace-nowrap px-3 py-1 text-right font-semibold">
