@@ -10,6 +10,8 @@ import { getTodayStr } from '../../utils/dateUtils';
 import { caseDetailLines, caseDetailText, findCaseForEntry } from '../../services/ledgerCaseDetail';
 import { isAdvanceAppliedPayment } from '../../services/monthlyStatement';
 import { printCurrentDocument } from '../../utils/printDocument';
+import { loadPrintSettings } from '../../services/printSettings';
+import { PRINT_MARGIN_MM } from '../../services/statementPagination';
 
 interface ClinicStatementModalProps {
   isOpen: boolean;
@@ -34,6 +36,7 @@ export const ClinicStatementModal: React.FC<ClinicStatementModalProps> = ({
 
   const [from, setFrom] = useState<string>('');
   const [to, setTo] = useState<string>('');
+  const [printSettings] = useState(() => loadPrintSettings());
 
   const clinic = useMemo(() => {
     return labs.find((l) => l.id === clinicId) || labs[0];
@@ -244,6 +247,7 @@ export const ClinicStatementModal: React.FC<ClinicStatementModalProps> = ({
 
         {/* Printable Statement Document */}
         <div className="p-8 space-y-6 print:p-8" id="printable-statement">
+          <style>{`@page { size: ${printSettings.paper === 'letter' ? 'letter' : 'A4'}; margin: ${PRINT_MARGIN_MM[printSettings.margin || 'normal'] ?? PRINT_MARGIN_MM.normal}mm; }`}</style>
           {/* Statement Header */}
           <div className="flex items-start justify-between border-b border-slate-200 pb-6">
             <div>
