@@ -182,10 +182,12 @@ describe('BatchInvoicePrintModal sheet splitting', () => {
     const { container } = renderModal();
     const last = sheets(container).slice(-1)[0];
 
-    // 40 invoices x PKR 10,000, none paid. The figure appears once per
-    // "Total Billed" / "Outstanding" line, so both must agree.
+    // 40 invoices x PKR 10,000, none paid. The figure appears on the cases
+    // amount, the closing balance, the net-movement row (no receipts, so
+    // movement == billed) and in the screen-reader caption, so all four must
+    // agree.
     const totals = within(last as HTMLElement).getAllByText(/400,000/);
-    expect(totals.length).toBe(2);
+    expect(totals.length).toBe(4);
     expect(within(last as HTMLElement).getByText(/Closing Balance/)).toBeTruthy();
   });
 

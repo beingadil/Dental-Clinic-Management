@@ -1,6 +1,7 @@
 import {
   invoiceBalanceDue,
   partlyPaidAmount,
+  roundMoney,
   settlementStateFrom,
   SETTLEMENT_LABEL,
   type InvoiceSettlementState,
@@ -57,6 +58,7 @@ export const PRINT_SECTIONS: Record<DocumentKind, PrintSectionDef[]> = {
     { id: 'openingBalance', label: 'Opening balance', hint: 'Brought forward incl. advance held (b/f)' },
     { id: 'invoiceAmount', label: 'This invoice amount', hint: 'Amount billed on this invoice' },
     { id: 'cashPaid', label: 'Paid (cash / bank)', hint: 'Cash, bank & cheque received' },
+    { id: 'advanceReceived', label: 'Advance received', hint: 'Advance deposits banked in the period' },
     { id: 'creditNotes', label: 'Credit notes', hint: 'Credit notes posted (non-cash)' },
     { id: 'debitNotes', label: 'Debit notes', hint: 'Debit adjustments posted (non-cash)' },
     { id: 'closingBalance', label: 'Closing balance', hint: 'Carried forward (c/f)' },
@@ -84,6 +86,7 @@ export const PRINT_SECTIONS: Record<DocumentKind, PrintSectionDef[]> = {
     { id: 'openingBalance', label: 'Opening balance', hint: 'Brought forward incl. advance held (b/f)' },
     { id: 'invoiceAmount', label: 'This period’s invoices', hint: 'Invoices raised in the period' },
     { id: 'cashPaid', label: 'Paid (cash / bank)', hint: 'Cash, bank & cheque received in the period' },
+    { id: 'advanceReceived', label: 'Advance received', hint: 'Advance deposits banked in the period' },
     { id: 'creditNotes', label: 'Credit notes', hint: 'Credit notes posted in the period (non-cash)' },
     { id: 'debitNotes', label: 'Debit notes', hint: 'Debit adjustments posted in the period (non-cash)' },
     { id: 'closingBalance', label: 'Closing balance', hint: 'Carried forward (c/f)' },
@@ -147,6 +150,16 @@ const AccountBalanceBlock: React.FC<{
      row ticked still printed a "Credit Notes" line, a "Debit Notes" line, or
      both — figures the operator had deliberately switched off. */
   if (!ACCOUNT_BALANCE_ROWS.some((row) => rows.includes(row))) return null;
+  /* The block's own movement, debit side positive: opening + this = closing,
+     so a reader can check the sheet in one addition instead of re-deriving
+     each row's direction. */
+  const netMovement = roundMoney(
+    position.invoiceAmount -
+      position.cashPaid -
+      (position.advanceReceived || 0) -
+      position.creditNotes +
+      (position.debitNotes || 0),
+  );
   return (
     <div className="mb-4 flex justify-end">
       {/* 320px, not 288px: at 288 the closing row could not hold "CLOSING BALANCE
@@ -158,6 +171,29 @@ const AccountBalanceBlock: React.FC<{
           Account Balance
         </div>
         <table className="w-full border-collapse text-[11px]">
+          {/* The most consequential table on the sheet, read out for screen
+              readers: opening, every movement with its direction, closing. */}
+          <caption className="sr-only">
+            Account summary.
+            {show('openingBalance') && ` Opening balance ${signedMoney(position.openingBalance)}.`}
+            {show('invoiceAmount') && ` Invoices this period ${money(position.invoiceAmount)} debit.`}
+            {show('cashPaid') && ` Receipts this period ${money(position.cashPaid)} credit.`}
+            {show('advanceReceived') && position.advanceReceived > 0
+              ? ` Advance received this period ${money(position.advanceReceived)} credit.`
+              : ''}
+            {show('creditNotes') && position.creditNotes > 0
+              ? ` Credit notes ${money(position.creditNotes)} credit.`
+              : ''}
+            {show('debitNotes') && position.debitNotes > 0
+              ? ` Debit notes ${money(position.debitNotes)} debit.`
+              : ''}
+            {show('closingBalance') &&
+              ` Net movement ${signedMoney(netMovement)}. Closing balance${
+                position.closingBalance === 0
+                  ? ' nil'
+                  : ` ${money(Math.abs(position.closingBalance))} ${position.closingBalance < 0 ? 'credit' : 'debit'}`
+              }.`}
+          </caption>
           <tbody>
             {show('openingBalance') && (
               <tr className="border border-slate-300">
@@ -180,22 +216,24 @@ const AccountBalanceBlock: React.FC<{
             {show('invoiceAmount') && (
               <tr className="border border-slate-300">
                 <td className="px-3 py-1 text-slate-600">{amountLabel}</td>
-                <td className="whitespace-nowrap px-3 py-1 text-right">{money(position.invoiceAmount)}</td>
+                <td className="whitespace-nowrap px-3 py-1 text-right">+{money(position.invoiceAmount)}</td>
               </tr>
             )}
             {show('cashPaid') && (
               <tr className="border border-slate-300">
                 <td className="px-3 py-1 text-slate-600">{paidLabel}</td>
                 <td className="whitespace-nowrap px-3 py-1 text-right text-ink-success">
-                  {money(position.cashPaid)}
+                  -{money(position.cashPaid)}
                 </td>
               </tr>
             )}
-            {show('cashPaid') && (position.advanceReceived || 0) > 0 && (
+            {/* Its own toggle: unticking receipts must not silently drop the
+                deposit line while the closing balance still includes it. */}
+            {show('advanceReceived') && (position.advanceReceived || 0) > 0 && (
               <tr className="border border-slate-300">
                 <td className="px-3 py-1 text-slate-600">Advance received this period</td>
                 <td className="whitespace-nowrap px-3 py-1 text-right text-ink-success">
-                  {money(position.advanceReceived)}
+                  -{money(position.advanceReceived)}
                 </td>
               </tr>
             )}
@@ -211,21 +249,38 @@ const AccountBalanceBlock: React.FC<{
               <tr className="border border-slate-300">
                 <td className="px-3 py-1 text-slate-600">Debit Notes</td>
                 <td className="whitespace-nowrap px-3 py-1 text-right">
-                  {money(position.debitNotes)}
+                  +{money(position.debitNotes)}
+                </td>
+              </tr>
+            )}
+            {show('closingBalance') && (
+              <tr className="border border-slate-300 bg-slate-50">
+                <td className="px-3 py-1 font-semibold text-slate-700">Net movement this period</td>
+                <td className="whitespace-nowrap px-3 py-1 text-right font-semibold">
+                  {signedMoney(netMovement)}
                 </td>
               </tr>
             )}
             {show('closingBalance') && (
               <tr className="border-2 border-slate-900 bg-slate-100">
                 <td className="whitespace-nowrap px-3 py-2 font-bold uppercase tracking-wider">
-                  {position.closingBalance < 0
-                    ? 'Closing Balance (Cr)'
-                    : position.closingBalance > 0
-                    ? 'Closing Balance (Dr)'
-                    : 'Closing Balance'}
+                  Closing Balance
                 </td>
                 <td className="whitespace-nowrap px-3 py-2 text-right text-sm font-bold">
                   {money(Math.abs(position.closingBalance))}
+                  {position.closingBalance < 0 ? ' Cr' : position.closingBalance > 0 ? ' Dr' : ''}
+                </td>
+              </tr>
+            )}
+            {/* The advance wallet at the period end. A MEMO row, not part of the
+                sum above: its credit already posted when the deposit was
+                banked, so adding it again would double-count. It explains why
+                a Dr balance did not shrink by money the clinic has paid. */}
+            {show('closingBalance') && (position.unallocatedAdvance || 0) > 0 && (
+              <tr className="border border-amber-300 bg-amber-50">
+                <td className="py-1 pl-6 pr-3 text-amber-900">Advance held c/f — not applied</td>
+                <td className="whitespace-nowrap px-3 py-1 text-right font-semibold text-amber-900">
+                  {money(position.unallocatedAdvance)}
                 </td>
               </tr>
             )}
@@ -243,11 +298,9 @@ const AccountBalanceBlock: React.FC<{
           </div>
         )}
         {show('closingBalance') && (position.unallocatedAdvance || 0) > 0 && (
-          <div className="mt-1 rounded border border-amber-300 bg-amber-50 px-2 py-1 text-[9px] leading-snug text-amber-900">
-            <span className="font-bold">Note: </span>
-            {money(position.unallocatedAdvance)} is held on account and is not applied to{' '}
-            {heldNote || 'these invoices'}.
-          </div>
+          <p className="mt-1 text-[9px] leading-snug text-amber-800">
+            The advance held is money on account and is not applied to {heldNote || 'these invoices'}.
+          </p>
         )}
       </div>
     </div>

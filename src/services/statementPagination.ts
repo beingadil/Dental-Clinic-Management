@@ -101,7 +101,8 @@ const CONTINUED_LINE_PX = 27;
  * The totals block measured on the sheet: heading + margin + four lines
  * (Opening, Cases Amount, Paid, Closing).
  *
- * One line per optional fact is added by `balanceBlockPx`, so a statement with
+ * One line per optional fact is added by `balanceBlockPx`, plus the
+ * net-movement row the account block always prints, so a statement with
  * neither an advance deposit nor a credit note does not pay for the worst case.
  * The old constant was 84 — the heading and margin alone — so any statement
  * carrying an advance deposit overran its own sheet and the browser pushed the
@@ -155,7 +156,9 @@ export const balanceBlockPx = (
   position?: InvoiceAccountPosition | null,
 ): number => {
   if (!position) return BALANCE_BASE_PX;
-  let height = BALANCE_BASE_PX;
+  /* The account block always prints the net-movement row above the closing
+     figure; the fallback summary (null position) does not. */
+  let height = BALANCE_BASE_PX + BALANCE_ROW_PX;
   if (position.advanceDeposit > 0) height += BALANCE_ROW_PX;
   if ((position.advanceReceived || 0) > 0) height += BALANCE_ROW_PX;
   if (position.creditNotes > 0) height += BALANCE_ROW_PX;

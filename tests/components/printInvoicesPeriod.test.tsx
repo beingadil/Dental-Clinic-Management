@@ -264,12 +264,12 @@ describe('Print Invoices period follows the booking day', () => {
     expect(container.textContent).not.toContain('Only 1 ticked invoice');
     const paper = (container.querySelector('#batch-print-preview') as HTMLElement).textContent || '';
     // Only the ticked INV-0802 prints, so the block reports that invoice alone …
-    expect(paper).toContain('Invoices this periodPKR 2,000');
+    expect(paper).toContain('Invoices this period+PKR 2,000');
     expect(paper).toContain('This block covers only the invoices ticked to print');
     // … and the closing follows it: 2,000, not the clinic's 4,000 ledger
     // balance for the period.
-    expect(paper).toContain('Closing Balance (Dr)PKR 2,000');
-    expect(paper).not.toContain('Closing Balance (Dr)PKR 4,000');
+    expect(paper).toContain('Closing BalancePKR 2,000 Dr');
+    expect(paper).not.toContain('Closing BalancePKR 4,000 Dr');
   });
 
   it('warns on screen when an unallocated advance is held', () => {

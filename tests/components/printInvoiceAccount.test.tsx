@@ -50,7 +50,7 @@ const position = (over: Partial<InvoiceAccountPosition> = {}): InvoiceAccountPos
   ...over,
 });
 
-const renderInvoice = (accountPosition?: InvoiceAccountPosition, sections = ['totals', 'openingBalance', 'invoiceAmount', 'cashPaid', 'closingBalance']) =>
+const renderInvoice = (accountPosition?: InvoiceAccountPosition, sections = ['totals', 'openingBalance', 'invoiceAmount', 'cashPaid', 'advanceReceived', 'closingBalance']) =>
   render(
     <PrintDocument
       kind="invoice"
@@ -75,8 +75,9 @@ describe('printed invoice account balance', () => {
     expect(text).toContain('Advance held b/f — included above');
     expect(text).toContain('PKR 5,000 Cr');
     expect(text).toContain('This Invoice');
-    expect(text).toContain('Closing Balance (Dr)');
-    expect(text).toContain('PKR 5,000');
+    expect(text).toContain('Closing Balance');
+    // The side rides on the amount, so a reader sees it on the number itself.
+    expect(text).toContain('PKR 5,000 Dr');
   });
 
   it('prints a period receipt on its own line, never inside the opening', () => {
@@ -108,7 +109,8 @@ describe('printed invoice account balance', () => {
     );
     const text = textOf(container);
 
-    expect(text).toContain('is held on account and is not applied to this invoice');
+    expect(text).toContain('Advance held c/f — not applied');
+    expect(text).toContain('money on account and is not applied to this invoice');
   });
 
   it('closes on the credit side when the advance exceeds the invoice', () => {
@@ -121,8 +123,8 @@ describe('printed invoice account balance', () => {
     );
     const text = textOf(container);
 
-    expect(text).toContain('Closing Balance (Cr)');
-    expect(text).toContain('PKR 2,000');
+    expect(text).toContain('Closing Balance');
+    expect(text).toContain('PKR 2,000 Cr');
   });
 
   it('notes an advance applied to the invoice without subtracting it twice', () => {
@@ -165,7 +167,8 @@ describe('printed invoice account balance', () => {
     const text = textOf(container);
 
     expect(text).toContain('Opening Balance');
-    expect(text).toContain('Closing Balance (Dr)');
+    expect(text).toContain('Closing Balance');
+    expect(text).toContain('PKR 5,000 Dr');
     expect(text).not.toContain('This Invoice');
     // The paid row is off: its figure never appears, and neither does its
     // footnote.
@@ -180,5 +183,54 @@ describe('printed invoice account balance', () => {
     expect(text).not.toContain('Account Balance');
     expect(text).not.toContain('Opening Balance');
     expect(text).not.toContain('Closing Balance');
+  });
+
+  it('signs every movement so a Dr opening is visibly reduced by a receipt', () => {
+    const { container } = renderInvoice(
+      position({ openingBalance: 10000, advanceDeposit: 0, invoiceAmount: 5000, cashPaid: 3000, closingBalance: 12000 }),
+    );
+    const text = textOf(container);
+
+    expect(text).toContain('PKR 10,000 Dr');
+    expect(text).toContain('+PKR 5,000');
+    expect(text).toContain('-PKR 3,000');
+    // Opening 10,000 Dr + 5,000 Dr - 3,000 Cr = 12,000 Dr.
+    expect(text).toContain('Net movement this periodPKR 2,000 Dr');
+    expect(text).toContain('PKR 12,000 Dr');
+  });
+
+  it('nets an invoice against a credit opening instead of adding to it', () => {
+    const { container } = renderInvoice(
+      position({ openingBalance: -5000, advanceDeposit: 5000, invoiceAmount: 3000, cashPaid: 0, closingBalance: -2000 }),
+    );
+    const text = textOf(container);
+
+    expect(text).toContain('PKR 5,000 Cr');
+    // The debit is subtracted from the credit: 5,000 Cr + 3,000 Dr = 2,000 Cr.
+    expect(text).toContain('Net movement this periodPKR 3,000 Dr');
+    expect(text).toContain('PKR 2,000 Cr');
+  });
+
+  it('gives the advance-received row its own toggle, independent of receipts', () => {
+    const advance = position({ advanceReceived: 5000 });
+
+    const withAdvance = textOf(renderInvoice(advance, ['advanceReceived']).container);
+    expect(withAdvance).toContain('Advance received this period');
+    expect(withAdvance).toContain('-PKR 5,000');
+
+    const receiptsOnly = textOf(renderInvoice(advance, ['cashPaid']).container);
+    expect(receiptsOnly).toContain('Receipts');
+    expect(receiptsOnly).not.toContain('Advance received this period');
+  });
+
+  it('prints the held advance as a memo row that does not move the closing', () => {
+    const { container } = renderInvoice(position({ unallocatedAdvance: 5000, closingBalance: 5000 }));
+    const text = textOf(container);
+
+    expect(text).toContain('Advance held c/f — not applied');
+    // Its credit already posted when the deposit was banked: the closing and
+    // the net movement must not count it a second time.
+    expect(text).toContain('Net movement this periodPKR 10,000 Dr');
+    expect(text).toContain('PKR 5,000 Dr');
   });
 });

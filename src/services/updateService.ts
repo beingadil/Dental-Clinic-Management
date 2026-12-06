@@ -169,6 +169,19 @@ interface GithubReleaseInfo {
  * CSP + CORS errors for each dead URL on every check. A failed source is the
  * expected steady state, not an error worth surfacing.
  */
+/**
+ * Name this moment in the URL so a CDN cannot answer with the previous copy.
+ *
+ * `cache: 'no-store'` bypasses the BROWSER cache only - raw.githubusercontent
+ * serves through a CDN that can keep the last manifest for minutes after a
+ * release. The release pipeline hit exactly that staleness (its manifest
+ * verification failed on v2.43.4 while gh-pages already held the new file),
+ * so an app checking in that window was told "up to date" and nothing checked
+ * again until the next launch.
+ */
+const withCacheBuster = (url: string): string =>
+  `${url}${url.includes('?') ? '&' : '?'}t=${Date.now()}`;
+
 const quietFetch = async (url: string): Promise<Response | null> => {
   try {
     // A hung fetch (slow DNS, captive portal, no route) used to leave the
@@ -191,7 +204,7 @@ async function fetchLatestManifest(): Promise<UpdateManifest | null> {
   // was tried here first and always 404'd: GitHub Pages is not enabled for
   // this repo, so every check burned a request on a URL that cannot work.
   // The raw URL serves the same committed file, so it is the only source now.
-  const res = await quietFetch(UPDATE_MANIFEST_URL_DEFAULT);
+  const res = await quietFetch(withCacheBuster(UPDATE_MANIFEST_URL_DEFAULT));
   if (res) {
     try {
       const manifest = (await res.json()) as UpdateManifest;
@@ -292,7 +305,7 @@ function validatePatchManifest(m: any): PatchManifest | null {
 
 /** Fetch + validate update-patch.json from gh-pages (quietFetch; null = no patch / unreachable). */
 export async function fetchPatchManifest(): Promise<PatchManifest | null> {
-  const res = await quietFetch(PATCH_MANIFEST_URL_DEFAULT);
+  const res = await quietFetch(withCacheBuster(PATCH_MANIFEST_URL_DEFAULT));
   if (!res) return null;
   try {
     return validatePatchManifest((await res.json()) as any);

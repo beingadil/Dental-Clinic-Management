@@ -12,7 +12,7 @@ import { compareInvoiceNumbers, invoiceEntryDate } from '../../services/invoiceO
 import { paginateStatementInvoices, pageMarginPx, PRINT_MARGIN_MM } from '../../services/statementPagination';
 import { PrintDocument, PRINT_SECTIONS, DEFAULT_ENABLED } from '../print/printRenderer';
 import { SavePdfButton } from '../print/SavePdfButton';
-import { loadPrintSettings, savePrintSettings, saveDocumentSections, loadStatementSectionsAdoptingBank, setStatementBankExcluded, isStatementBankExcluded, type PrintSettings } from '../../services/printSettings';
+import { loadPrintSettings, savePrintSettings, saveDocumentSections, loadStatementSectionsAdoptingBank, setStatementBankExcluded, isStatementBankExcluded, setAccountRowExcluded, type PrintSettings } from '../../services/printSettings';
 import '../print/printStyles.css';
 import { PrintSectionPicker } from '../common/PrintSectionPicker';
 
@@ -140,6 +140,13 @@ export const PrintInvoicesView: React.FC = () => {
       setStatementBankExcluded(true);
     } else if (next.includes('bank')) {
       setStatementBankExcluded(false);
+    }
+    /* The advance row's own marker, so the adoption loader honours a
+       deliberate untick the same way it honours the bank marker. */
+    if (statementSections.includes('advanceReceived') && !next.includes('advanceReceived')) {
+      setAccountRowExcluded('statement', 'advanceReceived', true);
+    } else if (next.includes('advanceReceived')) {
+      setAccountRowExcluded('statement', 'advanceReceived', false);
     }
     setStatementSections(next);
     saveDocumentSections('statement', next);

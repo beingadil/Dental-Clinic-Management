@@ -101,6 +101,46 @@ export function saveDocumentSections(kind: string, sections: string[]): void {
 }
 
 /**
+ * One account-summary row that joined the catalog after lists were being
+ * saved. Same problem as the statement bank block below: a stored list
+ * without the id cannot say whether it predates the row or excluded it on
+ * purpose. The marker records the deliberate exclusion, and adoption only
+ * happens while the operator has not made one.
+ */
+const rowMarkerKey = (kind: string, row: string) => `sections_${kind}_${row}`;
+
+/** Record that the operator did (or no longer did) untick one summary row. */
+export function setAccountRowExcluded(kind: string, row: string, excluded: boolean): void {
+  settingsRepo.set('print', rowMarkerKey(kind, row), excluded ? 'off' : 'on');
+}
+
+function isAccountRowExcluded(kind: string, row: string): boolean {
+  try {
+    return String(settingsRepo.get('print', rowMarkerKey(kind, row)) ?? '') === 'off';
+  } catch { return false; }
+}
+
+/**
+ * Carry `row` onto a stored list that printed its parent (`inheritFrom`),
+ * in catalog order, and persist it. No-op when the list already has the row,
+ * when it was deliberately excluded, or when the parent was never printed.
+ */
+function adoptAccountRow(
+  kind: string,
+  stored: string[],
+  fallback: string[],
+  row: string,
+  inheritFrom: string,
+): string[] {
+  if (stored.includes(row) || isAccountRowExcluded(kind, row) || !stored.includes(inheritFrom)) {
+    return stored;
+  }
+  const adopted = fallback.filter((id) => id === row || stored.includes(id));
+  saveDocumentSections(kind, adopted);
+  return adopted;
+}
+
+/**
  * The statement's `bank` section was added after `sections_statement` rows
  * were being written, so a stored list without the id cannot distinguish
  * "saved before the option existed" from "saved with the block deliberately
@@ -130,7 +170,13 @@ export function isStatementBankExcluded(): boolean {
  * No-op when already present, deliberately excluded, or nothing to show.
  */
 export function loadStatementSectionsAdoptingBank(fallback: string[], hasBankData: boolean): string[] {
-  const stored = loadDocumentSections('statement', fallback);
+  const stored = adoptAccountRow(
+    'statement',
+    loadDocumentSections('statement', fallback),
+    fallback,
+    'advanceReceived',
+    'cashPaid',
+  );
   if (stored.includes('bank') || isStatementBankExcluded() || !hasBankData) return stored;
   const adopted = [...stored, 'bank'];
   saveDocumentSections('statement', adopted);
@@ -166,7 +212,10 @@ export function isInvoiceSummaryExcluded(): boolean {
  * when the list never printed the block (no `totals`).
  */
 export function loadInvoiceSectionsAdoptingSummary(fallback: string[]): string[] {
-  const stored = loadDocumentSections('invoice', fallback);
+  const loaded = loadDocumentSections('invoice', fallback);
+  const stored = loaded.some(isAccountBalanceRow)
+    ? adoptAccountRow('invoice', loaded, fallback, 'advanceReceived', 'cashPaid')
+    : loaded;
   if (stored.some(isAccountBalanceRow) || isInvoiceSummaryExcluded() || !stored.includes('totals')) {
     return stored;
   }

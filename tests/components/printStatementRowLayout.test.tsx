@@ -169,7 +169,9 @@ describe('printed statement rows', () => {
       accountPosition: notes,
     });
     const closingText = closingOnly.textContent || '';
-    expect(closingText).toContain('Closing Balance (Dr)');
+    // The side now rides on the amount, not the label.
+    expect(closingText).toContain('Closing Balance');
+    expect(closingText).toContain('PKR 9,000 Dr');
     expect(closingText).not.toContain('Credit Notes');
     expect(closingText).not.toContain('Debit Notes');
 

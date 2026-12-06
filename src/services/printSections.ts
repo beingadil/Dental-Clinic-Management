@@ -17,6 +17,10 @@ export const ACCOUNT_BALANCE_ROWS = [
   'openingBalance',
   'invoiceAmount',
   'cashPaid',
+  /* Advance deposits banked in the period. Its own row, not a child of the
+     receipts row: unticking receipts used to drop the deposit line while the
+     closing balance still included it. */
+  'advanceReceived',
   'creditNotes',
   'debitNotes',
   'closingBalance',

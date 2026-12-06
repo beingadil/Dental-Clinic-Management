@@ -16,6 +16,7 @@ import { pageMarginPx, PRINT_MARGIN_MM } from '../../services/statementPaginatio
 import { loadPrintSettings,
   loadInvoiceSectionsAdoptingSummary,
   saveDocumentSections,
+  setAccountRowExcluded,
   setInvoiceSummaryExcluded,
   isAccountBalanceRow,
 } from '../../services/printSettings';
@@ -92,6 +93,13 @@ export const InvoiceStatementModal: React.FC<InvoiceStatementModalProps> = ({
       setInvoiceSummaryExcluded(true);
     } else if (has) {
       setInvoiceSummaryExcluded(false);
+    }
+    /* The advance row's own marker, so the adoption loader honours a
+       deliberate untick the same way it honours the summary marker. */
+    if (enabled.includes('advanceReceived') && !next.includes('advanceReceived')) {
+      setAccountRowExcluded(KIND, 'advanceReceived', true);
+    } else if (next.includes('advanceReceived')) {
+      setAccountRowExcluded(KIND, 'advanceReceived', false);
     }
     setEnabled(next);
     saveDocumentSections(KIND, next);
