@@ -17,7 +17,15 @@ import { checkPatch, fetchPatchManifest, currentVersion } from '../../src/servic
  * downloads + verifies + writes + reloads; this layer gates discovery and
  * offers one-click apply. Trust: a patch is only OFFERED when its
  * base_version matches the running app's JS version — the JS-only window.
+ *
+ * The channel is OFF in production (HOT_PATCH_ENABLED = false, see
+ * updateService); these tests force it on so the machinery stays correct for
+ * when it is rebuilt and re-enabled.
  */
+vi.mock('../../src/services/updateService', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('../../src/services/updateService')>()),
+  HOT_PATCH_ENABLED: true,
+}));
 
 let engine: SqliteEngine;
 

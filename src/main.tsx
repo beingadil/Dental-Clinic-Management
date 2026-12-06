@@ -6,6 +6,7 @@ import './index.css';
 import './components/print/printStyles.css';
 import { initializeDatabase } from './db';
 import { flushNow } from './db/persistence';
+import { initBackupScheduler } from './services/backupScheduler';
 import { applyStoredTheme } from './theme/theme';
 
 // Re-apply from the mirror at module scope, before createRoot paints. The
@@ -50,6 +51,11 @@ const Boot: React.FC = () => {
       locateFile: () => WASM_URL,
     })
       .then(() => {
+        /* Boot hook, not a Settings side effect: the daily .bak rotation used
+           to start only when someone opened Settings → Backup, so a clinic PC
+           that never opened it had no automatic backup at all. Idempotent -
+           Settings calls it too. */
+        initBackupScheduler();
         if (!cancelled) setStatus('ready');
       })
       .catch((err) => {

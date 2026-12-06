@@ -13,7 +13,7 @@
  * Downloading and verifying is automatic; closing the app is always a click.
  */
 import { settingsRepo } from '../db/repos';
-import { checkForUpdates, checkPatch, downloadUpdate, UpdateStatus, currentVersion, isTrustedReleaseUrl, GITHUB_RELEASES_PAGE } from './updateService';
+import { checkForUpdates, checkPatch, downloadUpdate, UpdateStatus, currentVersion, isTrustedReleaseUrl, GITHUB_RELEASES_PAGE, HOT_PATCH_ENABLED } from './updateService';
 import { recordUpdateHistory, getUpdateHistory } from './updateHistory';
 import { listen } from '@tauri-apps/api/event';
 import { flushNow } from '../db/persistence';
@@ -270,24 +270,27 @@ export function runAutoUpdate(): Promise<AutoUpdatePhase> {
 
     /* Hot-patch channel (Phase C): when the manifest's base version equals
        the running JS version, offer the patch instead of the installer path.
-       Nothing is applied until the user clicks Apply Patch. */
-    const patch = await checkPatch();
-    if (patch.state === 'available') {
-      setLastUpdateCheck(currentVersion(), 'patch_available');
-      recordUpdateHistory({
-        version: patch.display_version,
-        state: 'patch_available',
-        message: `Hot patch v${patch.display_version} available — no reinstall needed.`,
-      });
-      const phase: AutoUpdatePhase = {
-        state: 'patch_available',
-        base_version: patch.base_version,
-        display_version: patch.display_version,
-        notes: patch.notes,
-        released_at: patch.released_at,
-      };
-      setPhase(phase);
-      return phase;
+       Nothing is applied until the user clicks Apply Patch.
+       OFF in production - see HOT_PATCH_ENABLED in updateService. */
+    if (HOT_PATCH_ENABLED) {
+      const patch = await checkPatch();
+      if (patch.state === 'available') {
+        setLastUpdateCheck(currentVersion(), 'patch_available');
+        recordUpdateHistory({
+          version: patch.display_version,
+          state: 'patch_available',
+          message: `Hot patch v${patch.display_version} available — no reinstall needed.`,
+        });
+        const phase: AutoUpdatePhase = {
+          state: 'patch_available',
+          base_version: patch.base_version,
+          display_version: patch.display_version,
+          notes: patch.notes,
+          released_at: patch.released_at,
+        };
+        setPhase(phase);
+        return phase;
+      }
     }
 
     const status: UpdateStatus = await checkForUpdates();

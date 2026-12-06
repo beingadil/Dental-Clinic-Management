@@ -26,6 +26,19 @@ import { sha256Hex } from '../db/crypto';
  */
 export const UPDATE_MANIFEST_URL_DEFAULT =
   'https://raw.githubusercontent.com/beingadil/Dental-Clinic-Management/gh-pages/update-manifest.json';
+/**
+ * Hot patches are OFF in production.
+ *
+ * The channel was audited before a clinic deployment and found broken end to
+ * end: file URLs were built from the manifest URL (every download 404s),
+ * payload files were never published, each installer release wiped the patch
+ * manifest from gh-pages, apply was not atomic and had no rollback, and an
+ * applied patch was offered again forever. An update channel that bypasses CI
+ * and cannot be applied safely is worse than none; installer updates through
+ * the release manifest stay on. Flip this only after the channel is rebuilt
+ * and tested end to end.
+ */
+export const HOT_PATCH_ENABLED = false;
 export const GITHUB_LATEST_RELEASE_URL =
   'https://api.github.com/repos/beingadil/Dental-Clinic-Management/releases/latest';
 export const GITHUB_RELEASES_PAGE = 'https://github.com/beingadil/Dental-Clinic-Management/releases/latest';

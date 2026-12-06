@@ -71,7 +71,21 @@ own credentials on this machine.
 - [ ] Payment receipt prints with the correct amount and reference
 - [ ] Job slip / lab card prints with correct case data
 
-## 8. Uninstall Check (optional, last)
+## 8. In-App Update
+
+The updater is the one path that touches BOTH the app files and the data, so it
+gets its own pass on a copy of real data before a clinic relies on it.
+
+- [ ] With a newer release published, the dashboard shows the update pill (or
+      Settings → About reports the new version available)
+- [ ] Install it from the app; the app closes, the installer runs, and it
+      reopens on the new version (sidebar footer)
+- [ ] Data is intact after the update: clinics, cases, invoices, payments
+- [ ] A pre-update `.bak` exists in `%APPDATA%\pk.dentalsolutions.app`
+- [ ] The installer is unsigned for now: SmartScreen shows "Windows protected
+      your PC" → **More info → Run anyway** is expected, not a fault
+
+## 9. Uninstall Check (optional, last)
 
 - [ ] Uninstall leaves the data folder (`%APPDATA%\pk.dentalsolutions.app`)
       intact — reinstalling recovers the same data

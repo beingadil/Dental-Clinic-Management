@@ -189,6 +189,25 @@ async function desktopDb(): Promise<{
 }
 
 /**
+ * Copies the on-disk database to a timestamped `.bak` right now (desktop).
+ * Returns the backup path, or null when unavailable or failed.
+ *
+ * Used before migrations run: a migration can rewrite rows, the daily
+ * rotation may not have run, and a failure would otherwise leave no copy of
+ * the pre-migration database.
+ */
+export async function backupDesktopFileNow(): Promise<string | null> {
+  if (!isDesktop()) return null;
+  try {
+    const tauri = await desktopDb();
+    return await tauri.db_backup_file();
+  } catch (err) {
+    console.warn('[db] pre-migration backup failed', err);
+    return null;
+  }
+}
+
+/**
  * Every byte value as its own one-character string, built once.
  *
  * `String.fromCharCode(...bytes)` is the obvious way to widen bytes to a
@@ -326,18 +345,46 @@ function dropLegacySnapshot(): void {
 /** Loads the persisted engine bytes: real file on desktop, IndexedDB (or localStorage) in browser. */
 export async function loadSnapshot(): Promise<Uint8Array | null> {
   if (isDesktop()) {
+    const tauri = await desktopDb();
+    const info = await tauri.db_load();
+    desktopDbPath = info.path;
+    // eslint-disable-next-line no-console
+    console.info(`[db] desktop database file: ${info.path} (${info.existed ? 'existing' : 'new'})`);
+
+    /* FAIL CLOSED once a database file exists.
+     *
+     * This used to return null on any read error or bad magic, which boots a
+     * FRESH empty engine - and autosave then writes it over the original file
+     * within seconds. A transient read failure (antivirus holding the file), a
+     * 0-byte file or a corrupt header would silently destroy the clinic's only
+     * copy. Starting empty is only correct when there is nothing to lose: a
+     * genuinely new install (no file) or an unreadable file that does not
+     * exist yet.
+     */
     try {
-      const tauri = await desktopDb();
-      const info = await tauri.db_load();
-      desktopDbPath = info.path;
-      // eslint-disable-next-line no-console
-      console.info(`[db] desktop database file: ${info.path} (${info.existed ? 'existing' : 'new'})`);
       const b64 = await tauri.db_read_bytes();
-      return asSqliteBytes(b64 ? b64decode(b64) : null);
+      /* An EMPTY file holds nothing to protect. SQLite leaves the file at 0
+         bytes after db_load creates it until the first write, so a first boot
+         that failed before saving would otherwise make every later boot
+         refuse - unbootable forever, with no restore UI reachable. */
+      if (!b64) return null;
+      const bytes = asSqliteBytes(b64decode(b64));
+      if (bytes) return bytes;
     } catch (err) {
-      console.error('[db] desktop load failed — starting empty', err);
-      return null;
+      if (!info.existed) return null;
+      throw new Error(
+        `The database at ${info.path} exists but could not be read. The app stopped ` +
+          'instead of starting empty and overwriting it. Move the file aside or restore a ' +
+          'backup, then retry.',
+        { cause: err },
+      );
     }
+    if (!info.existed) return null;
+    throw new Error(
+      `The database at ${info.path} exists but is not a readable SQLite database. The app ` +
+        'stopped instead of starting empty and overwriting it. Move the file aside or ' +
+        'restore a backup, then retry.',
+    );
   }
   try {
     let raw = await readIdbSnapshot();
@@ -424,7 +471,59 @@ export function getLastSaveAt(): string | null {
  * banner can act on, and backs off so the 5 s checkpoint does not re-encode
  * megabytes forever.
  */
-export async function saveSnapshot(engine: SqliteEngine, opts: { force?: boolean } = {}): Promise<boolean> {
+/**
+ * Every snapshot write runs through this chain, one at a time, in call order.
+ *
+ * The 400 ms debounce, the 5 s checkpoint, the visibility handler and the
+ * close path can each start a save while an earlier IPC write is still in
+ * flight. Each save exports the engine at call time, but the writes can
+ * COMPLETE out of order - and then the older snapshot is the one left on
+ * disk. Chaining also moves the export into the queued task, so the last
+ * queued save always writes the newest state.
+ */
+let saveChain: Promise<unknown> = Promise.resolve();
+/** The one queued (not yet started) save; later calls ride on it. */
+let queuedSave: Promise<boolean> | null = null;
+
+function serializeSave<T>(task: () => Promise<T>): Promise<T> {
+  const run = saveChain.then(task, task);
+  // Keep the chain alive after a failed save: one rejected write must not
+  // block every later one.
+  saveChain = run.then(() => undefined, () => undefined);
+  return run;
+}
+
+export function saveSnapshot(engine: SqliteEngine, opts: { force?: boolean } = {}): Promise<boolean> {
+  /* Coalesce: a queued save exports at RUN time, so it already covers every
+     write made since it was queued. Without this, sustained writes during a
+     slow save queued one full database export per debounce tick. A forced
+     save (restore) never rides on someone else's engine. */
+  if (!opts.force && queuedSave) return queuedSave;
+  const run = serializeSave(() => {
+    if (queuedSave === run) queuedSave = null;
+    return saveSnapshotNow(engine, opts);
+  });
+  queuedSave = run;
+  return run;
+}
+
+/** Longest one IPC write may hang before the chain reports failure instead. */
+const SAVE_IPC_TIMEOUT_MS = 30_000;
+
+function withIpcTimeout<T>(promise: Promise<T>, label: string): Promise<T> {
+  return new Promise<T>((resolve, reject) => {
+    const timer = setTimeout(
+      () => reject(new Error(`${label} did not answer within ${SAVE_IPC_TIMEOUT_MS / 1000}s`)),
+      SAVE_IPC_TIMEOUT_MS,
+    );
+    promise.then(
+      (value) => { clearTimeout(timer); resolve(value); },
+      (err) => { clearTimeout(timer); reject(err); },
+    );
+  });
+}
+
+async function saveSnapshotNow(engine: SqliteEngine, opts: { force?: boolean } = {}): Promise<boolean> {
   if (!opts.force) {
     const wait = backoffDelay(saveFailures) - (Date.now() - lastSaveAttemptAt);
     if (saveFailures > 0 && wait > 0) return false;
@@ -437,7 +536,11 @@ export async function saveSnapshot(engine: SqliteEngine, opts: { force?: boolean
     if (isDesktop()) {
       try {
         const tauri = await desktopDb();
-        const res = await tauri.db_save_bytes({ bytesB64: b64encode(bytes) });
+        // A hung IPC would otherwise block every later save for good.
+        const res = await withIpcTimeout(
+          tauri.db_save_bytes({ bytesB64: b64encode(bytes) }),
+          'Saving the database',
+        );
         lastBackend = 'desktop';
         lsSet(DIRTY_KEY, 'false');
         noteSaveSuccess();
@@ -526,6 +629,11 @@ export async function saveSnapshot(engine: SqliteEngine, opts: { force?: boolean
 let flushTimer: ReturnType<typeof setTimeout> | null = null;
 let dirty = false;
 /**
+ * Bumped on every write. A flush that finishes after a write landed must not
+ * clear `dirty` - the write it never saw would then wait for the next one.
+ */
+let dirtyGeneration = 0;
+/**
  * Engines already wrapped, tracked per-instance rather than by a one-shot flag.
  * A backup restore swaps in a brand-new engine that must be watched exactly
  * like the first one; the old boolean guard made the restored database
@@ -535,9 +643,20 @@ let dirty = false;
 const hookedEngines = new WeakSet<SqliteEngine>();
 let lifecycleInstalled = false;
 
+/** Arm the 400 ms debounce unless a flush is already scheduled. */
+function armFlush(): void {
+  if (!flushTimer) {
+    flushTimer = setTimeout(() => {
+      flushTimer = null;
+      void flushNow();
+    }, 400);
+  }
+}
+
 function markDirty(): void {
   const wasDirty = dirty;
   dirty = true;
+  dirtyGeneration += 1;
   // The flag is a crash-recovery HINT, not a per-statement journal: once it is
   // durably 'true' in localStorage, rewriting the identical value changes
   // nothing about recovery but costs a synchronous storage write on EVERY
@@ -547,12 +666,24 @@ function markDirty(): void {
   // I/O, measured at 4.67 us per write in Chromium). Write only on the
   // false -> true edge, which is the only transition that carries information.
   if (!wasDirty) lsSet(DIRTY_KEY, 'true');
-  if (!flushTimer) {
-    flushTimer = setTimeout(() => {
-      flushTimer = null;
-      void flushNow();
-    }, 400);
+  armFlush();
+}
+
+/**
+ * Marks the live engine dirty again and arms a flush.
+ *
+ * A failed restore puts the previous engine back, but swapping engines resets
+ * the module's persistence state (dirty flag and timer). Without this, writes
+ * that were pending before the restore would never be written.
+ */
+export function rearmAutoPersistence(engine: SqliteEngine): void {
+  if (!hookedEngines.has(engine)) {
+    installAutoPersistence(engine);
+    return;
   }
+  dirty = true;
+  dirtyGeneration += 1;
+  armFlush();
 }
 
 export async function flushNow(): Promise<boolean> {
@@ -561,9 +692,12 @@ export async function flushNow(): Promise<boolean> {
     flushTimer = null;
   }
   if (!dirty) return true;
+  const generation = dirtyGeneration;
   try {
     const ok = await saveSnapshot(getDatabase());
-    if (ok) dirty = false;
+    // Only clear when nothing was written while the save was in flight; a
+    // newer write keeps `dirty` set and its timer flushes it.
+    if (ok && generation === dirtyGeneration) dirty = false;
     return ok;
   } catch {
     return false;
@@ -585,8 +719,10 @@ export async function persistEngineNow(engine: SqliteEngine): Promise<boolean> {
   }
   // force: a restore must write through even inside the failure backoff,
   // otherwise the reload after the restore re-reads the pre-restore snapshot.
+  const generation = dirtyGeneration;
   const ok = await saveSnapshot(engine, { force: true });
-  if (ok) dirty = false;
+  // Same guard as flushNow: a write that landed meanwhile stays dirty.
+  if (ok && generation === dirtyGeneration) dirty = false;
   return ok;
 }
 
@@ -624,7 +760,10 @@ function installLifecycleHooks(): void {
         const engineNow = getDatabase();
         const bytes = engineNow.export();
         if (isDesktop()) {
-          void desktopDb().then((t) => t.db_save_bytes({ bytesB64: b64encode(bytes) }));
+          // Through the save chain: a direct IPC write could complete AFTER a
+          // queued newer save and overwrite it. Still best effort - the webview
+          // can tear down first - but it can never write older bytes last.
+          void saveSnapshot(engineNow);
         } else {
           // IndexedDB first (it holds any realistic size); the localStorage
           // write stays as the synchronous fallback for engines that tear the

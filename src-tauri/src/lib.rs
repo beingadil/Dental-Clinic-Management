@@ -122,10 +122,82 @@ fn resolve_db_path(app: &AppHandle) -> Result<PathBuf, String> {
     Ok(dir.join("dental_solutions.sqlite"))
 }
 
+/// True when `path` is a COMPLETE, structurally sound SQLite database.
+///
+/// The magic alone proves nothing: SQLite writes page 1 first, so a
+/// half-written file starts with the same 16 bytes. The header's page size
+/// and page count must match the file length, and `quick_check` (read-only,
+/// no writes) verifies every page.
+fn is_complete_sqlite_file(path: &std::path::Path) -> bool {
+    use std::io::Read;
+    let Ok(mut f) = fs::File::open(path) else {
+        return false;
+    };
+    let mut head = [0u8; 100];
+    if f.read_exact(&mut head).is_err() || &head[..16] != b"SQLite format 3\0" {
+        return false;
+    }
+    let page_size = match u16::from_be_bytes([head[16], head[17]]) {
+        1 => 65536u64, // 1 encodes the 64 KiB page
+        n => n as u64,
+    };
+    let page_count = u32::from_be_bytes([head[28], head[29], head[30], head[31]]) as u64;
+    let len = fs::metadata(path).map(|m| m.len()).unwrap_or(0);
+    // Older SQLite versions left the page count at 0; quick_check covers those.
+    if page_count > 0 && len != page_size * page_count {
+        return false;
+    }
+    match Connection::open_with_flags(path, rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY) {
+        Ok(conn) => conn
+            .query_row("PRAGMA quick_check", [], |row| row.get::<_, String>(0))
+            .map(|verdict| verdict == "ok")
+            .unwrap_or(false),
+        Err(_) => false,
+    }
+}
+
+/// Recovers a database left as `dental_solutions.sqlite.tmp`.
+///
+/// `db_save_bytes` writes the temp file completely and fsyncs it BEFORE the
+/// rename, so a lingering tmp is the LAST ATTEMPTED SAVE - by construction
+/// newer than the main file, not staler. It is promoted when the main file is
+/// missing/empty or older, and only after `is_complete_sqlite_file` proves the
+/// bytes are a whole database (a crash mid-write leaves a valid-looking
+/// header). A main file that is newer always wins, and a rejected tmp is left
+/// untouched so nothing is ever deleted on a guess.
+fn recover_interrupted_save(db_path: &std::path::Path) -> Result<bool, String> {
+    let tmp = db_path.with_extension("sqlite.tmp");
+    if !tmp.is_file() {
+        return Ok(false);
+    }
+
+    let main_len = match fs::metadata(db_path) {
+        Ok(meta) => meta.len(),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => 0,
+        Err(e) => return Err(format!("cannot inspect database file: {e}")),
+    };
+    if main_len > 0 {
+        let main_time = fs::metadata(db_path).and_then(|m| m.modified()).ok();
+        let tmp_time = fs::metadata(&tmp).and_then(|m| m.modified()).ok();
+        let tmp_is_newer = matches!((main_time, tmp_time), (Some(m), Some(t)) if t >= m);
+        // Unknown timestamps: never overwrite a real database on a guess.
+        if !tmp_is_newer {
+            return Ok(false);
+        }
+    }
+
+    if !is_complete_sqlite_file(&tmp) {
+        return Ok(false);
+    }
+    fs::rename(&tmp, db_path).map_err(|e| format!("cannot recover temp database: {e}"))?;
+    Ok(true)
+}
+
 /// Opens (creating if needed) the real SQLite file and remembers its path.
 #[tauri::command]
 fn db_load(app: AppHandle, state: State<DbState>) -> Result<DbLoadResult, String> {
     let db_path = resolve_db_path(&app)?;
+    recover_interrupted_save(&db_path)?;
     let existed = db_path.exists();
     // Validate + normalize the file (creates it if missing, enables FK),
     // then close: the sql.js engine in the webview owns all SQL work.
@@ -1434,6 +1506,93 @@ pub fn run() {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A REAL SQLite file whose one row names it, so a test can tell which
+    /// copy survived recovery.
+    fn write_sqlite(path: &std::path::Path, marker: &str) {
+        let conn = Connection::open(path).unwrap();
+        conn.execute_batch(&format!(
+            "CREATE TABLE marker(x TEXT); INSERT INTO marker VALUES ('{marker}');"
+        ))
+        .unwrap();
+    }
+
+    fn marker_of(path: &std::path::Path) -> String {
+        let conn =
+            Connection::open_with_flags(path, rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY).unwrap();
+        conn.query_row("SELECT x FROM marker", [], |r| r.get(0)).unwrap()
+    }
+
+    fn scratch_dir(name: &str) -> PathBuf {
+        let dir = std::env::temp_dir().join(format!("{name}-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+        dir
+    }
+
+    /// A crash between fsync and rename leaves the only complete database
+    /// under the .tmp name. Boot must promote it, never create an empty
+    /// database over it.
+    #[test]
+    fn recovers_a_complete_temp_save_when_the_main_file_is_gone() {
+        let dir = scratch_dir("dental-recover");
+        let main = dir.join("dental_solutions.sqlite");
+        let tmp = main.with_extension("sqlite.tmp");
+        write_sqlite(&tmp, "from the crashed save");
+
+        assert!(recover_interrupted_save(&main).unwrap());
+        assert_eq!(marker_of(&main), "from the crashed save");
+        assert!(!tmp.exists());
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    /// The ordinary crash: the tmp was fsynced but never renamed. It is
+    /// NEWER than the main file and holds the newest clinic data.
+    #[test]
+    fn promotes_a_newer_temp_over_an_older_main() {
+        let dir = scratch_dir("dental-recover-newer");
+        let main = dir.join("dental_solutions.sqlite");
+        let tmp = main.with_extension("sqlite.tmp");
+        write_sqlite(&main, "old");
+        std::thread::sleep(std::time::Duration::from_millis(30));
+        write_sqlite(&tmp, "new");
+
+        assert!(recover_interrupted_save(&main).unwrap());
+        assert_eq!(marker_of(&main), "new");
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    /// A stale tmp (older than the live database) is left alone - and never
+    /// deleted, since nothing here can be sure it is worthless.
+    #[test]
+    fn keeps_a_newer_main_and_leaves_the_stale_temp() {
+        let dir = scratch_dir("dental-recover-keep");
+        let main = dir.join("dental_solutions.sqlite");
+        let tmp = main.with_extension("sqlite.tmp");
+        write_sqlite(&tmp, "stale");
+        std::thread::sleep(std::time::Duration::from_millis(30));
+        write_sqlite(&main, "live");
+
+        assert!(!recover_interrupted_save(&main).unwrap());
+        assert_eq!(marker_of(&main), "live");
+        assert!(tmp.exists());
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    /// A crash mid-write leaves the SQLite header but not the whole file:
+    /// the page arithmetic and quick_check must reject it.
+    #[test]
+    fn never_promotes_a_half_written_temp() {
+        let dir = scratch_dir("dental-recover-bad");
+        let main = dir.join("dental_solutions.sqlite");
+        let tmp = main.with_extension("sqlite.tmp");
+        fs::write(&tmp, b"SQLite format 3\0 but only half of the pages").unwrap();
+
+        assert!(!recover_interrupted_save(&main).unwrap());
+        assert!(!main.exists());
+        assert!(tmp.exists());
+        let _ = fs::remove_dir_all(&dir);
+    }
 
     /// The stage receipt is the update chain's boot-time source of truth
     /// ("did the staged install land?"). The missing-receipt incident

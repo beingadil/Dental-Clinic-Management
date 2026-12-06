@@ -27,7 +27,7 @@ A change is not done because it looks right. It is done when these pass:
 
 ```bash
 npm run lint                  # tsc --noEmit under strict
-npm test                      # 137 Vitest files
+npm test                      # 220+ Vitest files
 npm run role:check            # design tokens are generated, not hand-edited
 npm run audit:contrast        # WCAG AA over every rendered bg>text pairing
 npm run audit:darkbar         # ink on an inherited dark bar

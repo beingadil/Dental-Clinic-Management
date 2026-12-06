@@ -17,7 +17,7 @@
 [![Tailwind CSS](https://img.shields.io/badge/Tailwind_CSS-4-06B6D4?logo=tailwindcss&logoColor=white&style=flat-square)](https://tailwindcss.com/)
 [![SQLite](https://img.shields.io/badge/SQLite-sql.js%20WASM-003B57?logo=sqlite&logoColor=white&style=flat-square)](https://sql.js.org/)
 [![Tauri](https://img.shields.io/badge/Tauri-2-FFC131?logo=tauri&logoColor=black&style=flat-square)](https://tauri.app/)
-[![Vitest](https://img.shields.io/badge/Vitest-137%20files-6E9F18?logo=vitest&logoColor=white&style=flat-square)](https://vitest.dev/)
+[![Vitest](https://img.shields.io/badge/Vitest-220%2B%20files-6E9F18?logo=vitest&logoColor=white&style=flat-square)](https://vitest.dev/)
 
 </div>
 
@@ -155,7 +155,7 @@ a real SQLite file to the OS app-data directory.
 | Icons | Lucide React, `qrcode.react` |
 | Print &amp; export | Browser print pipeline, jsPDF-compatible PDF export, CSV export |
 | Auth | PBKDF2-SHA256, WebCrypto session tokens, role-based access control |
-| Testing | Vitest (137 test files), Testing Library, fake-indexeddb |
+| Testing | Vitest (220+ test files), Testing Library, fake-indexeddb |
 | Quality | `tsc --noEmit` (strict), WCAG AA contrast audit, role-token solver, `npm audit`, `cargo audit` |
 | CI/CD | GitHub Actions &mdash; web checks, Windows installer build, releases, update manifest |
 
@@ -213,7 +213,7 @@ Everything below must be green before a change lands on `master`.
 
 ```bash
 npm run lint              # type check + version guard + binary integrity
-npm test                  # 137 test files
+npm test                  # 220+ test files
 npm run role:check        # design tokens are generated, not hand-edited
 npm run audit:contrast    # WCAG AA over every rendered pairing, both themes
 npm run audit:darkbar     # ink on an inherited dark bar

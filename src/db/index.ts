@@ -2,7 +2,7 @@ import initSqlJs from 'sql.js';
 import { SqliteEngine, SqlJsStatic, DbError } from './engine';
 import { seedDatabase } from './seeds';
 import { runLegacyMigration } from './legacyMigrator';
-import { installAutoPersistence, loadSnapshot } from './persistence';
+import { backupDesktopFileNow, installAutoPersistence, isDesktop, loadSnapshot } from './persistence';
 import { setDatabase, getDatabase, isDatabaseReady, exportDatabaseBytes } from './core';
 import { runIntegrityCheck } from './integrityCheck';
 
@@ -28,7 +28,9 @@ export function initializeDatabase(options: BootOptions = {}): Promise<SqliteEng
   if (!bootPromise) {
     if (options.locateFile) wasmLocator = options.locateFile;
     bootPromise = (async () => {
-      const engine = await initEngineFromBytes(await loadSnapshot() ?? undefined);
+      const engine = await initEngineFromBytes(await loadSnapshot() ?? undefined, {
+        backupBeforeMigration: true,
+      });
       await seedDatabase();
       await runLegacyMigration();
       return engine;
@@ -46,7 +48,10 @@ export function initializeDatabase(options: BootOptions = {}): Promise<SqliteEng
  * backup restore (swapping in a `.dentalbackup` payload). Applies any
  * migrations the payload still needs, so older backups are upgraded safely.
  */
-export async function initEngineFromBytes(bytes?: Uint8Array): Promise<SqliteEngine> {
+export async function initEngineFromBytes(
+  bytes?: Uint8Array,
+  opts: { backupBeforeMigration?: boolean } = {},
+): Promise<SqliteEngine> {
   const init = (initSqlJs ?? null) as unknown as (cfg?: any) => Promise<SqlJsStatic>;
   // Thread the wasm locator through every engine build (boot AND backup
   // restore); without it sql.js resolves the .wasm relative to the JS bundle
@@ -54,6 +59,26 @@ export async function initEngineFromBytes(bytes?: Uint8Array): Promise<SqliteEng
   const SQL = await init(wasmLocator ? { locateFile: wasmLocator } : undefined);
   const engine = await SqliteEngine.create(SQL, bytes);
   const { applied } = engine.migrate();
+  /* Back up BEFORE anything can autosave over the file. Migrations run in
+     memory, so the disk copy is still the pre-migration database here; the
+     first snapshot write would replace it. Only the boot path asks for this -
+     a restore already enforces its own safety snapshot. */
+  if (applied.length > 0 && opts.backupBeforeMigration && bytes) {
+    const saved = await backupDesktopFileNow();
+    if (saved) {
+      // eslint-disable-next-line no-console
+      console.info(`[db] pre-migration backup saved: ${saved}`);
+    } else if (isDesktop()) {
+      /* Fail the boot rather than start autosaving over the only copy of the
+         pre-migration database. Nothing has touched the disk file yet, so a
+         retry after freeing space (or closing the program holding it) is safe. */
+      throw new Error(
+        'The database needs an upgrade, but a copy of it could not be saved first. ' +
+          'Nothing was changed. Free up disk space (or close the program using the ' +
+          'database file) and start the app again.',
+      );
+    }
+  }
   // eslint-disable-next-line no-console
   console.info(
     `[db] SQLite ready — schema v${engine.scalar('SELECT MAX(version) FROM schema_migrations')}` +

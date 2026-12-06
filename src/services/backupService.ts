@@ -2,7 +2,7 @@ import { exportDatabaseBytes, getDatabase, isDatabaseReady, setDatabase } from '
 import { SqliteEngine } from '../db/engine';
 import { MIGRATIONS } from '../db/migrations';
 import { sha256Hex } from '../db/crypto';
-import { installAutoPersistence, persistEngineNow } from '../db/persistence';
+import { flushNow, installAutoPersistence, persistEngineNow, rearmAutoPersistence } from '../db/persistence';
 import { canManageSystem } from './permissions';
 
 /**
@@ -234,6 +234,12 @@ export async function applyRestoredBytes(
     );
   }
 
+  // Pending autosave work goes to disk BEFORE the engine is swapped. A failed
+  // restore puts the old engine back, but the swap resets its persistence
+  // state (installAutoPersistence on the new engine clears the timer and the
+  // dirty flag), so anything unflushed here would never be written.
+  await flushNow();
+
   // Captured before the swap so a failed persist can be rolled back.
   const previous = isDatabaseReady() ? getDatabase() : null;
 
@@ -259,6 +265,9 @@ export async function applyRestoredBytes(
     }
   } catch (err: any) {
     setDatabase(previous);
+    // The engine swap reset the autosave state; restore it or the previous
+    // engine's pending writes are never written.
+    if (previous) rearmAutoPersistence(previous);
     if (engine && engine !== previous) closeQuietly(engine);
     throw new Error(
       `The backup database could not be prepared (${err?.message || 'unknown error'}). ` +
@@ -276,7 +285,10 @@ export async function applyRestoredBytes(
 
   const persisted = await persistEngineNow(engine);
   if (!persisted) {
-    if (previous) setDatabase(previous);
+    if (previous) {
+      setDatabase(previous);
+      rearmAutoPersistence(previous);
+    }
     closeQuietly(engine);
     throw new Error(
       'The restored database could not be written to storage. It is usually out of disk or browser-storage space. ' +
