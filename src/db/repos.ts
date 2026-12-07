@@ -2146,6 +2146,40 @@ const expenseToDomain = (row: ExpenseRow) => ({
 
 export type Expense = ReturnType<typeof expenseToDomain>;
 
+// ─────────────────────────────────────────────────── ownership history
+
+export interface OwnershipHistoryRow {
+  id: string;
+  lab_id: string;
+  person_id: string | null;
+  rate: number;
+  effective_from: string;
+  recorded_at: string;
+  recorded_by?: string | null;
+}
+
+export const clinicOwnershipHistoryRepo = {
+  all(): OwnershipHistoryRow[] {
+    return requireEngine().all<OwnershipHistoryRow>(
+      'SELECT * FROM clinic_ownership_history ORDER BY lab_id, effective_from',
+    );
+  },
+  forLab(labId: string): OwnershipHistoryRow[] {
+    return requireEngine().all<OwnershipHistoryRow>(
+      'SELECT * FROM clinic_ownership_history WHERE lab_id = ? ORDER BY effective_from',
+      [labId],
+    );
+  },
+  /** Append one change; never rewrite an earlier row. */
+  record(input: { labId: string; personId: string | null; rate: number; effectiveFrom: string; actor?: string }): void {
+    requireEngine().run(
+      `INSERT INTO clinic_ownership_history (id, lab_id, person_id, rate, effective_from, recorded_at, recorded_by)
+       VALUES (?, ?, ?, ?, ?, ?, ?)`,
+      [genId('oh'), input.labId, input.personId, input.rate, input.effectiveFrom, now(), input.actor ?? null],
+    );
+  },
+};
+
 export const expenseCategoriesRepo = {
   all(): { id: string; name: string; isSystem: boolean; createdAt: string }[] {
     return requireEngine()

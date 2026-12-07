@@ -204,6 +204,23 @@ describe('buildCommission — what is paid on', () => {
     expect(block.rows[0].commission).toBe(333);
   });
 
+  it('uses the owner and rate in force at the period end, not today’s', () => {
+    const block = run({
+      payments: [payment({ amount: 10000 })],
+      persons: [person(), person({ id: 'per-2', name: 'Sana', commissionRate: 10 })],
+      assignments: { 'lab-1': assignment('per-1') } as Record<string, ClinicAssignment>,
+      ownershipHistory: [
+        { lab_id: 'lab-1', person_id: 'per-2', rate: 10, effective_from: '2026-09-01' },
+        { lab_id: 'lab-1', person_id: 'per-1', rate: 5, effective_from: '2026-11-01' },
+      ],
+    });
+    // The period ends 2026-10-05: Sana owns the clinic then, at 10%.
+    const row = block.rows.find((r) => r.personId === 'per-2')!;
+    expect(row.collected).toBe(10000);
+    expect(row.commission).toBe(1000);
+    expect(block.rows.some((r) => r.personId === 'per-1')).toBe(false);
+  });
+
   it('subtracts refunds from collected money', () => {
     const block = run({
       payments: [payment({ amount: 40000 })],

@@ -69,6 +69,7 @@ export const PERMISSION_MODULES: { module: string; actions: { key: string; label
     { key: 'refund:issue', label: 'Issue refund' },
     { key: 'payment:edit', label: 'Edit payment' },
     { key: 'payment:bulk', label: 'Bulk mark paid' },
+    { key: 'expenses:manage', label: 'Manage expenses' },
     { key: 'invoice:void', label: 'Void invoice' },
     { key: 'billing:close', label: 'Close month' },
   ]},
@@ -135,6 +136,7 @@ export type BillingAction =
   | 'refund:issue'
   | 'payment:edit'
   | 'payment:bulk'
+  | 'expenses:manage'
   | 'invoice:void'
   | 'billing:close';
 

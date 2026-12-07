@@ -18,6 +18,8 @@ import {
   type ExpenseCategory,
 } from '../../services/expenseDomain';
 import { expenseCategoriesRepo } from '../../db/repos';
+import { buildXlsx, XL, type XlsxCell, type XlsxSheet } from '../../lib/xlsx';
+import { saveFile } from '../../lib/saveFile';
 import { DataTable, Field, GlassSelect, Modal, ConfirmDialog, PageHeader, StatusChip, type DataTableColumn } from '../common/ui';
 import { DatePickerRange } from '../common/DatePickerRange';
 import { DatePickerSingle } from '../common/DatePickerSingle';
@@ -72,7 +74,7 @@ const blankForm = (): ExpenseForm => ({
  */
 export const ExpensesView: React.FC = () => {
   const { labs, invoices, advancePayments, accountAdjustments, user, showToast } = useApp();
-  const canEdit = canPost(user, 'payment:record');
+  const canEdit = canPost(user, 'expenses:manage');
 
   const [expenses, setExpenses] = useState<Expense[]>(() => loadExpenses());
   const [categories, setCategories] = useState<ExpenseCategory[]>(() => loadExpenseCategories());
@@ -225,8 +227,69 @@ export const ExpensesView: React.FC = () => {
     reader.readAsDataURL(file);
   };
 
-  const addCategory = () => {
-    const name = newCategory.trim();
+  const exportExcel = async () => {
+    const titleRows: XlsxCell[][] = [
+      [{ value: 'Expense register', style: XL.totalLabel }],
+      [{ value: `Window: ${from || 'beginning'} → ${to || 'today'}` }],
+      [{ value: `Entries: ${filtered.length} · Total ${formatPKR(filteredTotal)}` }],
+      [{ value: 'All amounts in PKR' }],
+      [{ value: '' }],
+    ];
+    const header = ['Date', 'Category', 'Expense', 'Clinic', 'Method', 'Amount', 'Note', 'Receipt'];
+    const sheet: XlsxSheet = {
+      name: 'Expenses',
+      rows: [
+        ...titleRows,
+        header.map((value) => ({ value, style: XL.header })),
+        ...filtered.map((e) => [
+          { value: e.date },
+          { value: e.categoryName || 'Uncategorised' },
+          { value: e.description },
+          { value: e.clinicName || 'Lab-wide' },
+          { value: e.paymentMethod || '' },
+          { value: e.amount, style: XL.money },
+          { value: e.notes || '' },
+          { value: e.receiptName || '' },
+        ]),
+        [
+          { value: 'TOTAL', style: XL.totalLabel },
+          { value: '' }, { value: '' }, { value: '' }, { value: '' },
+          { value: filteredTotal, style: XL.totalMoney },
+          { value: '' }, { value: '' },
+        ],
+      ],
+      widths: [12, 16, 40, 24, 10, 14, 30, 20],
+      freezeRows: titleRows.length + 1,
+    };
+    const summarySheet: XlsxSheet = {
+      name: 'By month',
+      rows: [
+        ['Month', 'Category', 'Amount'].map((value) => ({ value, style: XL.header })),
+        ...summary.flatMap((m) => [
+          ...m.byCategory.map((c) => [
+            { value: monthLabel(m.month) },
+            { value: c.category },
+            { value: c.amount, style: XL.money },
+          ]),
+          [
+            { value: `${monthLabel(m.month)} total`, style: XL.totalLabel },
+            { value: '', style: XL.totalLabel },
+            { value: m.total, style: XL.totalMoney },
+          ],
+        ]),
+      ],
+      widths: [16, 22, 14],
+      freezeRows: 1,
+    };
+    const bytes = buildXlsx([sheet, summarySheet]);
+    await saveFile('expenses.xlsx', bytes, {
+      extension: 'xlsx',
+      mimeType: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
+      dialogTitle: 'Save expense register',
+    });
+  };
+
+  const addCategory = () => {    const name = newCategory.trim();
     if (!name) return;
     try {
       expenseCategoriesRepo.insert({ name });
@@ -352,6 +415,9 @@ export const ExpensesView: React.FC = () => {
         subtitle="Every cost of the lab in one register: rent, salaries, materials, courier, commission payouts."
         actions={
           <>
+            <button type="button" onClick={exportExcel} className="ds-glass-pill text-xs">
+              Export to Excel
+            </button>
             <button type="button" onClick={() => setCategoriesOpen(true)} className="ds-glass-pill text-xs">
               Categories
             </button>

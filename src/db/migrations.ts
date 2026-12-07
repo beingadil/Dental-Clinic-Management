@@ -1964,6 +1964,39 @@ export const MIGRATION_036_EXPENSES: Migration = {
   ],
 };
 
+/**
+ * 037 - ownership history.
+ *
+ * A clinic's partner and rate were only ever stored as their CURRENT values,
+ * so moving a clinic (or changing a partner's rate) rewrote every past period's
+ * commission: the same collected cash could be claimed by the old partner
+ * (whose payout survives) and by the new one (a fresh payable). Each change is
+ * now recorded with the day it takes effect, and a period is computed with the
+ * ownership in force at its end. Existing values are backfilled at the epoch,
+ * so nothing changes until the first new assignment.
+ */
+export const MIGRATION_037_OWNERSHIP_HISTORY: Migration = {
+  version: 37,
+  name: 'ownership_history',
+  statements: [
+    `CREATE TABLE clinic_ownership_history (
+      id TEXT PRIMARY KEY,
+      lab_id TEXT NOT NULL,
+      person_id TEXT,
+      rate REAL NOT NULL DEFAULT 0,
+      effective_from TEXT NOT NULL,
+      recorded_at TEXT NOT NULL,
+      recorded_by TEXT
+    )`,
+    `CREATE INDEX idx_ownership_lab_day ON clinic_ownership_history(lab_id, effective_from)`,
+    `INSERT INTO clinic_ownership_history (id, lab_id, person_id, rate, effective_from, recorded_at, recorded_by)
+     SELECT 'oh-epoch-' || id, id, person_id,
+            COALESCE(commission_rate, 0), '0000-01-01', '2026-01-01', 'System'
+       FROM labs`,
+    `INSERT OR REPLACE INTO app_meta (key, value) VALUES ('schema_version', '37')`,
+  ],
+};
+
 export const MIGRATIONS: Migration[] = [  MIGRATION_001_INITIAL_SCHEMA,
   MIGRATION_002_PRAGMAS_AND_FTS,
   MIGRATION_003_DEMO_FIXTURES,
@@ -2000,6 +2033,7 @@ export const MIGRATIONS: Migration[] = [  MIGRATION_001_INITIAL_SCHEMA,
   MIGRATION_034_CREDIT_NOTE_ALLOCATIONS,
   MIGRATION_035_INVOICE_PROCEDURE,
   MIGRATION_036_EXPENSES,
+  MIGRATION_037_OWNERSHIP_HISTORY,
 ];
 
 /**

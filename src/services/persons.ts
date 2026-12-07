@@ -1,4 +1,5 @@
-import { personsRepo, labsRepo, auditRepo } from '../db/repos';
+import { personsRepo, labsRepo, auditRepo, clinicOwnershipHistoryRepo } from '../db/repos';
+import { getTodayStr } from '../utils/dateUtils';
 
 // Person (partner/referrer) groupings for clinics. Persisted in the local
 // SQLite/IndexedDB database (migration 032) so they survive DB export/restore
@@ -152,6 +153,25 @@ export const savePersons = (persons: Person[], actor = 'System'): boolean => {
         auditOwnership(actor, 'partner.created', p.id, p.name, undefined, personSnapshot(p));
       } else if (JSON.stringify(personSnapshot(before)) !== JSON.stringify(personSnapshot(p))) {
         auditOwnership(actor, 'partner.updated', p.id, p.name, personSnapshot(before), personSnapshot(p));
+        /* A rate change moves every assigned clinic's entitlement: record the
+           new resolved rate against each of them, effective today, so past
+           months keep the rate they were paid at. */
+        if (before.commissionRate !== p.commissionRate || before.rateScope !== p.rateScope) {
+          for (const lab of labsRepo.all()) {
+            if ((lab.person_id ?? null) !== p.id) continue;
+            const rate =
+              p.rateScope === 'clinic' && lab.commission_rate != null
+                ? lab.commission_rate
+                : p.commissionRate;
+            clinicOwnershipHistoryRepo.record({
+              labId: lab.id,
+              personId: p.id,
+              rate,
+              effectiveFrom: getTodayStr(),
+              actor,
+            });
+          }
+        }
       }
     }
     for (const p of existingRows) {
@@ -203,6 +223,26 @@ export const saveAssignments = (
       // Only write when something changed to avoid needless updates.
       if (lab.person_id !== personId || lab.commission_rate !== rateOverride) {
         labsRepo.update(lab.id, { person_id: personId, commission_rate: rateOverride });
+        /* Ownership changes are dated: a later month must not rewrite what an
+           earlier one earned. The resolved rate is stored with the owner so a
+           partner's later rate change does not repaint this period either. */
+        const owner = personId ? personsRepo.byId(personId) : undefined;
+        const resolvedRate = personId
+          ? owner && owner.rateScope === 'clinic' && rateOverride != null
+            ? rateOverride
+            : owner?.commissionRate ?? 0
+          : 0;
+        try {
+          clinicOwnershipHistoryRepo.record({
+            labId: lab.id,
+            personId,
+            rate: resolvedRate,
+            effectiveFrom: getTodayStr(),
+            actor,
+          });
+        } catch {
+          /* history is a record, not a gate: the assignment already happened */
+        }
         if ((lab.person_id ?? null) !== personId) {
           auditOwnership(actor, 'partner.clinic_owner_changed', lab.id, lab.name,
             { person_id: lab.person_id ?? null, rate: lab.commission_rate ?? null },

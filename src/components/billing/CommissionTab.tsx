@@ -5,6 +5,7 @@ import { recordCommissionExpense, removeCommissionExpense } from '../../services
 import { collectAllPayments } from '../../services/ledgerDomain';
 import { formatPKR } from '../../services/financeDomain';
 import { loadAssignments, loadPersons } from '../../services/persons';
+import { clinicOwnershipHistoryRepo } from '../../db/repos';
 import {
   buildCommission,
   buildMonthPeriods,
@@ -62,6 +63,13 @@ export const CommissionTab: React.FC<Props> = ({ onOpenPartners }) => {
   const canPay = canPost(user, 'payment:record');
   const [persons] = useState(() => loadPersons());
   const [assignments] = useState(() => loadAssignments());
+  const [ownershipHistory] = useState(() => {
+    try {
+      return clinicOwnershipHistoryRepo.all();
+    } catch {
+      return [];
+    }
+  });
   /* Statement periods ARE calendar months now, anchored to the one date that
      says where closing work starts — the month after the newest month-end
      close. The old "month ends on day N" cutoff and "show N periods" count
@@ -101,11 +109,12 @@ export const CommissionTab: React.FC<Props> = ({ onOpenPartners }) => {
         labs,
         persons,
         assignments,
+        ownershipHistory,
         payouts,
         periods,
         personFilter,
       }),
-    [invoices, payments, advancePayments, accountAdjustments, labs, persons, assignments, payouts, periods, personFilter],
+    [invoices, payments, advancePayments, accountAdjustments, labs, persons, assignments, ownershipHistory, payouts, periods, personFilter],
   );
 
   const activeBlocks = useMemo(() => blocks.filter((block) => block.rows.length > 0), [blocks]);

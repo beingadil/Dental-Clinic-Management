@@ -207,6 +207,13 @@ export interface CommissionPeriodBlock {
   };
 }
 
+export interface OwnershipPoint {
+  lab_id: string;
+  person_id: string | null;
+  rate: number;
+  effective_from: string;
+}
+
 export interface CommissionInput {
   invoices: Invoice[];
   payments: PaymentRecord[];
@@ -216,6 +223,8 @@ export interface CommissionInput {
   labs: DentalLab[];
   persons: Person[];
   assignments: Record<string, ClinicAssignment>;
+  /** Dated ownership/rate changes; a period uses the value in force at its end. */
+  ownershipHistory?: OwnershipPoint[];
   payouts: CommissionPayout[];
   periods: CommissionPeriod[];
   /** `'all'` or a person id. */
@@ -255,6 +264,13 @@ export const buildCommission = (input: CommissionInput): CommissionPeriodBlock[]
   const { invoices, payments, advances, refunds, labs, persons, assignments, payouts, periods } = input;
   const filter = input.personFilter && input.personFilter !== 'all' ? input.personFilter : null;
   const labById = new Map(labs.map((lab) => [lab.id, lab]));
+  /* Ownership is dated: sorted once, then read per period. */
+  const historyByLab = new Map<string, OwnershipPoint[]>();
+  for (const point of input.ownershipHistory || []) {
+    if (!historyByLab.has(point.lab_id)) historyByLab.set(point.lab_id, []);
+    historyByLab.get(point.lab_id)!.push(point);
+  }
+  for (const rows of historyByLab.values()) rows.sort((a, b) => a.effective_from.localeCompare(b.effective_from));
 
   const payoutFor = (personId: string | null, periodKey: string): CommissionPayout | null =>
     personId
@@ -262,6 +278,31 @@ export const buildCommission = (input: CommissionInput): CommissionPeriodBlock[]
       : null;
 
   return periods.map((period) => {
+    /* Who owned a clinic on the day this period closed, and at what rate.
+       Dated history wins; a clinic with no history falls back to today's
+       assignment, which is what every clinic had before migration 037. */
+    const ownerAt = (labId: string): { personId: string | null; rate: number } => {
+      const rows = historyByLab.get(labId);
+      if (rows && rows.length) {
+        let chosen: OwnershipPoint | undefined;
+        for (const point of rows) {
+          if (point.effective_from <= period.end) chosen = point;
+          else break;
+        }
+        if (chosen) {
+          const rate = Number(chosen.rate);
+          return {
+            personId: chosen.person_id ?? null,
+            rate: Math.max(0, Math.min(100, Number.isFinite(rate) ? rate : 0)),
+          };
+        }
+      }
+      return {
+        personId: assignments[labId]?.personId ?? null,
+        rate: effectiveRate(labId, persons, assignments),
+      };
+    };
+
     // One pass over the period's invoices and receipts, keyed by clinic.
     const clinics = new Map<string, CommissionClinicRow>();
     const touched = (labId: string, labName?: string): CommissionClinicRow => {
@@ -273,7 +314,7 @@ export const buildCommission = (input: CommissionInput): CommissionPeriodBlock[]
         cases: 0,
         billed: 0,
         collected: 0,
-        rate: effectiveRate(labId, persons, assignments),
+        rate: ownerAt(labId).rate,
         commission: 0,
       };
       clinics.set(labId, row);
@@ -330,8 +371,8 @@ export const buildCommission = (input: CommissionInput): CommissionPeriodBlock[]
     // Group by partner.
     const byPerson = new Map<string, CommissionPersonRow>();
     for (const clinicRow of clinics.values()) {
-      const assignment = assignments[clinicRow.labId];
-      const personId = assignment?.personId ?? null;
+      const owner = ownerAt(clinicRow.labId);
+      const personId = owner.personId;
       const person = personId ? persons.find((p) => p.id === personId) : null;
       const key = person?.id ?? '__unassigned__';
       let row = byPerson.get(key);

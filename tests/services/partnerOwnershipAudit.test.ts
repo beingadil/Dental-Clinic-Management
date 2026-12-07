@@ -11,6 +11,7 @@ const store = vi.hoisted(() => ({
   persons: [] as any[],
   labs: [] as any[],
   logs: [] as any[],
+  history: [] as any[],
   fail: false,
 }));
 
@@ -41,6 +42,9 @@ vi.mock('../../src/db/repos', () => {
     auditRepo: {
       log: (event: any) => { store.logs.push(event); return event; },
     },
+    clinicOwnershipHistoryRepo: {
+      record: (row: any) => { store.history.push(row); },
+    },
   };
 });
 
@@ -64,6 +68,7 @@ beforeEach(() => {
     { id: 'lab-1', name: 'Alpha Clinic', person_id: null, commission_rate: null },
   ];
   store.logs = [];
+  store.history = [];
   store.fail = false;
 });
 

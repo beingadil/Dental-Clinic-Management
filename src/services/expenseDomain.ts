@@ -129,6 +129,24 @@ export const saveExpense = (input: ExpenseInput, actor = 'System'): Expense => {
       recurring: input.recurring ?? before.recurring,
     });
     if (!after) throw new Error('The expense could not be updated.');
+    /* A monthly series stays linked: editing the origin carries the change to
+       the months it generated from this month on. Past months are history and
+       are never rewritten. */
+    if (before.recurring === 'monthly' && !before.recurringFromId) {
+      const currentMonth = new Date().toISOString().slice(0, 7);
+      for (const child of expensesRepo.all().filter((e) => e.recurringFromId === before.id && e.date.slice(0, 7) >= currentMonth)) {
+        expensesRepo.update(child.id, {
+          description: after.description,
+          categoryId: after.categoryId,
+          categoryName: after.categoryName,
+          amount: after.amount,
+          paymentMethod: after.paymentMethod,
+          clinicId: after.clinicId,
+          clinicName: after.clinicName,
+          notes: after.notes,
+        });
+      }
+    }
     audit(actor, 'expense.updated', after.id, after.description, snapshot(before), snapshot(after));
     return after;
   }
@@ -160,6 +178,14 @@ export const deleteExpense = (id: string, actor = 'System'): boolean => {
     throw new Error('This expense came from a commission payout: reopen the payout instead.');
   }
   expensesRepo.delete(id);
+  /* Deleting a series stops it going forward: its generated months from this
+     one on are removed with it. Past months stay - they were real costs. */
+  if (before.recurring === 'monthly' && !before.recurringFromId) {
+    const currentMonth = new Date().toISOString().slice(0, 7);
+    for (const child of expensesRepo.all().filter((e) => e.recurringFromId === before.id && e.date.slice(0, 7) >= currentMonth)) {
+      expensesRepo.delete(child.id);
+    }
+  }
   audit(actor, 'expense.deleted', id, before.description, snapshot(before), undefined);
   return true;
 };
