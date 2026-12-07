@@ -1,0 +1,402 @@
+/**
+ * Material 3 navigation for the app shell's sidebar.
+ *
+ * The rail follows the M3 navigation drawer / navigation rail model, built
+ * from the app's own `ds-*` semantic roles (the Material colour roles map onto
+ * them: surface-container -> `--ds-surface-sunken`, on-surface -> `--ds-ink`,
+ * on-surface-variant -> `--ds-ink-soft` / `--ds-muted`, secondary-container ->
+ * `--ds-accent-soft`, on-secondary-container -> `--ds-accent-strong`).
+ *
+ * What changed from the glass rail, and why:
+ * - ONE active signal. M3 marks the selected destination with a single
+ *   indicator (a pill behind the icon in the rail, the row in the drawer), not
+ *   a plate plus a bar plus a tint. The old frosted capsule is gone: Material is
+ *   not a liquid-glass system, and a solid tonal indicator carries the state in
+ *   grayscale and in screenshots.
+ * - Solid surfaces. Rows are transparent until hovered/selected; the rail
+ *   itself is the surface, with no per-row borders, shadows or gradients.
+ * - Type roles instead of sizes that happen to fit: the destination is
+ *   label-large (14/500), a child destination label-medium (13/500), a group
+ *   header label-medium at the muted role.
+ * - The rail keeps its geometry: 56px destination rows, a 32px indicator in
+ *   the collapsed rail, and 48px minimum targets throughout.
+ */
+
+.m3-nav {
+  color: var(--ds-ink-soft);
+}
+
+/* ── Header: brand lockup + window controls ─────────────────────────────── */
+
+.m3-nav__header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 12px 12px 8px;
+}
+
+.m3-nav__brand {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  min-width: 0;
+  padding: 4px;
+  border-radius: 12px;
+  text-align: left;
+  cursor: pointer;
+  transition: background-color 160ms ease;
+}
+
+.m3-nav__brand:hover {
+  background-color: color-mix(in srgb, var(--ds-ink) 6%, transparent);
+}
+
+.m3-nav__brand:focus-visible {
+  outline: 2px solid var(--ds-accent);
+  outline-offset: 2px;
+}
+
+.m3-nav__brand-name {
+  display: block;
+  font-size: 14px;
+  line-height: 20px;
+  font-weight: 600;
+  letter-spacing: -0.01em;
+  color: var(--ds-ink);
+}
+
+.m3-nav__brand-tagline {
+  display: block;
+  font-size: 11px;
+  line-height: 16px;
+  font-weight: 500;
+  color: var(--ds-muted);
+}
+
+/* M3 icon button: 40px target, full-round state layer, no permanent fill. */
+.m3-iconbtn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 40px;
+  height: 40px;
+  flex-shrink: 0;
+  border-radius: 999px;
+  color: var(--ds-ink-soft);
+  cursor: pointer;
+  transition: background-color 160ms ease, color 160ms ease;
+}
+
+.m3-iconbtn:hover {
+  background-color: color-mix(in srgb, var(--ds-ink) 8%, transparent);
+  color: var(--ds-ink);
+}
+
+.m3-iconbtn:focus-visible {
+  outline: 2px solid var(--ds-accent);
+  outline-offset: 2px;
+}
+
+/* ── Groups ──────────────────────────────────────────────────────────────── */
+
+.m3-nav__group {
+  padding: 8px 12px 0;
+}
+
+.m3-nav__group-label {
+  padding: 0 16px 4px;
+  font-size: 12px;
+  line-height: 16px;
+  font-weight: 600;
+  letter-spacing: 0.01em;
+  color: var(--ds-muted);
+}
+
+/* ── Destinations ────────────────────────────────────────────────────────── */
+
+.m3-nav__item {
+  position: relative;
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  width: 100%;
+  min-height: 48px;
+  margin: 2px 0;
+  padding: 4px 16px;
+  border-radius: 999px;
+  font-size: 14px;
+  line-height: 20px;
+  font-weight: 500;
+  color: var(--ds-ink-soft);
+  text-align: left;
+  cursor: pointer;
+  transition: background-color 160ms ease, color 160ms ease;
+}
+
+.m3-nav__item:hover {
+  background-color: color-mix(in srgb, var(--ds-ink) 8%, transparent);
+  color: var(--ds-ink);
+}
+
+/* The one active signal: a tonal indicator (secondary-container). */
+.m3-nav__item[data-active='true'] {
+  background-color: var(--ds-accent-soft);
+  color: var(--ds-accent-strong);
+  font-weight: 600;
+}
+
+.m3-nav__item:focus-visible {
+  outline: 2px solid var(--ds-accent);
+  outline-offset: 2px;
+}
+
+.m3-nav__item:disabled {
+  opacity: 0.4;
+  cursor: not-allowed;
+}
+
+.m3-nav__item:disabled:hover {
+  background-color: transparent;
+  color: var(--ds-ink-soft);
+}
+
+.m3-nav__icon {
+  width: 20px;
+  height: 20px;
+  flex-shrink: 0;
+}
+
+.m3-nav__item[data-active='true'] .m3-nav__icon {
+  color: var(--ds-accent-strong);
+}
+
+.m3-nav__icon--child {
+  width: 16px;
+  height: 16px;
+}
+
+.m3-nav__label {
+  min-width: 0;
+  flex: 1;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.m3-nav__chevron {
+  width: 16px;
+  height: 16px;
+  flex-shrink: 0;
+  transition: transform 200ms cubic-bezier(0.2, 0, 0, 1);
+}
+
+.m3-nav__chevron[data-open='true'] {
+  transform: rotate(180deg);
+}
+
+/* ── Badges: a count chip, not a sticker ─────────────────────────────────── */
+
+.m3-nav__badge {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 18px;
+  height: 18px;
+  padding: 0 5px;
+  border-radius: 9px;
+  font-family: var(--ds-numeric, inherit);
+  font-size: 10px;
+  font-weight: 700;
+  font-variant-numeric: tabular-nums;
+}
+
+.m3-nav__badge[data-tone='warn'] {
+  background: var(--ds-warn-soft);
+  color: var(--ds-warn-ink);
+}
+
+.m3-nav__badge[data-tone='risk'] {
+  background: var(--ds-risk-soft);
+  color: var(--ds-risk-ink);
+}
+
+.m3-nav__badge[data-tone='neutral'] {
+  background: color-mix(in srgb, var(--ds-ink) 8%, transparent);
+  color: var(--ds-ink-soft);
+}
+
+/* ── Child destinations ─────────────────────────────────────────────────── */
+
+.m3-nav__children {
+  margin: 2px 0 4px 16px;
+  padding-left: 12px;
+  border-left: 1px solid var(--ds-line);
+}
+
+.m3-nav__child {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  width: 100%;
+  min-height: 40px;
+  margin: 1px 0;
+  padding: 4px 12px;
+  border-radius: 999px;
+  font-size: 13px;
+  line-height: 18px;
+  font-weight: 500;
+  color: var(--ds-ink-soft);
+  text-align: left;
+  cursor: pointer;
+  transition: background-color 160ms ease, color 160ms ease;
+}
+
+.m3-nav__child:hover {
+  background-color: color-mix(in srgb, var(--ds-ink) 8%, transparent);
+  color: var(--ds-ink);
+}
+
+.m3-nav__child[data-active='true'] {
+  background-color: var(--ds-accent-soft);
+  color: var(--ds-accent-strong);
+  font-weight: 600;
+}
+
+.m3-nav__child:focus-visible {
+  outline: 2px solid var(--ds-accent);
+  outline-offset: 2px;
+}
+
+.m3-nav__child:disabled {
+  opacity: 0.4;
+  cursor: not-allowed;
+}
+
+/* ── Collapsed rail: the indicator wraps the icon only ───────────────────── */
+
+.m3-nav[data-collapsed='true'] .m3-nav__header {
+  flex-direction: column;
+  justify-content: center;
+  gap: 8px;
+  padding: 12px 8px 8px;
+}
+
+.m3-nav[data-collapsed='true'] .m3-nav__group {
+  padding: 8px 0 0;
+}
+
+.m3-nav[data-collapsed='true'] .m3-nav__group-label {
+  display: none;
+}
+
+.m3-nav[data-collapsed='true'] .m3-nav__item {
+  justify-content: center;
+  gap: 0;
+  padding: 4px 0;
+}
+
+/* The row's own indicator moves into a 56x32 pill around the icon. */
+.m3-nav[data-collapsed='true'] .m3-nav__item[data-active='true'] {
+  background-color: transparent;
+  color: var(--ds-accent-strong);
+}
+
+.m3-nav__indicator {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+  border-radius: 999px;
+  transition: background-color 160ms ease;
+}
+
+.m3-nav[data-collapsed='true'] .m3-nav__indicator {
+  width: 56px;
+  height: 32px;
+}
+
+.m3-nav[data-collapsed='true'] .m3-nav__item[data-active='true'] .m3-nav__indicator {
+  background-color: var(--ds-accent-soft);
+}
+
+.m3-nav[data-collapsed='true'] .m3-nav__label,
+.m3-nav[data-collapsed='true'] .m3-nav__chevron,
+.m3-nav[data-collapsed='true'] .m3-nav__badge {
+  display: none;
+}
+
+/* Collapsed counts become a dot on the indicator, like an M3 badge. */
+.m3-nav__dot {
+  position: absolute;
+  top: 8px;
+  right: calc(50% - 18px);
+  width: 6px;
+  height: 6px;
+  border-radius: 999px;
+  pointer-events: none;
+}
+
+.m3-nav__dot[data-tone='warn'] { background: var(--ds-warn); }
+.m3-nav__dot[data-tone='risk'] { background: var(--ds-risk); }
+.m3-nav__dot[data-tone='neutral'] { background: var(--ds-accent); }
+
+/* ── Footer ─────────────────────────────────────────────────────────────── */
+
+.m3-nav__footer {
+  flex-shrink: 0;
+  border-top: 1px solid var(--ds-line);
+  padding: 12px 16px;
+}
+
+.m3-nav__footer-meta {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  font-size: 10px;
+  line-height: 14px;
+  font-weight: 600;
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+  color: var(--ds-muted);
+}
+
+.m3-nav__version {
+  font-family: var(--ds-numeric, inherit);
+  font-variant-numeric: tabular-nums;
+  letter-spacing: 0;
+  text-transform: none;
+}
+
+/* ── Floating rail on desktop ────────────────────────────────────────────── */
+
+/* The rail is a detached pane, inset from the window edge and rounded -
+   M3 elevation level 1 for a surface that overlaps the page, not a glass
+   treatment (the fill stays the solid rail surface). Mobile keeps the
+   full-bleed drawer: a floating pane inside a phone viewport spends its
+   margins on nothing. Unlayered, so it wins over the `h-screen` utility. */
+@media (min-width: 1024px) {
+  .m3-nav {
+    margin: 12px 0 12px 12px;
+    height: calc(100dvh - 24px);
+    border-radius: 24px;
+    border-right: 1px solid var(--ds-line);
+    box-shadow:
+      0 1px 2px rgba(0, 0, 0, 0.1),
+      0 4px 12px rgba(0, 0, 0, 0.08);
+  }
+}
+
+/* ── Motion ─────────────────────────────────────────────────────────────── */
+
+@media (prefers-reduced-motion: reduce) {
+  .m3-nav__item,
+  .m3-nav__child,
+  .m3-nav__brand,
+  .m3-nav__indicator,
+  .m3-nav__chevron,
+  .m3-iconbtn {
+    transition: none !important;
+  }
+}
