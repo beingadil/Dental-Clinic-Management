@@ -236,6 +236,64 @@ export const buildEscalationAlerts = (
     });
 };
 
+/** Prefixes of the machine-generated alert families (the reminder sweeps). */
+const SWEEP_PREFIX = ['notif-overdue-', 'notif-unpaid-', 'notif-escalation-'];
+
+/** Default retained history. Unread rows are always kept (see below). */
+export const MAX_NOTIFICATIONS = 200;
+
+/**
+ * Reconciles the stored notification list with the data it describes.
+ *
+ * The sweeps only ever PREPEND: when an overdue case was delivered or an
+ * invoice was paid, its alert stayed forever. The list therefore grew with the
+ * database - every row is synced on each save - and the inbox filled with
+ * "Payment Due" rows for money already received. This removes exactly the
+ * machine alerts whose cause is gone, never a human-authored one, and caps the
+ * read history.
+ *
+ * Returns the SAME array when nothing changes, so the effect that calls it
+ * does not force a database sync on every case edit.
+ */
+export const pruneResolvedAlerts = (
+  prev: AppNotification[],
+  opts: {
+    /** Cases still in play (not delivered/cancelled). */
+    liveCaseIds: ReadonlySet<string>;
+    /** Invoices with a balance still to chase (not voided). */
+    chaseableInvoiceIds: ReadonlySet<string>;
+    max?: number;
+  },
+): AppNotification[] => {
+  const max = opts.max ?? MAX_NOTIFICATIONS;
+  const isUnread = (n: AppNotification) => !n.is_read && !n.read;
+  const isStale = (n: AppNotification): boolean => {
+    const id = n.id || '';
+    if (id.startsWith(SWEEP_PREFIX[0])) return !!n.case_id && !opts.liveCaseIds.has(n.case_id);
+    if (id.startsWith(SWEEP_PREFIX[1]) || id.startsWith(SWEEP_PREFIX[2])) {
+      return !!n.invoice_id && !opts.chaseableInvoiceIds.has(n.invoice_id);
+    }
+    return false;
+  };
+
+  let next = (prev || []).filter((n) => !isStale(n));
+
+  if (next.length > max) {
+    /* Keep every unread row, then the newest of the rest (the list is
+       newest-first) until the cap is reached. A cap that dropped unread
+       reminders would silently lose work. */
+    const keep = new Set<string>();
+    next.forEach((n) => { if (isUnread(n)) keep.add(n.id); });
+    for (const n of next) {
+      if (keep.size >= max) break;
+      keep.add(n.id);
+    }
+    next = next.filter((n) => keep.has(n.id));
+  }
+
+  return next.length === (prev || []).length ? prev : next;
+};
+
 /**
  * Append-only prepending helper shared by every caller: keeps the existing
  * dedupe-inside-the-updater discipline (a duplicate id aborts the whole SQLite

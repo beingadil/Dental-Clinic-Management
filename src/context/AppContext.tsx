@@ -40,6 +40,7 @@ import {
   buildPaymentJournal,
   buildAdjustmentJournal,
   deriveInvoiceStatus,
+  invoiceBalanceDue,
   invoiceJournalDescription,
 } from '../services/financeDomain';
 import { invoicesCopiedFromCase } from '../services/invoiceCaseSync';
@@ -90,6 +91,7 @@ import {
   buildEscalationAlerts,
   buildAdjustmentNotification,
   prependUniqueNotifications,
+  pruneResolvedAlerts,
 } from '../services/notificationDomain';
 import { dbRows, dbMirror } from './hooks/domainState';
 import { isDatabaseReady } from '../db/core';
@@ -965,12 +967,21 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   // Computed Values
   const todayStr = getTodayStr();
   
-  const unreadCount = (notifications || []).filter((n) => !n.is_read && !n.is_archived).length;
+  /* Memoised: these are O(rows) and the provider re-renders on every state
+     change anywhere in the app, not just when their inputs move. */
+  const unreadCount = useMemo(
+    () => (notifications || []).filter((n) => !n.is_read && !n.is_archived).length,
+    [notifications],
+  );
 
-  const overdueCount = (cases || []).filter((c) => {
-    if (!c || c.status === 'delivered' || c.status === 'cancelled') return false;
-    return (c.delivery_date || '') < todayStr;
-  }).length;
+  const overdueCount = useMemo(
+    () =>
+      (cases || []).filter((c) => {
+        if (!c || c.status === 'delivered' || c.status === 'cancelled') return false;
+        return (c.delivery_date || '') < todayStr;
+      }).length,
+    [cases, todayStr],
+  );
 
   // D1 — Settings → Notifications announces a cadence change; bumping a counter
   // re-runs both sweeps below so the new cadence applies at once.
@@ -1030,6 +1041,25 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       setNotifications((prev) => prependUniqueNotifications(prev, alerts));
     }
   }, [invoices, todayStr, notifConfigRev]);
+
+  // Reconciliation: the sweeps above only ADD, so an alert whose cause is
+  // gone (case delivered, invoice paid) used to live forever - growing the
+  // synced database and filling the inbox with stale reminders. This removes
+  // exactly the machine alerts that no longer apply and caps the history.
+  // Same array when nothing changed, so no useless sync is triggered.
+  useEffect(() => {
+    const liveCaseIds = new Set(
+      (cases || [])
+        .filter((c) => c.status !== 'delivered' && c.status !== 'cancelled')
+        .map((c) => c.id),
+    );
+    const chaseableInvoiceIds = new Set(
+      (invoices || [])
+        .filter((i) => invoiceBalanceDue(i) > 0 && i.status_v2 !== 'voided')
+        .map((i) => i.id),
+    );
+    setNotifications((prev) => pruneResolvedAlerts(prev, { liveCaseIds, chaseableInvoiceIds }));
+  }, [cases, invoices]);
 
   // Fourth sweep: JARVIS WATCH RULES — "tell me when Mir Dental crosses 100k".
   // The rule is stored once by voice and read here on the same cadence as the
