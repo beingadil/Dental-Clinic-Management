@@ -142,6 +142,17 @@ export const sessionsRepo = {
       [token, now()]
     );
   },
+  /** Every live session a user holds, newest first (Settings → Account). */
+  forUser(userId: string): { token: string; user_id: string; created_at: string; expires_at: string }[] {
+    return requireEngine().all(
+      'SELECT * FROM sessions WHERE user_id = ? AND expires_at > ? ORDER BY created_at DESC',
+      [userId, now()]
+    );
+  },
+  /** Slides a session's expiry forward after real activity. */
+  touch(token: string, expiresAt: string): void {
+    requireEngine().run('UPDATE sessions SET expires_at = ? WHERE token = ?', [expiresAt, token]);
+  },
   delete(token: string): void {
     requireEngine().run('DELETE FROM sessions WHERE token = ?', [token]);
   },

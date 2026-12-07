@@ -400,37 +400,47 @@ function randomToken(bytes = 16): string {
   return Array.from(buf, (b) => b.toString(16).padStart(2, '0')).join('');
 }
 
-// Safe LocalStorage Reader Helper to prevent uncaught runtime JSON crashes
-function safeGetJSON<T>(key: string, fallback: T): T {
+/**
+ * The session token lives in localStorage for a remembered login (survives
+ * closing the app) and in sessionStorage otherwise (dies with the window).
+ * Reads check both, and a write always clears the other store so one token
+ * never exists twice.
+ */
+const SESSION_TOKEN_KEY = 'dsw_session_token';
+const REMEMBER_SESSION_KEY = 'dsw_remember_session';
+
+function readSessionToken(): string | null {
   try {
-    if (typeof window === 'undefined' || !window.localStorage) return fallback;
-    const saved = localStorage.getItem(key);
-    if (!saved || saved === 'undefined' || saved === 'null') return fallback;
-    const parsed = JSON.parse(saved);
-    return parsed !== null && parsed !== undefined ? parsed : fallback;
-  } catch (e) {
-    console.warn(`Safe parsing fallback triggered for "${key}":`, e);
-    return fallback;
-  }
+    for (const store of [localStorage, sessionStorage]) {
+      const raw = store.getItem(SESSION_TOKEN_KEY);
+      if (!raw || raw === 'undefined' || raw === 'null') continue;
+      return JSON.parse(raw) as string;
+    }
+  } catch { /* storage unavailable */ }
+  return null;
 }
 
-// Safe LocalStorage Writer Helper to prevent quota or access uncaught exceptions
-function safeSetJSON(key: string, value: any): void {
+function writeSessionToken(token: string, persistent: boolean): void {
   try {
-    if (typeof window === 'undefined' || !window.localStorage) return;
-    localStorage.setItem(key, JSON.stringify(value));
-  } catch (e) {
-    console.warn(`Failed to write to localStorage for "${key}":`, e);
-  }
+    const [target, other] = persistent ? [localStorage, sessionStorage] : [sessionStorage, localStorage];
+    other.removeItem(SESSION_TOKEN_KEY);
+    target.setItem(SESSION_TOKEN_KEY, JSON.stringify(token));
+  } catch { /* storage unavailable - the session still works in memory */ }
 }
 
-// Safe LocalStorage Remove Helper
-function safeRemoveItem(key: string): void {
+function clearSessionToken(): void {
   try {
-    if (typeof window === 'undefined' || !window.localStorage) return;
-    localStorage.removeItem(key);
-  } catch (e) {
-    console.warn(`Failed to remove item from localStorage for "${key}":`, e);
+    localStorage.removeItem(SESSION_TOKEN_KEY);
+    sessionStorage.removeItem(SESSION_TOKEN_KEY);
+  } catch { /* storage unavailable */ }
+}
+
+/** A login is persistent unless it explicitly said otherwise. */
+function isPersistentSession(): boolean {
+  try {
+    return localStorage.getItem(REMEMBER_SESSION_KEY) !== '0';
+  } catch {
+    return true;
   }
 }
 
@@ -481,7 +491,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     // login screen (never auto-authenticated, never from a cached user object).
     try {
       if (isDatabaseReady()) {
-        const token = safeGetJSON<string | null>('dsw_session_token', null);
+        const token = readSessionToken();
         if (token) {
           const sess = sessionsRepo.findValid(token);
           if (sess) {
@@ -489,7 +499,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
             /* A disabled account must not come back through a 30-day session:
                login checks is_active, restore has to check it too. */
             if (row && !row.is_active) {
-              safeRemoveItem('dsw_session_token');
+              clearSessionToken();
             } else if (row) {
               const safe = { ...row } as any;
               delete safe.password_hash;
@@ -506,7 +516,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
               return safe as UserProfile;
             }
           } else {
-            safeRemoveItem('dsw_session_token');
+            clearSessionToken();
           }
         }
       }
@@ -871,7 +881,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     try {
       if (user) {
         sessionsRepo.purgeExpired();
-        let token = safeGetJSON<string | null>('dsw_session_token', null);
+        let token = readSessionToken();
         const valid = token ? sessionsRepo.findValid(token) : undefined;
         if (!valid || valid.user_id !== user.id) {
           if (token) sessionsRepo.delete(token);
@@ -885,19 +895,81 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
           // timezone. See utils/dateUtils.ts for the rule this file otherwise
           // follows.
           sessionsRepo.create(newToken, user.id, new Date(Date.now() + 30 * 86400000).toISOString());
-          safeSetJSON('dsw_session_token', newToken);
+          /* "Remember me" decides where the token lives: localStorage keeps
+             the session across app restarts, sessionStorage ends it when the
+             window closes. It used to only remember the username. */
+          writeSessionToken(newToken, isPersistentSession());
         }
       } else {
-        const token = safeGetJSON<string | null>('dsw_session_token', null);
+        const token = readSessionToken();
         if (token) {
           sessionsRepo.delete(token);
-          safeRemoveItem('dsw_session_token');
+          clearSessionToken();
         }
       }
     } catch (e) {
       // eslint-disable-next-line no-console
       console.warn('[session] persist failed:', e);
     }
+  }, [user]);
+
+  /* Live session enforcement and sliding expiry.
+   *
+   * The token used to be checked only at boot and when `user` changed, so a
+   * session revoked elsewhere (a privilege change deletes every row) or one
+   * that expired while the app stayed open kept working until a reload.
+   * Re-checking on window focus / tab visibility and every five minutes
+   * closes that gap; an invalid or foreign token signs the operator out.
+   *
+   * Activity slides the 30-day window forward (at most once an hour), because
+   * the window is meant to be "30 days unused", not "30 days since login".
+   */
+  useEffect(() => {
+    if (!user || !isDatabaseReady()) return;
+    const tokenOf = () => readSessionToken();
+    let lastRenew = 0;
+    const renew = () => {
+      const token = tokenOf();
+      if (!token) return;
+      const nowMs = Date.now();
+      if (nowMs - lastRenew < 60 * 60 * 1000) return;
+      lastRenew = nowMs;
+      try {
+        sessionsRepo.touch(token, new Date(nowMs + 30 * 86400000).toISOString());
+      } catch { /* a failed touch only shortens the window */ }
+    };
+    const enforce = () => {
+      const token = tokenOf();
+      if (!token) {
+        setUser(null);
+        return;
+      }
+      let sess: { user_id: string } | undefined;
+      try {
+        sess = sessionsRepo.findValid(token);
+      } catch {
+        return; // a database hiccup is not proof of logout
+      }
+      if (!sess || sess.user_id !== user.id) {
+        clearSessionToken();
+        setUser(null);
+      }
+    };
+    const onVisible = () => {
+      if (document.visibilityState === 'visible') enforce();
+    };
+    const activity = () => renew();
+    const events = ['mousedown', 'keydown', 'touchstart', 'wheel'];
+    events.forEach((e) => window.addEventListener(e, activity, { passive: true }));
+    window.addEventListener('focus', enforce);
+    document.addEventListener('visibilitychange', onVisible);
+    const timer = window.setInterval(enforce, 5 * 60 * 1000);
+    return () => {
+      events.forEach((e) => window.removeEventListener(e, activity));
+      window.removeEventListener('focus', enforce);
+      document.removeEventListener('visibilitychange', onVisible);
+      window.clearInterval(timer);
+    };
   }, [user]);
 
   // Global Toast

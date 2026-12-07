@@ -2,9 +2,41 @@ import React, { useEffect, useRef, useState } from 'react';
 import { useApp } from '../../context/AppContext';
 import { verifyPassword } from '../../db/crypto';
 import { usersRepo, auditRepo } from '../../db/repos';
+import { nextBackoff, type BackoffState } from '../../context/hooks/loginBackoff';
 
 /** Idle window before the lock screen appears. */
 const IDLE_MS = 15 * 60 * 1000;
+
+/**
+ * Session flag for the lock. sessionStorage, not localStorage: a lock belongs
+ * to this window, and it has to survive a reload in it (the reload used to
+ * bypass the overlay entirely) without locking every other tab.
+ */
+const LOCK_FLAG = 'dsw_locked';
+
+const readLockFlag = (): boolean => {
+  try {
+    return sessionStorage.getItem(LOCK_FLAG) === '1';
+  } catch {
+    return false;
+  }
+};
+
+const writeLockFlag = (locked: boolean): void => {
+  try {
+    if (locked) sessionStorage.setItem(LOCK_FLAG, '1');
+    else sessionStorage.removeItem(LOCK_FLAG);
+  } catch {
+    /* storage unavailable - the lock still holds for this render */
+  }
+};
+
+/**
+ * Unlock failures follow the same doubling policy as login (see
+ * loginBackoff). Kept module-level so remounting the overlay cannot reset the
+ * penalty, and keyed by user so one operator's failures never lock another out.
+ */
+const unlockBackoff = new Map<string, BackoffState>();
 
 /**
  * Lock screen (RBAC v2). After 15 minutes of inactivity the app is covered
@@ -15,10 +47,12 @@ const IDLE_MS = 15 * 60 * 1000;
  */
 export const LockScreen: React.FC = () => {
   const { user } = useApp();
-  const [locked, setLocked] = useState(false);
+  const [locked, setLocked] = useState<boolean>(() => readLockFlag());
   const [password, setPassword] = useState('');
   const [error, setError] = useState<string | null>(null);
   const [checking, setChecking] = useState(false);
+  const [blockedUntil, setBlockedUntil] = useState(0);
+  const [, setTick] = useState(0);
   const timerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
 
   // Idle detection — only while signed in and unlocked.
@@ -27,7 +61,10 @@ export const LockScreen: React.FC = () => {
     const reset = () => {
       if (timerRef.current) clearTimeout(timerRef.current);
       if (locked) return;
-      timerRef.current = setTimeout(() => setLocked(true), IDLE_MS);
+      timerRef.current = setTimeout(() => {
+        setLocked(true);
+        writeLockFlag(true);
+      }, IDLE_MS);
     };
     const events = ['mousemove', 'mousedown', 'keydown', 'touchstart', 'scroll', 'wheel'];
     events.forEach((e) => window.addEventListener(e, reset, { passive: true }));
@@ -38,6 +75,15 @@ export const LockScreen: React.FC = () => {
     };
   }, [user, locked]);
 
+  // A signed-out app has nothing to lock, and a stale flag would lock the
+  // next operator in.
+  useEffect(() => {
+    if (!user) {
+      setLocked(false);
+      writeLockFlag(false);
+    }
+  }, [user]);
+
   // Reset the form whenever the lock engages.
   useEffect(() => {
     if (locked) {
@@ -46,16 +92,30 @@ export const LockScreen: React.FC = () => {
     }
   }, [locked]);
 
+  // The backoff is a deadline: re-render once a second so the countdown and
+  // the disabled button actually move without the operator having to type.
+  const waitSec = Math.max(0, Math.ceil((blockedUntil - Date.now()) / 1000));
+  useEffect(() => {
+    if (blockedUntil <= Date.now()) return;
+    const iv = setInterval(() => setTick((n) => n + 1), 1000);
+    return () => clearInterval(iv);
+  }, [blockedUntil]);
+
   if (!user || !locked) return null;
 
   const handleUnlock = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!password) return;
+    if (waitSec > 0) return;
     setChecking(true);
     setError(null);
     try {
       const row = usersRepo.byId(user.id);
       if (!row || !(await verifyPassword(password, row.password_hash))) {
+        const prev = unlockBackoff.get(user.id) ?? { count: 0, lastFail: 0, until: 0 };
+        const next = nextBackoff(prev, Date.now());
+        unlockBackoff.set(user.id, next);
+        setBlockedUntil(next.until);
         setError('Incorrect password.');
         try {
           auditRepo.log({
@@ -78,7 +138,10 @@ export const LockScreen: React.FC = () => {
           entity_ref: user.username,
         });
       } catch { /* audit is best-effort */ }
+      unlockBackoff.delete(user.id);
+      setBlockedUntil(0);
       setLocked(false);
+      writeLockFlag(false);
       setPassword('');
     } finally {
       setChecking(false);
@@ -106,12 +169,17 @@ export const LockScreen: React.FC = () => {
           className="w-full p-2.5 bg-slate-50 border border-slate-200 rounded-xl font-medium focus:bg-white"
         />
         {error && <p className="text-xs text-rose-600 font-semibold">{error}</p>}
+        {waitSec > 0 && (
+          <p className="text-xs text-amber-700 font-semibold">
+            Too many failed attempts. Try again in {waitSec}s.
+          </p>
+        )}
         <button
           type="submit"
-          disabled={checking || !password}
+          disabled={checking || !password || waitSec > 0}
           className="w-full py-2.5 ds-glass-pill disabled:opacity-50 font-bold text-xs cursor-pointer"
         >
-          {checking ? 'Checking…' : 'Unlock'}
+          {checking ? 'Checking…' : waitSec > 0 ? `Locked (${waitSec}s)` : 'Unlock'}
         </button>
       </form>
     </div>

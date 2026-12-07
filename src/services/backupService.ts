@@ -283,6 +283,14 @@ export async function applyRestoredBytes(
   // marked it dirty, so nothing was ever saved and nothing survived a restart.
   installAutoPersistence(engine);
 
+  // A restored database carries the sessions of the machine it was backed up
+  // from. They are meaningless here (their tokens live in that machine's
+  // storage) and keeping them would resurrect logins nobody on this machine
+  // can see or revoke: clear them so the restored database starts signed out.
+  try { engine.run('DELETE FROM sessions'); } catch { /* table absent in old payload */ }
+  try { localStorage.removeItem('dsw_session_token'); } catch { /* storage unavailable */ }
+  try { sessionStorage.removeItem('dsw_session_token'); } catch { /* storage unavailable */ }
+
   const persisted = await persistEngineNow(engine);
   if (!persisted) {
     if (previous) {
