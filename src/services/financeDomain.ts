@@ -21,8 +21,13 @@ export const ACCOUNT_CODES = {
 };
 
 export const formatPKR = (amount: number): string => {
-  const safe = isNaN(amount) ? 0 : Math.round(amount);
-  return `PKR ${safe.toLocaleString('en-US')}`;
+  /* Two decimals ONLY when the amount carries paisa. Rounding every figure to
+     the rupee made a statement's printed rows fail to add up to its printed
+     closing - each row was rounded on its own - and disagreed with the same
+     statement's PDF, which prints 2dp. Whole-rupee figures stay clean. */
+  const safe = isNaN(amount) ? 0 : Math.round((amount + Number.EPSILON) * 100) / 100;
+  const hasPaisa = Math.abs(safe - Math.round(safe)) >= 0.005;
+  return `PKR ${safe.toLocaleString('en-US', hasPaisa ? { minimumFractionDigits: 2, maximumFractionDigits: 2 } : undefined)}`;
 };
 
 /**

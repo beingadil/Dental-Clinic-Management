@@ -2057,8 +2057,9 @@ const deleteLab = (id: string) => {
             if (a.id === preferredInvoiceId) return -1;
             if (b.id === preferredInvoiceId) return 1;
           }
-          const da = a.issue_date || a.created_at || '';
-          const db = b.issue_date || b.created_at || '';
+          // Booking day first - issue_date is rewritten to the delivery date.
+          const da = a.created_at || a.issue_date || '';
+          const db = b.created_at || b.issue_date || '';
           if (da !== db) return da < db ? 1 : -1;
           return (b.invoice_number || '').localeCompare(a.invoice_number || '');
         });

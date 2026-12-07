@@ -30,8 +30,11 @@ export interface AttributedAdjustment {
 }
 
 const oldestFirst = (a: Invoice, b: Invoice): number => {
-  const da = a.issue_date || a.created_at || '';
-  const db = b.issue_date || b.created_at || '';
+  /* Booking day first, like invoiceOrder.businessDayOf: issue_date is
+     rewritten to the delivery date on case edits, which reorders FIFO
+     attribution against invoices it never touched. */
+  const da = a.created_at || a.issue_date || '';
+  const db = b.created_at || b.issue_date || '';
   if (da !== db) return da < db ? -1 : 1;
   return (a.invoice_number || '').localeCompare(b.invoice_number || '');
 };

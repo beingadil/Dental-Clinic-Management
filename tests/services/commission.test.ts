@@ -181,7 +181,9 @@ describe('buildCommission — what is paid on', () => {
 
   it('ignores money and invoices outside the period', () => {
     const block = run({
-      invoices: [invoice({ issue_date: '2026-10-06' })],
+      // Booking day (created_at) is what decides the period now, so an
+      // outside-period invoice carries both dates outside it.
+      invoices: [invoice({ issue_date: '2026-10-06', created_at: '2026-10-06 09:00' })],
       payments: [payment({ payment_date: '2026-10-05' }), payment({ id: 'late', payment_date: '2026-10-06' })],
     });
     expect(block.rows[0]).toMatchObject({ cases: 0, billed: 0, collected: 40000 });

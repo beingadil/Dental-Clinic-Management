@@ -151,7 +151,9 @@ export const openInvoicesFor = (
     .map((invoice) => ({
       id: invoice.id,
       invoiceNumber: invoice.invoice_number,
-      date: dayOf(invoice.issue_date) || dayOf(invoice.created_at),
+      // Booking day first: issue_date is rewritten to the delivery date, which
+      // would sort a September invoice after a November one.
+      date: dayOf(invoice.created_at) || dayOf(invoice.issue_date),
       dueDate: invoice.due_date,
       balance: roundMoney(invoiceBalanceDue(invoice)),
     }))

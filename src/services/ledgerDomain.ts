@@ -353,16 +353,32 @@ export const buildLabFinancialSummary = (input: {
 }): LabFinancialSummary => {
   const { labId, invoices, advancePayments, accountAdjustments, labs } = input;
 
-  const labInvs = (invoices || []).filter((i) => i.lab_id === labId);
+  /* Voided invoices are excluded here exactly as the ledger engine excludes
+     them, so the summary and the rows it summarizes agree. */
+  const labInvs = (invoices || []).filter((i) => i.lab_id === labId && i.status_v2 !== 'voided');
   const total_invoiced = labInvs.reduce((sum, inv) => sum + inv.final_amount, 0);
   const total_paid = labInvs.reduce((sum, inv) => sum + (inv.amount_paid || 0), 0);
 
   const clinicAdvances = (advancePayments || []).filter((a) => a.lab_id === labId);
   const total_advance_received = clinicAdvances.reduce((sum, a) => sum + a.amount, 0);
-  const advance_balance = clinicAdvances.reduce((sum, a) => sum + a.remaining_amount, 0);
+  /* `remaining_amount` is optional on older advance rows; without the
+     fallback the whole summary became NaN for those clinics. */
+  const advance_balance = clinicAdvances.reduce(
+    (sum, a) =>
+      sum +
+      (typeof a.remaining_amount === 'number'
+        ? a.remaining_amount
+        : Math.max(0, (a.amount || 0) - (a.allocated_amount || 0))),
+    0,
+  );
 
   const clinicAdjs = (accountAdjustments || []).filter((a) => a.lab_id === labId);
-  const total_credit_notes = clinicAdjs.filter((a) => a.type === 'credit_note').reduce((sum, a) => sum + a.amount, 0);
+  /* Write-offs reduce the receivable like a credit note, so they belong in the
+     subtrahend below - leaving them out made the summary ignore them while the
+     ledger rows posted them. */
+  const total_credit_notes = clinicAdjs
+    .filter((a) => a.type === 'credit_note' || a.type === 'write_off')
+    .reduce((sum, a) => sum + a.amount, 0);
   const total_debit_adjustments = clinicAdjs.filter((a) => a.type === 'debit_adjustment' || a.type === 'refund').reduce((sum, a) => sum + a.amount, 0);
 
   /* The opening balance is money the clinic already owed (debit) or that we
@@ -501,6 +517,13 @@ export const buildLedgerEntries = (input: {
 
     // 1. Invoices -> Debit ...
     targetInvoices.forEach((inv) => {
+      /* A voided invoice is nothing receivable - every other surface
+         (statements, notifications, reconciliation, the void flow itself)
+         already excludes it, and posting its full amount made the ledger
+         the one place that still charged the clinic for it. The whole
+         document is skipped, payments included, matching the void flow,
+         which removes the row (and its payment slices) outright. */
+      if (inv.status_v2 === 'voided') return;
       const invDate = inv.created_at || getTodayStr();
       const parsedTime = new Date(invDate).getTime();
       const invTime = isNaN(parsedTime) ? Date.now() : parsedTime;
@@ -686,7 +709,12 @@ export const buildLedgerEntries = (input: {
 
     // 4. Account Adjustments (Credit notes, Debit surcharges, Refunds)
     targetAdjustments.forEach((adj, adjIdx) => {
-      const isCreditNote = adj.type === 'credit_note';
+      /* A write-off is a CREDIT: the receivable is given up, exactly as the
+         journal builder (financeDomain) and the invoice balance already treat
+         it. It used to fall through to the debit branch and was described as
+         a refund, so the General Ledger showed a clinic owing MORE after a
+         bad debt was written off. */
+      const isCreditNote = adj.type === 'credit_note' || adj.type === 'write_off';
       const isDebit = adj.type === 'debit_adjustment';
       const adjDate = adj.date || adj.created_at || getTodayStr();
       // Business date first: credit notes file at their adjustment date.
@@ -702,11 +730,14 @@ export const buildLedgerEntries = (input: {
         entry_type: adj.type,
         reference_id: adj.id,
         reference_number: adj.adjustment_number || `ADJ-${adjIdx + 1}`,
-        description: isCreditNote
-          ? `Credit Note: ${adj.reason || 'Discount'}`
-          : isDebit
-          ? `Debit Adjustment: ${adj.reason || 'Surcharge'}`
-          : `Refund to Clinic: ${adj.reason || 'Refund'}`,
+        description:
+          adj.type === 'write_off'
+            ? `Write-off: ${adj.reason || 'Bad debt'}`
+            : isCreditNote
+              ? `Credit Note: ${adj.reason || 'Discount'}`
+              : isDebit
+                ? `Debit Adjustment: ${adj.reason || 'Surcharge'}`
+                : `Refund to Clinic: ${adj.reason || 'Refund'}`,
         debit: isCreditNote ? 0 : adjAmt,
         credit: isCreditNote ? adjAmt : 0,
         attachments_count: (adj.attachments || []).length,

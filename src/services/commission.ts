@@ -258,7 +258,7 @@ export const buildCommission = (input: CommissionInput): CommissionPeriodBlock[]
     };
 
     for (const invoice of invoices) {
-      const day = dayOf(invoice.issue_date || invoice.created_at);
+      const day = dayOf(invoice.created_at || invoice.issue_date);
       if (!inPeriod(day, period)) continue;
       const row = touched(invoice.lab_id, invoice.lab_name);
       row.cases += 1;

@@ -72,7 +72,8 @@ export function computePerformance(input: {
   const reworkRate =
     completed.length > 0 ? Math.round((reworkEvents / completed.length) * 1000) / 10 : null;
 
-  const monthInvoices = invoices.filter((i) => inMonth(i.issue_date || i.created_at, monthPrefix));
+  // Booking day first, matching the Revenue panel's window rule.
+  const monthInvoices = invoices.filter((i) => inMonth(i.created_at || i.issue_date, monthPrefix));
   const monthBilled = monthInvoices.reduce((s, i) => s + i.final_amount, 0);
   const revenuePerCase =
     monthCompleted.length > 0 ? Math.round(monthBilled / monthCompleted.length) : null;

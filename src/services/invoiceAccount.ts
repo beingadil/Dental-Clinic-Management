@@ -212,7 +212,9 @@ const buildPostings = (input: {
 
   (accountAdjustments || []).forEach((adjustment) => {
     if (adjustment.lab_id !== labId) return;
-    const isCredit = adjustment.type === 'credit_note';
+    // A write-off is a credit (the receivable is given up), like the ledger
+    // engine and the journal builder already treat it.
+    const isCredit = adjustment.type === 'credit_note' || adjustment.type === 'write_off';
     postings.push({
       day: adjustmentDayOf(adjustment),
       debit: isCredit ? 0 : adjustment.amount || 0,

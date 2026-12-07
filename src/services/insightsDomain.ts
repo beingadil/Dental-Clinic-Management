@@ -214,7 +214,9 @@ function caseDate(c: DentalCase): number {
 }
 
 function invoiceDate(inv: Invoice): number {
-  const d = toLocalDate(inv.issue_date || inv.created_at);
+  // Booking day first, like the ledger: issue_date is rewritten to the
+  // delivery date on case edits.
+  const d = toLocalDate(inv.created_at || inv.issue_date);
   return d ? d.getTime() : 0;
 }
 

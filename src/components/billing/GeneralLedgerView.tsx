@@ -647,7 +647,10 @@ export const GeneralLedgerView: React.FC<GeneralLedgerViewProps> = ({ lockedClin
             label: 'Clinic',
             value: lockedClinicId
               ? (labs.find((l) => l.id === lockedClinicId)?.name ?? 'This clinic')
-              : selectedClinic?.name ?? 'All clinics',
+              /* There is no consolidated mode: with no clinic the ledger is
+                 empty and the preview asks for one. "All clinics" promised a
+                 total the screen cannot show. */
+              : selectedClinic?.name ?? 'No clinic',
           },
           { label: 'Period', value: startDate === endDate ? startDate : `${startDate} → ${endDate}` },
           { label: 'Entries', value: String(reportRows.length) },
@@ -1152,7 +1155,9 @@ export const GeneralLedgerView: React.FC<GeneralLedgerViewProps> = ({ lockedClin
                 </span>
               </div>
               <span className="font-mono text-lg font-bold tracking-tight text-slate-900">
-                {formatPKR(summary.closingBalance)} {summary.closingBalance > 0 ? 'Dr' : summary.closingBalance < 0 ? 'Cr' : ''}
+                {/* Magnitude + suffix, never "PKR -5,000 Cr". */}
+                {formatPKR(Math.abs(summary.closingBalance))}{' '}
+                {summary.closingBalance > 0 ? 'Dr' : summary.closingBalance < 0 ? 'Cr' : ''}
               </span>
             </div>
           </div>

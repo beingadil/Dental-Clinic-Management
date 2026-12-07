@@ -287,7 +287,11 @@ describe('buildMonthlyStatements', () => {
       accountAdjustments: [],
       labs: lamps,
     }).find((b) => b.month === '2026-10')!;
-    expect(row(oct, 'lab-saad').opening_balance).toBe(0);
+    // The 41,000 is a brought-forward OPENING, not a period movement - it used
+    // to print under Debit Adj. because the opening entry is dated inside the
+    // window (the clinic's created_at).
+    expect(row(oct, 'lab-saad').opening_balance).toBe(41000);
+    expect(row(oct, 'lab-saad').debit_adjustments).toBe(0);
     expect(row(oct, 'lab-saad').billed).toBe(15000);
     // The exact general ledger closing balance, not the month's activity.
     expect(row(oct, 'lab-saad').closing_balance).toBe(56000);

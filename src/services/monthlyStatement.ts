@@ -268,7 +268,20 @@ export const buildMonthlyStatements = (input: {
     });
   });
 
+  /* Opening balances are brought forward wherever their row is dated: they
+     are the clinic's starting position, not a movement of the month they
+     happen to fall in. Kept out of the movement buckets and seeded into the
+     running balance below, while the month row still lists the clinic. */
+  const openingCarried = new Map<string, number>();
   postings.forEach((entry) => {
+    if (entry.entry_type === 'opening_balance') {
+      openingCarried.set(
+        entry.lab_id,
+        (openingCarried.get(entry.lab_id) || 0) + entry.debit - entry.credit,
+      );
+      bucket(monthKey(entry.date), entry.lab_id, entry.lab_name);
+      return;
+    }
     const flow = bucket(monthKey(entry.date), entry.lab_id, entry.lab_name);
     if (entry.debit > 0 && entry.credit === 0) {
       // Invoices, debit adjustments and refunds: debits to the receivable.
@@ -301,6 +314,10 @@ export const buildMonthlyStatements = (input: {
   // memos, so they are net-neutral and correctly absent from these flows.
   const ordered = Array.from(months.keys()).sort();
   const running = new Map<string, { closing: number; advance_credit: number }>();
+  // The first month opens on the carried opening balance, not on zero.
+  openingCarried.forEach((value, labId) => {
+    running.set(labId, { closing: roundMoney(value), advance_credit: 0 });
+  });
   const blocks: MonthlyStatementBlock[] = [];
 
   ordered.forEach((month) => {
@@ -697,6 +714,15 @@ export const rangeStatement = (
   const priorDeposits = new Map<string, number>();
 
   postings.forEach((entry) => {
+    /* An opening balance is brought forward wherever its row is dated - it is
+       the starting position, not a movement of the window. */
+    if (entry.entry_type === 'opening_balance') {
+      priorClosing.set(
+        entry.lab_id,
+        (priorClosing.get(entry.lab_id) || 0) + entry.debit - entry.credit,
+      );
+      return;
+    }
     const day = dayOf(entry.date);
     if (!inWindow(day)) {
       if (!beforeWindow(day)) return; // after the window: irrelevant to it

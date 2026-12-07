@@ -269,7 +269,10 @@ export const BillingReportsView: React.FC<BillingReportsViewProps> = ({
       partialWindow
         ? rangeStatement(
             { invoices, advancePayments, accountAdjustments, labs },
-            { from: reportFrom, to: reportTo, clinics: scopeClinics, exclude: excludedLabIds },
+            /* Effective, not raw: the person filter's exclusions live there.
+               Passing the raw ticks made the day-exact statement list every
+               partner's clinic while the scope chip said "1 of N". */
+            { from: reportFrom, to: reportTo, clinics: scopeClinics, exclude: effectiveExcludedLabIds },
           )
         : windowMonthlyStatements(visibleBlocks, {
             from: reportFrom,
@@ -283,7 +286,7 @@ export const BillingReportsView: React.FC<BillingReportsViewProps> = ({
       accountAdjustments,
       labs,
       scopeClinics,
-      excludedLabIds,
+      effectiveExcludedLabIds,
       visibleBlocks,
       reportFrom,
       reportTo,

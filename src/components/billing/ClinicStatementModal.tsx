@@ -98,6 +98,13 @@ export const ClinicStatementModal: React.FC<ClinicStatementModalProps> = ({
      balance and the two figures could not be reconciled by hand. */
   const openingBalance = useMemo(() => {
     if (!period) return 0;
+    /* No ledger at all: the summary balance is the clinic's whole position,
+       so it is brought FORWARD. Printing it only as a closing figure left
+       "Opening 0 · Debits 0 · Credits 0 · Closing 37,000" with nothing on the
+       sheet explaining the difference. */
+    if (rawLedger.length === 0) {
+      return roundMoney(financialSummary?.net_balance ?? financialSummary?.netOutstanding ?? 0);
+    }
     const from = period.start.getTime();
     // rawLedger is newest-first, so the first row older than the window wins.
     for (const entry of rawLedger) {
@@ -105,7 +112,7 @@ export const ClinicStatementModal: React.FC<ClinicStatementModalProps> = ({
       if (!isNaN(t) && t < from) return roundMoney(entry.running_balance || 0);
     }
     return 0;
-  }, [rawLedger, period]);
+  }, [rawLedger, period, financialSummary]);
 
   const closingBalance = useMemo(() => {
     const fromLedger = (() => {
@@ -300,11 +307,11 @@ export const ClinicStatementModal: React.FC<ClinicStatementModalProps> = ({
                 <span className="font-mono font-semibold text-slate-900">{formatPKR(openingBalance)}</span>
               </div>
               <div className="flex justify-between text-slate-600">
-                <span>Period Debits (Invoiced):</span>
+                <span>Period Debits:</span>
                 <span className="font-mono font-semibold text-slate-900">{formatPKR(totalDebits)}</span>
               </div>
               <div className="flex justify-between text-slate-600">
-                <span>Period Credits (Settled):</span>
+                <span>Period Credits:</span>
                 <span className="font-mono font-semibold text-emerald-700">{formatPKR(totalCredits)}</span>
               </div>
               <div className="border-t border-indigo-200 pt-1.5 flex justify-between text-slate-700 font-semibold text-[11px]">
@@ -396,8 +403,13 @@ export const ClinicStatementModal: React.FC<ClinicStatementModalProps> = ({
               </tbody>
               <tfoot>
                 <tr className="bg-slate-50 border-t-2 border-slate-300 font-bold font-mono">
+                  {/* Every column shows what it is headed as: the balance
+                      column carries the closing running balance (the card
+                      above already names the Remaining Due figure), and the
+                      opening is stated here so opening + debits − credits
+                      reconciles by eye. */}
                   <td colSpan={5} className="px-3.5 py-2.5 text-right font-sans text-slate-700">
-                    Statement Totals — Closing {formatPKR(closingBalance).replace('PKR ', '')}
+                    Statement Totals — Opening {formatPKR(openingBalance).replace('PKR ', '')}
                   </td>
                   <td className="px-3.5 py-2.5 text-right text-slate-900">
                     {formatPKR(totalDebits).replace('PKR ', '')}
@@ -405,8 +417,8 @@ export const ClinicStatementModal: React.FC<ClinicStatementModalProps> = ({
                   <td className="px-3.5 py-2.5 text-right text-emerald-700">
                     {formatPKR(totalCredits).replace('PKR ', '')}
                   </td>
-                  <td className="px-3.5 py-2.5 text-right text-amber-700">
-                    {formatPKR(remainingDue).replace('PKR ', '')}
+                  <td className="px-3.5 py-2.5 text-right text-slate-900">
+                    {formatPKR(closingBalance).replace('PKR ', '')}
                   </td>
                 </tr>
               </tfoot>
