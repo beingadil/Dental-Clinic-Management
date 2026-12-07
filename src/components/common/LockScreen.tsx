@@ -75,13 +75,12 @@ export const LockScreen: React.FC = () => {
     };
   }, [user, locked]);
 
-  // A signed-out app has nothing to lock, and a stale flag would lock the
-  // next operator in.
+  // A lock only belongs to a signed-in window. When the flag was cleared
+  // elsewhere (logout, a fresh login), drop the overlay with it. This only
+  // acts once a user exists, so the boot frame where `user` is still null
+  // cannot erase a lock that a reload is supposed to restore.
   useEffect(() => {
-    if (!user) {
-      setLocked(false);
-      writeLockFlag(false);
-    }
+    if (user && !readLockFlag()) setLocked(false);
   }, [user]);
 
   // Reset the form whenever the lock engages.

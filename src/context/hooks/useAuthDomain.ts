@@ -286,6 +286,9 @@ export function useAuthDomain(deps: {
     if (authenticatedUser) {
       loginBackoffState.current.delete(cleanInput);
       setUser(authenticatedUser);
+      // A fresh sign-in is never locked: the flag belongs to the previous
+      // operator's window (see LockScreen).
+      try { sessionStorage.removeItem('dsw_locked'); } catch { /* storage unavailable */ }
 
       // Role-based routing
       if (authenticatedUser.role === 'Clinic Entry Manager') {
@@ -318,6 +321,7 @@ export function useAuthDomain(deps: {
     setUser(null);
     localStorage.removeItem('dsw_auth_user');
     localStorage.removeItem('dsw_user');
+    try { sessionStorage.removeItem('dsw_locked'); } catch { /* storage unavailable */ }
   };
 
   const addUser = async (newUser: Omit<UserProfile, 'id' | 'created_at'>): Promise<UserProfile | undefined> => {
