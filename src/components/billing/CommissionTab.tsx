@@ -1,6 +1,7 @@
 import React, { useMemo, useState } from 'react';
 import { useApp } from '../../context/AppContext';
 import { canPost } from '../../services/permissions';
+import { recordCommissionExpense, removeCommissionExpense } from '../../services/expenseDomain';
 import { collectAllPayments } from '../../services/ledgerDomain';
 import { formatPKR } from '../../services/financeDomain';
 import { loadAssignments, loadPersons } from '../../services/persons';
@@ -153,8 +154,9 @@ export const CommissionTab: React.FC<Props> = ({ onOpenPartners }) => {
     const { block, row, mode } = payTarget;
     try {
       const amount = Number(payForm.amount);
+      let payout;
       if (mode === 'topup' && row.payout) {
-        topUpPayout({
+        payout = topUpPayout({
           payout: row.payout,
           additional: amount,
           paidOn: payForm.paidOn,
@@ -163,7 +165,7 @@ export const CommissionTab: React.FC<Props> = ({ onOpenPartners }) => {
           earned: row.commission,
         });
       } else {
-        recordPayout({
+        payout = recordPayout({
           personId,
           personName: row.personName,
           period: block.period,
@@ -177,6 +179,16 @@ export const CommissionTab: React.FC<Props> = ({ onOpenPartners }) => {
           actor: user?.name || 'System',
         });
       }
+      /* The payout is money out: it lands in the expense register in the same
+         action, linked 1:1 so it cannot be expensed twice. */
+      recordCommissionExpense({
+        payoutId: payout.id,
+        amount: payout.amount,
+        date: payForm.paidOn,
+        partnerName: row.personName,
+        periodLabel: block.period.label,
+        actor: user?.name || 'System',
+      });
       setPayouts(loadPayouts());
       setPayTarget(null);
     } catch (error) {
@@ -192,6 +204,9 @@ export const CommissionTab: React.FC<Props> = ({ onOpenPartners }) => {
         actor: user?.name || 'System',
         reason: 'payout_reopened_from_statement',
       });
+      /* The linked expense goes with the payout - it recorded the same money.
+         The audit trail keeps both removals. */
+      removeCommissionExpense(reopenTarget.payout.id, user?.name || 'System');
     } catch {
       // A failed removal leaves the row paid on screen, which is the truth.
     }

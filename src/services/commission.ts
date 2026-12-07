@@ -235,7 +235,7 @@ const inPeriod = (day: string, period: CommissionPeriod) =>
  * credit note or debit adjustment moves no cash at all, and a refund sends
  * money back out, so it subtracts.
  */
-const paymentFactor = (type?: string): number => {
+export const paymentFactor = (type?: string): number => {
   switch (String(type || '')) {
     case 'advance_allocation':
     case 'advance_applied':

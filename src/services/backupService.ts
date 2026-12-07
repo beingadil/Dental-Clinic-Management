@@ -88,7 +88,7 @@ export function looksLikeSqlite(bytes: Uint8Array): boolean {
 const MANIFEST_TABLES = [
   'users', 'labs', 'case_types', 'cases', 'case_notes', 'attachments', 'invoices', 'payments',
   'payment_attachments', 'advance_payments', 'account_adjustments', 'journal_entries', 'notifications',
-  'audit_events', 'saved_vouchers', 'persons', 'commission_payouts',
+  'audit_events', 'saved_vouchers', 'persons', 'commission_payouts', 'expenses', 'expense_categories',
 ] as const;
 
 export async function createBackup(note?: string): Promise<BackupPackage> {

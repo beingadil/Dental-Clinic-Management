@@ -2093,8 +2093,159 @@ export const commissionPayoutsRepo = {
   },
 };
 
-export const auditRepo = {
-  all(): AuditEntry[] {
+// ─────────────────────────────────────────────────────────────── expenses
+
+export interface ExpenseCategoryRow {
+  id: string;
+  name: string;
+  is_system: number;
+  created_at: string;
+}
+
+export interface ExpenseRow {
+  id: string;
+  expense_date: string;
+  category_id?: string | null;
+  category_name?: string | null;
+  description: string;
+  amount: number;
+  payment_method?: string | null;
+  clinic_id?: string | null;
+  clinic_name?: string | null;
+  notes?: string | null;
+  receipt_name?: string | null;
+  receipt_url?: string | null;
+  recurring: string;
+  recurring_from_id?: string | null;
+  commission_payout_id?: string | null;
+  created_by?: string | null;
+  created_at: string;
+  updated_at?: string | null;
+}
+
+const expenseToDomain = (row: ExpenseRow) => ({
+  id: row.id,
+  date: row.expense_date,
+  categoryId: row.category_id ?? null,
+  categoryName: row.category_name ?? null,
+  description: row.description,
+  amount: row.amount,
+  paymentMethod: row.payment_method ?? null,
+  clinicId: row.clinic_id ?? null,
+  clinicName: row.clinic_name ?? null,
+  notes: row.notes ?? null,
+  receiptName: row.receipt_name ?? null,
+  receiptUrl: row.receipt_url ?? null,
+  recurring: (row.recurring as 'none' | 'monthly') ?? 'none',
+  recurringFromId: row.recurring_from_id ?? null,
+  commissionPayoutId: row.commission_payout_id ?? null,
+  createdBy: row.created_by ?? null,
+  createdAt: row.created_at,
+  updatedAt: row.updated_at ?? null,
+});
+
+export type Expense = ReturnType<typeof expenseToDomain>;
+
+export const expenseCategoriesRepo = {
+  all(): { id: string; name: string; isSystem: boolean; createdAt: string }[] {
+    return requireEngine()
+      .all<ExpenseCategoryRow>('SELECT * FROM expense_categories ORDER BY name COLLATE NOCASE')
+      .map((r) => ({ id: r.id, name: r.name, isSystem: !!r.is_system, createdAt: r.created_at }));
+  },
+  byId(id: string) {
+    return this.all().find((c) => c.id === id);
+  },
+  byName(name: string) {
+    return this.all().find((c) => c.name.toLowerCase() === (name || '').trim().toLowerCase());
+  },
+  insert(category: { id?: string; name: string; isSystem?: boolean }): string {
+    const id = category.id || genId('expcat');
+    requireEngine().run(
+      'INSERT INTO expense_categories (id, name, is_system, created_at) VALUES (?, ?, ?, ?)',
+      [id, category.name.trim(), category.isSystem ? 1 : 0, now()],
+    );
+    return id;
+  },
+  rename(id: string, name: string): void {
+    requireEngine().run('UPDATE expense_categories SET name = ? WHERE id = ?', [name.trim(), id]);
+  },
+  delete(id: string): void {
+    requireEngine().run('DELETE FROM expense_categories WHERE id = ?', [id]);
+  },
+};
+
+export const expensesRepo = {
+  all(): Expense[] {
+    return requireEngine()
+      .all<ExpenseRow>('SELECT * FROM expenses ORDER BY expense_date DESC, created_at DESC')
+      .map(expenseToDomain);
+  },
+  byId(id: string): Expense | undefined {
+    const row = requireEngine().get<ExpenseRow>('SELECT * FROM expenses WHERE id = ?', [id]);
+    return row ? expenseToDomain(row) : undefined;
+  },
+  between(from: string, to: string): Expense[] {
+    return requireEngine()
+      .all<ExpenseRow>(
+        'SELECT * FROM expenses WHERE expense_date >= ? AND expense_date <= ? ORDER BY expense_date DESC, created_at DESC',
+        [from, to],
+      )
+      .map(expenseToDomain);
+  },
+  forClinic(clinicId: string): Expense[] {
+    return requireEngine()
+      .all<ExpenseRow>('SELECT * FROM expenses WHERE clinic_id = ? ORDER BY expense_date ASC', [clinicId])
+      .map(expenseToDomain);
+  },
+  byCommissionPayout(payoutId: string): Expense | undefined {
+    const row = requireEngine().get<ExpenseRow>(
+      'SELECT * FROM expenses WHERE commission_payout_id = ?',
+      [payoutId],
+    );
+    return row ? expenseToDomain(row) : undefined;
+  },
+  insert(e: Partial<Expense> & { date: string; description: string; amount: number }): Expense {
+    const id = e.id || genId('exp');
+    requireEngine().run(
+      `INSERT INTO expenses (id, expense_date, category_id, category_name, description, amount, payment_method,
+                             clinic_id, clinic_name, notes, receipt_name, receipt_url, recurring, recurring_from_id,
+                             commission_payout_id, created_by, created_at, updated_at)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+      [id, e.date, e.categoryId ?? null, e.categoryName ?? null, e.description, e.amount,
+       e.paymentMethod ?? null, e.clinicId ?? null, e.clinicName ?? null, e.notes ?? null,
+       e.receiptName ?? null, e.receiptUrl ?? null, e.recurring ?? 'none', e.recurringFromId ?? null,
+       e.commissionPayoutId ?? null, e.createdBy ?? null, e.createdAt ?? now(), now()],
+    );
+    return this.byId(id)!;
+  },
+  update(id: string, patch: Partial<Expense>): Expense | undefined {
+    const map: Record<string, string> = {
+      date: 'expense_date', categoryId: 'category_id', categoryName: 'category_name',
+      description: 'description', amount: 'amount', paymentMethod: 'payment_method',
+      clinicId: 'clinic_id', clinicName: 'clinic_name', notes: 'notes',
+      receiptName: 'receipt_name', receiptUrl: 'receipt_url', recurring: 'recurring',
+    };
+    const sets: string[] = [];
+    const values: any[] = [];
+    for (const [key, column] of Object.entries(map)) {
+      if ((patch as any)[key] !== undefined) {
+        sets.push(`${column} = ?`);
+        values.push((patch as any)[key]);
+      }
+    }
+    if (sets.length) {
+      sets.push('updated_at = ?');
+      values.push(now(), id);
+      requireEngine().run(`UPDATE expenses SET ${sets.join(', ')} WHERE id = ?`, values);
+    }
+    return this.byId(id);
+  },
+  delete(id: string): void {
+    requireEngine().run('DELETE FROM expenses WHERE id = ?', [id]);
+  },
+};
+
+export const auditRepo = {  all(): AuditEntry[] {
     return requireEngine().all<AuditRow>('SELECT * FROM audit_events ORDER BY timestamp DESC').map((r) => ({
       ...r,
       entity_ref: r.entity_ref ?? undefined,

@@ -1901,8 +1901,70 @@ export const MIGRATION_035_INVOICE_PROCEDURE: Migration = {
   ],
 };
 
-export const MIGRATIONS: Migration[] = [
-  MIGRATION_001_INITIAL_SCHEMA,
+/**
+ * 036 - the expense register.
+ *
+ * Expenses were the one side of the books with no home: commission payouts
+ * recorded what was handed to a partner, but rent, salaries, materials and
+ * courier lived nowhere, so the app could say what came in and never what went
+ * out. Categories are a table (editable in the UI) with the shipped set
+ * seeded; `Commission` is seeded for the automatic entry a payout writes.
+ *
+ * `clinic_id` is optional: a lab-wide cost leaves clinic balances alone,
+ * while a cost tagged to a clinic posts to that clinic's ledger.
+ * `commission_payout_id` is UNIQUE (partial) so one payout can never be
+ * expensed twice; `recurring_from_id` records which earlier expense a
+ * monthly repeat was generated from.
+ */
+export const MIGRATION_036_EXPENSES: Migration = {
+  version: 36,
+  name: 'expenses',
+  statements: [
+    `CREATE TABLE expense_categories (
+      id TEXT PRIMARY KEY,
+      name TEXT NOT NULL UNIQUE COLLATE NOCASE,
+      is_system INTEGER NOT NULL DEFAULT 0 CHECK (is_system IN (0,1)),
+      created_at TEXT NOT NULL
+    )`,
+    `CREATE TABLE expenses (
+      id TEXT PRIMARY KEY,
+      expense_date TEXT NOT NULL,
+      category_id TEXT REFERENCES expense_categories(id) ON DELETE SET NULL,
+      category_name TEXT,
+      description TEXT NOT NULL,
+      amount REAL NOT NULL CHECK (amount >= 0),
+      payment_method TEXT,
+      clinic_id TEXT REFERENCES labs(id) ON DELETE SET NULL,
+      clinic_name TEXT,
+      notes TEXT,
+      receipt_name TEXT,
+      receipt_url TEXT,
+      recurring TEXT NOT NULL DEFAULT 'none' CHECK (recurring IN ('none','monthly')),
+      recurring_from_id TEXT,
+      commission_payout_id TEXT,
+      created_by TEXT,
+      created_at TEXT NOT NULL,
+      updated_at TEXT
+    )`,
+    `CREATE UNIQUE INDEX idx_expenses_commission ON expenses(commission_payout_id) WHERE commission_payout_id IS NOT NULL`,
+    `CREATE INDEX idx_expenses_date ON expenses(expense_date)`,
+    `CREATE INDEX idx_expenses_clinic ON expenses(clinic_id)`,
+    `INSERT OR IGNORE INTO expense_categories (id, name, is_system, created_at) VALUES
+      ('expcat-rent', 'Rent', 1, '2026-01-01'),
+      ('expcat-utilities', 'Utilities', 1, '2026-01-01'),
+      ('expcat-salaries', 'Salaries', 1, '2026-01-01'),
+      ('expcat-materials', 'Materials', 1, '2026-01-01'),
+      ('expcat-courier', 'Courier', 1, '2026-01-01'),
+      ('expcat-commission', 'Commission', 1, '2026-01-01'),
+      ('expcat-marketing', 'Marketing', 1, '2026-01-01'),
+      ('expcat-equipment', 'Equipment', 1, '2026-01-01'),
+      ('expcat-tax', 'Tax', 1, '2026-01-01'),
+      ('expcat-other', 'Other', 1, '2026-01-01')`,
+    `INSERT OR REPLACE INTO app_meta (key, value) VALUES ('schema_version', '36')`,
+  ],
+};
+
+export const MIGRATIONS: Migration[] = [  MIGRATION_001_INITIAL_SCHEMA,
   MIGRATION_002_PRAGMAS_AND_FTS,
   MIGRATION_003_DEMO_FIXTURES,
   MIGRATION_004_APP_VERSION,
@@ -1937,6 +1999,7 @@ export const MIGRATIONS: Migration[] = [
   MIGRATION_033_COMMISSION_PAYOUTS,
   MIGRATION_034_CREDIT_NOTE_ALLOCATIONS,
   MIGRATION_035_INVOICE_PROCEDURE,
+  MIGRATION_036_EXPENSES,
 ];
 
 /**
