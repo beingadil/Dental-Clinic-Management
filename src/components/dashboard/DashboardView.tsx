@@ -78,22 +78,9 @@ const [pendingShade, setPendingShade] = React.useState<string | null>(null);
 
   const todayStr = getTodayStr();
 
-  /* The Revenue panel's window, defaulting to the current calendar month.
-     Owned here because the panel is presentational and the metrics are
-     computed once for the whole board. */
-  const [revenueRange, setRevenueRange] = React.useState(() => {
-    const first = `${todayStr.slice(0, 7)}-01`;
-    const [y, m] = todayStr.split('-').map(Number);
-    const lastDay = new Date(y, m, 0).getDate();
-    return { from: first, to: `${todayStr.slice(0, 7)}-${String(lastDay).padStart(2, '0')}` };
-  });
-
   const metrics = useMemo(
-    () =>
-      computeDashboardMetrics({
-        cases, invoices, payments: allPayments, labs, todayStr, revenueRange,
-      }),
-    [cases, invoices, allPayments, labs, todayStr, revenueRange]
+    () => computeDashboardMetrics({ cases, invoices, payments: allPayments, labs, todayStr }),
+    [cases, invoices, allPayments, labs, todayStr]
   );
 
   const openCase = (id: string) => {
@@ -243,12 +230,7 @@ const [pendingShade, setPendingShade] = React.useState<string | null>(null);
       />
     ),
     revenue: (
-      <RevenueCollections
-        revenue={metrics.revenue}
-        range={revenueRange}
-        onRangeChange={(from, to) => setRevenueRange({ from, to })}
-        onInvoices={() => setCurrentView('billing')}
-      />
+      <RevenueCollections revenue={metrics.revenue} onInvoices={() => setCurrentView('billing')} />
     ),
     atRisk: (
       <CasesAtRisk

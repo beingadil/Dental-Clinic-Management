@@ -166,6 +166,20 @@ describe('computeRevenue', () => {
     expect(revenue.momPct).toBeNull();
   });
 
+  it('defaults to the current calendar month when no range is given', () => {
+    const revenue = computeRevenue(
+      base({
+        invoices: [
+          makeInvoice({ created_at: `${TODAY} 10:00`, final_amount: 1000 }),
+          makeInvoice({ created_at: '2026-09-14 10:00', final_amount: 4000 }),
+        ],
+      }),
+    );
+    expect(revenue.from).toBe('2026-10-01');
+    expect(revenue.to).toBe('2026-10-31');
+    expect(revenue.billed).toBe(1000);
+  });
+
   it('scopes every money line to the picked range', () => {
     const revenue = computeRevenue(
       base({

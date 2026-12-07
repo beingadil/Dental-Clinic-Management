@@ -56,7 +56,6 @@ import {
   type WorkflowStage,
 } from './dashboardMetrics';
 import { formatTimeAgo } from '../../utils/dateUtils';
-import { DatePickerRange } from '../common/DatePickerRange';
 import type { QueueId } from './CaseQueueModal';
 
 /* ── tone maps ────────────────────────────────────────────────────────── */
@@ -950,11 +949,8 @@ const RevenueChart: React.FC<{ series: { label: string; value: number }[] }> = (
 
 export const RevenueCollections: React.FC<{
   revenue: RevenueSummary;
-  /** The window the operator picked; default current month, owned by the view. */
-  range: { from: string; to: string };
-  onRangeChange: (from: string, to: string) => void;
   onInvoices: () => void;
-}> = ({ revenue, range, onRangeChange, onInvoices }) => {
+}> = ({ revenue, onInvoices }) => {
   const empty = revenue.billed === 0;
 
   // Shares are computed from the three parts, so they always sum to 100% even
@@ -973,12 +969,12 @@ export const RevenueCollections: React.FC<{
     <section className="ds-panel ds-enter" data-purpose="revenue-collections">
       <PanelHead icon={DollarSign} tone="pos" title="Revenue & Collections" />
 
-      {/* A real picker, not the old decorative "This Month" chip. The range
-          scopes every money line below it - billed, collected, outstanding,
-          overdue and their percentages - so the three can never mix periods. */}
-      <div className="mt-3">
-        <DatePickerRange from={range.from} to={range.to} onChange={onRangeChange} fullWidth />
-      </div>
+      {/* Fixed to the current month: every money line below (billed,
+          collected, outstanding, overdue and their percentages) shares this
+          one window, so the three can never mix periods. */}
+      <p className="mt-3 text-[11px] text-ds-body">
+        This month · {revenue.from} → {revenue.to}
+      </p>
 
       {empty ? (
         <Empty

@@ -417,8 +417,13 @@ const MONTHS = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', '
 
 export function computeRevenue(input: MetricsInput, points = 6): RevenueSummary {
   const today = input.todayStr ?? getTodayStr();
-  const from = input.revenueRange?.from || '';
-  const to = input.revenueRange?.to || '';
+  /* No range supplied (the dashboard's case) means the CURRENT calendar
+     month - the window is always explicit, never silently a previous month. */
+  const [year, month] = today.split('-').map(Number);
+  const monthStart = `${today.slice(0, 7)}-01`;
+  const monthEnd = `${today.slice(0, 7)}-${String(new Date(year, month, 0).getDate()).padStart(2, '0')}`;
+  const from = input.revenueRange ? input.revenueRange.from || '' : monthStart;
+  const to = input.revenueRange ? input.revenueRange.to || '' : monthEnd;
   const inRange = (day: string) => !!day && (!from || day >= from) && (!to || day <= to);
 
   /* Booking day first, like the ledger and the printed statement. `issue_date`
