@@ -462,9 +462,11 @@ export const personsRepo = {
   },
   delete(id: string): boolean {
     const before = requireEngine().rowCount('persons');
-    requireEngine().run('DELETE FROM persons WHERE id = ?', [id]);
-    // Unassign clinics that pointed at this person.
+    // Release the clinics BEFORE the row goes: the FK's ON DELETE SET NULL
+    // would clear person_id first, so the update would match nothing and the
+    // per-clinic rate override would stay behind.
     requireEngine().run('UPDATE labs SET person_id = NULL, commission_rate = NULL WHERE person_id = ?', [id]);
+    requireEngine().run('DELETE FROM persons WHERE id = ?', [id]);
     return requireEngine().rowCount('persons') < before;
   },
 };

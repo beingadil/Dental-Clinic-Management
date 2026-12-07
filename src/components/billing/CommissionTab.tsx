@@ -1,5 +1,6 @@
 import React, { useMemo, useState } from 'react';
 import { useApp } from '../../context/AppContext';
+import { canPost } from '../../services/permissions';
 import { collectAllPayments } from '../../services/ledgerDomain';
 import { formatPKR } from '../../services/financeDomain';
 import { loadAssignments, loadPersons } from '../../services/persons';
@@ -53,6 +54,10 @@ interface Props {
  */
 export const CommissionTab: React.FC<Props> = ({ onOpenPartners }) => {
   const { invoices, labs, accountAdjustments, user } = useApp();
+  /* Recording or reopening a payout moves money out of the practice, so it is
+     a billing post, not a report read. reports:view (held by the read-only
+     Audit Checker) opens the statement; payment:record decides who can settle it. */
+  const canPay = canPost(user, 'payment:record');
   const [persons] = useState(() => loadPersons());
   const [assignments] = useState(() => loadAssignments());
   /* Statement periods ARE calendar months now, anchored to the one date that
@@ -126,7 +131,7 @@ export const CommissionTab: React.FC<Props> = ({ onOpenPartners }) => {
 
   const submitPayout = () => {
     const personId = payTarget?.row.personId ?? null;
-    if (!payTarget || !personId) return;
+    if (!payTarget || !personId || !canPay) return;
     const { block, row } = payTarget;
     try {
       recordPayout({
@@ -289,14 +294,16 @@ export const CommissionTab: React.FC<Props> = ({ onOpenPartners }) => {
               <StatusChip tone="settled" dot>
                 Paid {row.payout.paidOn}
               </StatusChip>
-              <button
-                type="button"
-                onClick={() => setReopenTarget({ row, payout: row.payout! })}
-                className="inline-flex items-center gap-1 text-[10.5px] font-semibold text-ds-muted hover:text-ds-ink cursor-pointer"
-              >
-                <RotateCcw className="h-3 w-3" aria-hidden />
-                Reopen
-              </button>
+              {canPay && (
+                <button
+                  type="button"
+                  onClick={() => setReopenTarget({ row, payout: row.payout! })}
+                  className="inline-flex items-center gap-1 text-[10.5px] font-semibold text-ds-muted hover:text-ds-ink cursor-pointer"
+                >
+                  <RotateCcw className="h-3 w-3" aria-hidden />
+                  Reopen
+                </button>
+              )}
             </div>
           );
         }
@@ -307,9 +314,15 @@ export const CommissionTab: React.FC<Props> = ({ onOpenPartners }) => {
               const block = blocks.find((candidate) => candidate.period.key === row.periodKey);
               if (block) openPayout(block, row);
             }}
-            disabled={row.commission <= 0}
+            disabled={row.commission <= 0 || !canPay}
             className="ds-glass-pill text-[11px] disabled:opacity-50 disabled:cursor-not-allowed"
-            title={row.commission <= 0 ? 'Nothing collected, so nothing to pay' : undefined}
+            title={
+              !canPay
+                ? 'Your role cannot record payouts'
+                : row.commission <= 0
+                ? 'Nothing collected, so nothing to pay'
+                : undefined
+            }
           >
             <HandCoins className="h-3.5 w-3.5" aria-hidden />
             Mark paid

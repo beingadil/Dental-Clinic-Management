@@ -30,9 +30,11 @@ vi.mock('../../src/services/persons', () => {
     newPersonId: () => 'per_test_1',
     savePersons: (next: any[]) => {
       store.persons = next;
+      return true;
     },
     saveAssignments: (next: Record<string, any>) => {
       store.assignments = next;
+      return true;
     },
     personForLab: (labId: string) => {
       const id = store.assignments[labId]?.personId;
@@ -85,6 +87,7 @@ const app = vi.hoisted(() => ({
   ],
   invoices: [] as any[],
   accountAdjustments: [] as any[],
+  user: { id: 'u1', name: 'Mateen', role: 'Super Admin' } as any,
 }));
 
 vi.mock('../../src/context/AppContext', () => ({
@@ -92,7 +95,8 @@ vi.mock('../../src/context/AppContext', () => ({
     labs: app.labs,
     invoices: app.invoices,
     accountAdjustments: app.accountAdjustments,
-    user: { id: 'u1', name: 'Mateen', role: 'Super Admin' },
+    user: app.user,
+    showToast: () => undefined,
   }),
 }));
 
@@ -119,6 +123,13 @@ const partner = (over: Record<string, unknown> = {}) => ({
   ...over,
 });
 
+const READ_ONLY = {
+  id: 'u2',
+  name: 'Auditor',
+  role: 'Audit Checker',
+  permissions: ['reports:view', 'ledger:view', 'audit:view'],
+} as any;
+
 beforeEach(() => {
   localStorage.clear();
   store.persons = [];
@@ -127,11 +138,21 @@ beforeEach(() => {
   store.logs = [];
   app.invoices = [];
   app.accountAdjustments = [];
+  app.user = { id: 'u1', name: 'Mateen', role: 'Super Admin' };
 });
 
 afterEach(cleanup);
 
 describe('Partners tab', () => {
+  it('a read-only role sees the register but no write controls', () => {
+    app.user = READ_ONLY;
+
+    render(<PartnersTab />);
+
+    expect((screen.getByRole('button', { name: /new partner/i }) as HTMLButtonElement).disabled).toBe(true);
+    expect((screen.getByRole('button', { name: /link a clinic/i }) as HTMLButtonElement).disabled).toBe(true);
+  });
+
   it('explains the register when nothing is set up yet', () => {
     render(<PartnersTab />);
     expect(screen.getByText('No partners yet')).toBeTruthy();
@@ -256,6 +277,31 @@ describe('Partners tab', () => {
 });
 
 describe('Commission tab', () => {
+  it('a read-only role can read the statement but cannot settle it', () => {
+    app.user = READ_ONLY;
+    store.persons = [partner()];
+    store.assignments = { 'lab-1': { personId: 'per-1' } };
+    app.invoices = [
+      {
+        id: 'inv-1',
+        lab_id: 'lab-1',
+        lab_name: 'Alpha Clinic',
+        final_amount: 100000,
+        issue_date: today,
+        created_at: today,
+        payments: [
+          { id: 'p1', invoice_id: 'inv-1', amount: 40000, payment_date: today, payment_type: 'payment', recorded_by: 'T' },
+        ],
+      },
+    ];
+
+    render(<CommissionTab />);
+
+    const table = screen.getByRole('table');
+    const row = within(table).getAllByText('Imran')[0].closest('tr')!;
+    expect((within(row).getByRole('button', { name: /mark paid/i }) as HTMLButtonElement).disabled).toBe(true);
+  });
+
   it('pays on collected money and shows billed beside it', () => {
     store.persons = [partner()];
     store.assignments = { 'lab-1': { personId: 'per-1' } };

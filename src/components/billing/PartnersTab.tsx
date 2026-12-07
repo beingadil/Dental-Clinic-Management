@@ -11,6 +11,7 @@ import {
   type PersonRateScope,
 } from '../../services/persons';
 import { isOwnerPersonId, OWNER_PERSON_ID, OWNER_PERSON_NAME } from '../../services/ownership';
+import { canPost } from '../../services/permissions';
 import { commissionPayoutsRepo } from '../../db/repos';
 import { ConfirmDialog, Field, GlassSelect, Modal, SaveBar, StatusChip } from '../common/ui';
 import { Building2, Link2, Pencil, Plus, Search, Trash2, UserRound } from 'lucide-react';
@@ -44,7 +45,12 @@ import { Building2, Link2, Pencil, Plus, Search, Trash2, UserRound } from 'lucid
  * in the database.
  */
 export const PartnersTab: React.FC = () => {
-  const { labs } = useApp();
+  const { labs, user, showToast } = useApp();
+  /* Ownership and rates decide what a partner is paid, so they are a write
+     action, not a report read. The page-level gate only asks for reports:view
+     (which the read-only Audit Checker role holds); this decides whether the
+     register can be edited. */
+  const canEdit = canPost(user, 'clinic:edit');
   const [persons, setPersons] = useState<Person[]>(() => loadPersons());
   const [saved, setSaved] = useState<Record<string, ClinicAssignment>>(() => loadAssignments());
   const [draft, setDraft] = useState<Record<string, ClinicAssignment>>(() => loadAssignments());
@@ -118,14 +124,20 @@ export const PartnersTab: React.FC = () => {
     const list = persons.some((p) => p.id === next.id)
       ? persons.map((p) => (p.id === next.id ? next : p))
       : [...persons, next];
-    savePersons(list);
+    if (!savePersons(list, user?.name)) {
+      setFormError('Could not save the partner - the database rejected the change.');
+      return;
+    }
     setPersons(list);
     setEditor(null);
   };
 
   const deletePerson = (person: Person) => {
     const nextPersons = persons.filter((p) => p.id !== person.id);
-    savePersons(nextPersons);
+    if (!savePersons(nextPersons, user?.name)) {
+      showToast('Could not delete the partner - the database rejected the change.', 'error');
+      return;
+    }
     setPersons(nextPersons);
     const nextDraft = { ...draft };
     for (const labId of Object.keys(nextDraft)) {
@@ -133,13 +145,16 @@ export const PartnersTab: React.FC = () => {
     }
     setDraft(nextDraft);
     setSaved(nextDraft);
-    saveAssignments(nextDraft);
+    if (!saveAssignments(nextDraft, user?.name)) {
+      showToast('The partner was deleted but its clinics could not be released.', 'error');
+    }
     setDeleteTarget(null);
     if (assignFor === person.id) setAssignFor(null);
   };
 
   // ── assignments (draft)
   const assign = (labId: string, personId: string | null) => {
+    if (!canEdit) return;
     const current = draft[labId] ?? { personId: null };
     if (current.personId === personId) return;
     setDraft({
@@ -153,6 +168,7 @@ export const PartnersTab: React.FC = () => {
   };
 
   const setOverride = (labId: string, value: string) => {
+    if (!canEdit) return;
     const current = draft[labId] ?? { personId: null };
     setDraft({
       ...draft,
@@ -161,7 +177,10 @@ export const PartnersTab: React.FC = () => {
   };
 
   const saveDraft = () => {
-    saveAssignments(draft);
+    if (!saveAssignments(draft, user?.name)) {
+      showToast('Could not save the clinic assignments - the database rejected the change.', 'error');
+      return;
+    }
     setSaved(draft);
   };
 
@@ -176,7 +195,7 @@ export const PartnersTab: React.FC = () => {
    * stays the single source of truth for who owns what.
    */
   const linkClinic = () => {
-    if (!linkValid) return;
+    if (!linkValid || !canEdit) return;
     const next = {
       ...draft,
       [linkForm.labId]: {
@@ -184,7 +203,10 @@ export const PartnersTab: React.FC = () => {
         rateOverride: null,
       },
     };
-    saveAssignments(next);
+    if (!saveAssignments(next, user?.name)) {
+      showToast('Could not link the clinic - the database rejected the change.', 'error');
+      return;
+    }
     setDraft(next);
     setSaved(next);
     setLinkOpen(false);
@@ -234,7 +256,7 @@ export const PartnersTab: React.FC = () => {
             statement pays on collected money.
           </p>
         </div>
-        <button type="button" onClick={openCreate} className="ds-glass-pill text-xs font-bold">
+        <button type="button" onClick={openCreate} disabled={!canEdit} className="ds-glass-pill text-xs font-bold disabled:opacity-50 disabled:cursor-not-allowed">
           <Plus className="h-3.5 w-3.5" aria-hidden />
           New partner
         </button>
@@ -315,14 +337,15 @@ export const PartnersTab: React.FC = () => {
                   </div>
 
                   <div className="flex shrink-0 items-center gap-1.5">
-                    <button type="button" onClick={() => setAssignFor(person.id)} className="ds-glass-pill text-[11px]">
+                    <button type="button" onClick={() => setAssignFor(person.id)} disabled={!canEdit} className="ds-glass-pill text-[11px] disabled:opacity-50 disabled:cursor-not-allowed">
                       <Building2 className="h-3.5 w-3.5" aria-hidden />
                       Clinics
                     </button>
                     <button
                       type="button"
                       onClick={() => openEdit(person)}
-                      className="p-1.5 rounded-lg text-ds-muted hover:bg-ds-sunken hover:text-ds-ink cursor-pointer"
+                      disabled={!canEdit}
+                      className="p-1.5 rounded-lg text-ds-muted hover:bg-ds-sunken hover:text-ds-ink cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed"
                       aria-label={`Edit ${person.name}`}
                     >
                       <Pencil className="h-4 w-4" />
@@ -330,7 +353,8 @@ export const PartnersTab: React.FC = () => {
                     <button
                       type="button"
                       onClick={() => setDeleteTarget(person)}
-                      className="p-1.5 rounded-lg text-ds-risk-ink hover:bg-ds-risk-soft cursor-pointer"
+                      disabled={!canEdit}
+                      className="p-1.5 rounded-lg text-ds-risk-ink hover:bg-ds-risk-soft cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed"
                       aria-label={`Delete ${person.name}`}
                     >
                       <Trash2 className="h-4 w-4" />
@@ -373,7 +397,8 @@ export const PartnersTab: React.FC = () => {
               setLinkForm({ labId: '', personId: '' });
               setLinkOpen(true);
             }}
-            className="ds-glass-pill text-xs font-bold"
+            disabled={!canEdit}
+            className="ds-glass-pill text-xs font-bold disabled:opacity-50 disabled:cursor-not-allowed"
           >
             <Link2 className="h-3.5 w-3.5" aria-hidden />
             Link a clinic
@@ -384,7 +409,7 @@ export const PartnersTab: React.FC = () => {
         <button type="button" onClick={discardDraft} className="ds-glass-pill text-xs">
           Discard
         </button>
-        <button type="button" onClick={saveDraft} className="ds-glass-pill text-xs font-bold">
+        <button type="button" onClick={saveDraft} disabled={!canEdit} className="ds-glass-pill text-xs font-bold disabled:opacity-50 disabled:cursor-not-allowed">
           Save assignments
         </button>
       </SaveBar>
@@ -460,7 +485,7 @@ export const PartnersTab: React.FC = () => {
             <button type="button" onClick={() => setEditor(null)} className="ds-glass-pill text-xs">
               Cancel
             </button>
-            <button type="button" onClick={commitPerson} className="ds-glass-pill text-xs font-bold">
+            <button type="button" onClick={commitPerson} disabled={!canEdit} className="ds-glass-pill text-xs font-bold disabled:opacity-50 disabled:cursor-not-allowed">
               {editor?.person ? 'Save partner' : 'Add partner'}
             </button>
           </div>
@@ -496,6 +521,7 @@ export const PartnersTab: React.FC = () => {
                       <input
                         type="checkbox"
                         checked={mine}
+                        disabled={!canEdit}
                         onChange={() => assign(lab.id, mine ? null : assignmentModalPerson.id)}
                         aria-label={`${mine ? 'Unassign' : 'Assign'} ${lab.name}`}
                       />
@@ -510,6 +536,7 @@ export const PartnersTab: React.FC = () => {
                           min={0}
                           max={100}
                           step={0.5}
+                          disabled={!canEdit}
                           placeholder={String(assignmentModalPerson.commissionRate)}
                           value={draft[lab.id]?.rateOverride ?? ''}
                           onChange={(event) => setOverride(lab.id, event.target.value)}
@@ -615,7 +642,7 @@ export const PartnersTab: React.FC = () => {
             <button
               type="button"
               onClick={linkClinic}
-              disabled={!linkValid}
+              disabled={!linkValid || !canEdit}
               className="ds-glass-pill text-xs font-bold disabled:opacity-50 disabled:cursor-not-allowed"
             >
               Link clinic
