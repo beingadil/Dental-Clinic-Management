@@ -2,6 +2,7 @@ import React, { useEffect, useRef, useState } from 'react';
 import { useApp } from '../../context/AppContext';
 import { verifyPassword } from '../../db/crypto';
 import { usersRepo, auditRepo } from '../../db/repos';
+import { backoffWaitMs, loadBackoff, recordAttempt } from '../../context/hooks/loginBackoff';
 
 /** Idle window before the lock screen appears. */
 const IDLE_MS = 15 * 60 * 1000;
@@ -20,6 +21,10 @@ export const LockScreen: React.FC = () => {
   const [error, setError] = useState<string | null>(null);
   const [checking, setChecking] = useState(false);
   const timerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  /* The same persisted limiter as the login form. This screen had none: the
+     overlay was the only thing between someone at the keyboard and unlimited
+     PBKDF2 guesses against the signed-in user's password. */
+  const attemptsRef = useRef(loadBackoff());
 
   // Idle detection — only while signed in and unlocked.
   useEffect(() => {
@@ -51,12 +56,19 @@ export const LockScreen: React.FC = () => {
   const handleUnlock = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!password) return;
+    const attemptKey = `lock:${user.id}`;
+    const waitMs = backoffWaitMs(attemptsRef.current, attemptKey);
+    if (waitMs > 0) {
+      setError(`Too many attempts — try again in ${Math.ceil(waitMs / 1000)}s.`);
+      return;
+    }
     setChecking(true);
     setError(null);
     try {
       const row = usersRepo.byId(user.id);
       if (!row || !(await verifyPassword(password, row.password_hash))) {
-        setError('Incorrect password.');
+        const lockedMs = recordAttempt(attemptsRef.current, attemptKey, false);
+        setError(lockedMs > 0 ? `Too many attempts — locked for ${Math.ceil(lockedMs / 1000)}s.` : 'Incorrect password.');
         try {
           auditRepo.log({
             actor: user.name,
@@ -78,6 +90,7 @@ export const LockScreen: React.FC = () => {
           entity_ref: user.username,
         });
       } catch { /* audit is best-effort */ }
+      recordAttempt(attemptsRef.current, attemptKey, true);
       setLocked(false);
       setPassword('');
     } finally {

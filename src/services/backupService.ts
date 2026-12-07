@@ -1,4 +1,5 @@
 import { exportDatabaseBytes, getDatabase, isDatabaseReady, setDatabase } from '../db/core';
+import { createScratchEngine } from '../db';
 import { SqliteEngine } from '../db/engine';
 import { MIGRATIONS } from '../db/migrations';
 import { sha256Hex } from '../db/crypto';
@@ -91,8 +92,26 @@ const MANIFEST_TABLES = [
   'audit_events', 'saved_vouchers', 'persons', 'commission_payouts',
 ] as const;
 
+/**
+ * The database bytes with the `sessions` table emptied.
+ *
+ * A backup is a file that travels (USB, email, cloud) and a session token is
+ * a 30-day bearer credential: whoever reads the backup could sign in as its
+ * owner, Super Admin included, without a password. Restoring signs everyone
+ * in again instead. Runs on a scratch copy - the live engine is untouched.
+ */
+async function withoutSessions(bytes: Uint8Array): Promise<Uint8Array> {
+  const scratch = await createScratchEngine(bytes);
+  try {
+    scratch.run('DELETE FROM sessions');
+    return scratch.export();
+  } finally {
+    closeQuietly(scratch);
+  }
+}
+
 export async function createBackup(note?: string): Promise<BackupPackage> {
-  const bytes = exportDatabaseBytes();
+  const bytes = await withoutSessions(exportDatabaseBytes());
   const db = getDatabase();
   const b64 = bytesToB64(bytes);
   const counts: Record<string, number> = {};

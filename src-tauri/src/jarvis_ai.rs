@@ -39,19 +39,113 @@ fn store_path(app: &AppHandle) -> Result<PathBuf, String> {
     Ok(dir.join(STORE_FILE))
 }
 
+/// Magic of an encrypted key file. A file that still starts with `{` is the
+/// legacy plaintext store; it keeps working and is re-encrypted on next write.
+const SEALED_MAGIC: &[u8; 4] = b"JAI1";
+
+/// Encrypt key material for this Windows user account (DPAPI).
+///
+/// The file used to be plaintext JSON: any process running as the same user -
+/// or a copied profile folder - could read the provider keys. DPAPI ties the
+/// ciphertext to the signed-in account, so a copied file is useless elsewhere.
+/// Non-Windows builds keep the plain bytes (the app ships for Windows).
+#[cfg(target_os = "windows")]
+fn protect(bytes: &[u8]) -> Result<Vec<u8>, String> {
+    use windows::Win32::Foundation::{LocalFree, HLOCAL};
+    use windows::Win32::Security::Cryptography::{
+        CryptProtectData, CRYPT_INTEGER_BLOB, CRYPTPROTECT_UI_FORBIDDEN,
+    };
+    let mut input = bytes.to_vec();
+    let data_in = CRYPT_INTEGER_BLOB {
+        cbData: input.len() as u32,
+        pbData: input.as_mut_ptr(),
+    };
+    let mut data_out = CRYPT_INTEGER_BLOB::default();
+    unsafe {
+        CryptProtectData(
+            &data_in,
+            windows::core::PCWSTR::null(),
+            None,
+            None,
+            None,
+            CRYPTPROTECT_UI_FORBIDDEN,
+            &mut data_out,
+        )
+        .map_err(|e| format!("cannot protect the AI key file: {e}"))?;
+        let out = std::slice::from_raw_parts(data_out.pbData, data_out.cbData as usize).to_vec();
+        let _ = LocalFree(Some(HLOCAL(data_out.pbData as *mut _)));
+        Ok(out)
+    }
+}
+
+#[cfg(target_os = "windows")]
+fn unprotect(bytes: &[u8]) -> Result<Vec<u8>, String> {
+    use windows::Win32::Foundation::{LocalFree, HLOCAL};
+    use windows::Win32::Security::Cryptography::{
+        CryptUnprotectData, CRYPT_INTEGER_BLOB, CRYPTPROTECT_UI_FORBIDDEN,
+    };
+    let mut input = bytes.to_vec();
+    let data_in = CRYPT_INTEGER_BLOB {
+        cbData: input.len() as u32,
+        pbData: input.as_mut_ptr(),
+    };
+    let mut data_out = CRYPT_INTEGER_BLOB::default();
+    unsafe {
+        CryptUnprotectData(
+            &data_in,
+            None,
+            None,
+            None,
+            None,
+            CRYPTPROTECT_UI_FORBIDDEN,
+            &mut data_out,
+        )
+        .map_err(|e| format!("cannot read the AI key file: {e}"))?;
+        let out = std::slice::from_raw_parts(data_out.pbData, data_out.cbData as usize).to_vec();
+        let _ = LocalFree(Some(HLOCAL(data_out.pbData as *mut _)));
+        Ok(out)
+    }
+}
+
+#[cfg(not(target_os = "windows"))]
+fn protect(bytes: &[u8]) -> Result<Vec<u8>, String> {
+    Ok(bytes.to_vec())
+}
+
+#[cfg(not(target_os = "windows"))]
+fn unprotect(bytes: &[u8]) -> Result<Vec<u8>, String> {
+    Ok(bytes.to_vec())
+}
+
 fn read_store(app: &AppHandle) -> JarvisAiStore {
-    store_path(app)
-        .ok()
-        .and_then(|p| fs::read_to_string(p).ok())
-        .and_then(|raw| serde_json::from_str::<JarvisAiStore>(&raw).ok())
-        .unwrap_or_default()
+    let Ok(path) = store_path(app) else {
+        return JarvisAiStore::default();
+    };
+    let Ok(raw) = fs::read(&path) else {
+        return JarvisAiStore::default();
+    };
+    let body = if raw.starts_with(SEALED_MAGIC) {
+        match unprotect(&raw[SEALED_MAGIC.len()..]) {
+            Ok(plain) => plain,
+            // Not readable for this user (copied file, other account): the
+            // keys are gone, and the next write replaces the file.
+            Err(_) => return JarvisAiStore::default(),
+        }
+    } else {
+        raw // legacy plaintext JSON
+    };
+    serde_json::from_slice::<JarvisAiStore>(&body).unwrap_or_default()
 }
 
 fn write_store(app: &AppHandle, store: &JarvisAiStore) -> Result<(), String> {
     let path = store_path(app)?;
     let tmp = path.with_extension("json.tmp");
-    let body = serde_json::to_string_pretty(store).map_err(|e| e.to_string())?;
-    fs::write(&tmp, body).map_err(|e| format!("cannot write AI key file: {e}"))?;
+    let body = serde_json::to_vec_pretty(store).map_err(|e| e.to_string())?;
+    let sealed = protect(&body)?;
+    let mut out = Vec::with_capacity(SEALED_MAGIC.len() + sealed.len());
+    out.extend_from_slice(SEALED_MAGIC);
+    out.extend_from_slice(&sealed);
+    fs::write(&tmp, out).map_err(|e| format!("cannot write AI key file: {e}"))?;
     fs::rename(&tmp, &path).map_err(|e| format!("cannot save AI key file: {e}"))
 }
 

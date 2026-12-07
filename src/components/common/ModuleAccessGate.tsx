@@ -10,6 +10,7 @@ import {
   type LockableModuleId,
 } from '../../services/moduleSecurity';
 import { MODULE_ICONS, VIEW_LABELS } from './moduleVisuals';
+import { backoffWaitMs, loadBackoff, recordAttempt } from '../../context/hooks/loginBackoff';
 import { ArrowLeft, LockKeyhole, ShieldCheck } from 'lucide-react';
 
 interface ModuleAccessGateProps {
@@ -56,12 +57,21 @@ export const ModuleAccessGate: React.FC<ModuleAccessGateProps> = ({
   const [error, setError] = useState<string | null>(null);
   const [failedAttempts, setFailedAttempts] = useState(0);
   const [checking, setChecking] = useState(false);
+  /* The same persisted limiter as the login form and the lock screen: the
+     gate used to count failures only to change its error text. */
+  const attemptsRef = React.useRef(loadBackoff());
 
   if (unlocked) return <>{children}</>;
 
   const handleUnlock = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!password || checking) return;
+    const attemptKey = `module:${module}`;
+    const waitMs = backoffWaitMs(attemptsRef.current, attemptKey);
+    if (waitMs > 0) {
+      setError(`Too many attempts — try again in ${Math.ceil(waitMs / 1000)}s.`);
+      return;
+    }
     setChecking(true);
     setError(null);
     try {
@@ -69,7 +79,8 @@ export const ModuleAccessGate: React.FC<ModuleAccessGateProps> = ({
       if (!ok) {
         const attempts = failedAttempts + 1;
         setFailedAttempts(attempts);
-        setError('Incorrect module password.');
+        const lockedMs = recordAttempt(attemptsRef.current, attemptKey, false);
+        setError(lockedMs > 0 ? `Too many attempts — locked for ${Math.ceil(lockedMs / 1000)}s.` : 'Incorrect module password.');
         try {
           auditRepo.log({
             actor: user?.name || 'Unknown',
@@ -92,6 +103,7 @@ export const ModuleAccessGate: React.FC<ModuleAccessGateProps> = ({
             notes: `${viewLabel} unlocked`,
           });
       } catch { /* audit is best-effort */ }
+      recordAttempt(attemptsRef.current, attemptKey, true);
       unlockModule(module);
       setPassword('');
       setError(null);

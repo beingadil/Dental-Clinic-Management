@@ -1,4 +1,5 @@
 import React, { createContext, useContext, useState, useEffect, useMemo, useRef, useCallback } from 'react';
+import { loadBackoff } from './hooks/loginBackoff';
 import { setBackupAuthorizationUser } from '../services/backupService';
 import { canPost, can, deniedTooltip, ROLE_BASELINE, roleBaselineFor, setCustomRoleBaseline } from '../services/permissions';
 import {
@@ -620,7 +621,8 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   };
 
   // Login backoff state (session-only, per username; see login())
-  const loginBackoffState = useRef(new Map<string, { count: number; lastFail: number; until: number }>());
+  /* Loaded from the persisted store: a reload must not reset the lockout. */
+  const loginBackoffState = useRef<Map<string, { count: number; lastFail: number; until: number }>>(loadBackoff());
 
   // Persistent Collections — hydrated from the SQLite mirror at mount.
   // Legacy dsw_* keys are read ONLY by the one-time legacyMigrator; the app's

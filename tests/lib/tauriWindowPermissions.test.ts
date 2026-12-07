@@ -117,9 +117,13 @@ describe('Tauri window permission contract', () => {
    * entry in the CHANGELOG, no comment explaining it. Every added
    * permission must now name the code that needs it.
    */
+  /* `core:default` is deliberately NOT granted: it bundles
+     core:webview:default, which carries the devtools toggle the capability
+     description says was removed. Each core set the app really uses is
+     listed instead. */
   const JUSTIFIED: Record<string, string> = {
-    'core:default': 'baseline Tauri core set (which includes the read-only core:window access)',
     'core:event:default': 'listen/emit for update://progress and window events',
+    'core:window:default': 'read-only window access behind getCurrentWindow()',
     'core:window:allow-destroy': 'close-request flush in persistence.ts',
     'dialog:default': 'native save dialog behind save_file_bytes and PDF export',
   };

@@ -14,7 +14,7 @@ import { getTodayStr } from '../../utils/dateUtils';
 import { hashPassword, needsRehash, verifyPassword } from '../../db/crypto';
 import { INITIAL_USER_PREFERENCES, INITIAL_CASE_TYPES } from '../../data/initialData';
 import { getClinicalSpecs } from '../../services/clinicalSpecsService';
-import { nextBackoff, passwordProblem } from './loginBackoff';
+import { backoffWaitMs, passwordProblem, recordAttempt } from './loginBackoff';
 import { DEFAULT_BRANDING_SETTINGS } from '../../db/defaults';
 
 /**
@@ -192,14 +192,25 @@ export function useAuthDomain(deps: {
   const login = async (usernameOrEmail: string, passwordAttempt: string, rememberMe = false): Promise<boolean> => {
     const cleanInput = usernameOrEmail.trim().toLowerCase();
 
-    // Brute-force backoff: 5 rapid failures per username trigger a 30s
+    /* One bucket per ACCOUNT, however it was typed: 'admin' and
+       'admin@localhost' used to be separate buckets for one user, so
+       alternating identifiers doubled the guesses. The store is persisted,
+       so a reload no longer resets the lockout either. */
+    const backoffKey = (() => {
+      if (!isDatabaseReady()) return `id:${cleanInput}`;
+      const row = cleanInput.includes('@')
+        ? usersRepo.byEmail(cleanInput)
+        : usersRepo.byUsername(cleanInput);
+      return row ? `user:${row.id}` : `id:${cleanInput}`;
+    })();
+
+    // Brute-force backoff: 5 rapid failures per account trigger a 30s
     // enforced wait (doubling, capped). Purely local — the attacker is
     // someone at the keyboard; the goal is making online guessing impractical
     // without locking out the legitimate operator forever.
-    const backoff = loginBackoffState.current.get(cleanInput);
-    if (backoff && backoff.until > Date.now()) {
-      const waitSec = Math.ceil((backoff.until - Date.now()) / 1000);
-      showToast(`Too many failed attempts — try again in ${waitSec}s`, 'error');
+    const waitMs = backoffWaitMs(loginBackoffState.current, backoffKey);
+    if (waitMs > 0) {
+      showToast(`Too many failed attempts — try again in ${Math.ceil(waitMs / 1000)}s`, 'error');
       return false;
     }
 
@@ -303,7 +314,7 @@ export function useAuthDomain(deps: {
     }
 
     if (authenticatedUser) {
-      loginBackoffState.current.delete(cleanInput);
+      recordAttempt(loginBackoffState.current, backoffKey, true);
       setUser(authenticatedUser);
 
       // Role-based routing
@@ -318,17 +329,11 @@ export function useAuthDomain(deps: {
       return true;
     }
 
-    const failed = loginBackoffState.current.get(cleanInput);
-    const nowMs = Date.now();
-    // The policy lives in ./loginBackoff, not inline. It used to be copied
-    // here line for line, which meant the 8 unit tests in loginBackoff.test.ts
-    // were validating a copy of the policy that never ran — the copy could
-    // drift from the tested one without a single test noticing. One
-    // implementation, one test target.
-    const next = nextBackoff(failed ?? { count: 0, lastFail: 0, until: 0 }, nowMs);
-    loginBackoffState.current.set(cleanInput, next);
-    if (next.until) {
-      showToast(`Too many failed attempts — locked for ${Math.ceil((next.until - nowMs) / 1000)}s`, 'error');
+    // The policy lives in ./loginBackoff, not inline: one implementation,
+    // one test target, and now one persisted store shared by every prompt.
+    const lockedMs = recordAttempt(loginBackoffState.current, backoffKey, false);
+    if (lockedMs > 0) {
+      showToast(`Too many failed attempts — locked for ${Math.ceil(lockedMs / 1000)}s`, 'error');
     }
     return false;
   };

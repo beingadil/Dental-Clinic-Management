@@ -53,3 +53,61 @@ export function nextBackoff(
       : 0;
   return { count, lastFail: nowMs, until };
 }
+
+/*
+ * The store the policy runs on, shared by every password prompt: the login
+ * form, the idle lock screen and the module gate.
+ *
+ * It used to be a useRef inside AppContext, so it died on reload (F5 reset the
+ * lockout) and the two other prompts had no limit at all. localStorage is
+ * synchronous, so it is readable BEFORE sign-in and survives a restart.
+ */
+const STORE_KEY = 'dsw_attempt_backoff';
+
+export function loadBackoff(): Map<string, BackoffState> {
+  try {
+    const raw = localStorage.getItem(STORE_KEY);
+    if (!raw) return new Map();
+    const parsed = JSON.parse(raw) as Record<string, BackoffState>;
+    return new Map(
+      Object.entries(parsed).filter(([, v]) => v && typeof v.until === 'number'),
+    );
+  } catch {
+    return new Map();
+  }
+}
+
+export function saveBackoff(map: Map<string, BackoffState>): void {
+  try {
+    localStorage.setItem(STORE_KEY, JSON.stringify(Object.fromEntries(map)));
+  } catch {
+    /* quota or unavailable: the in-memory map still enforces this session */
+  }
+}
+
+/** Milliseconds `key` must still wait, or 0 when it may try now. */
+export const backoffWaitMs = (
+  map: Map<string, BackoffState>,
+  key: string,
+  nowMs = Date.now(),
+): number => {
+  const entry = map.get(key);
+  return entry && entry.until > nowMs ? entry.until - nowMs : 0;
+};
+
+/**
+ * Record one attempt outcome for `key`, persist the store and return the new
+ * wait in milliseconds (0 = may retry now).
+ */
+export function recordAttempt(
+  map: Map<string, BackoffState>,
+  key: string,
+  success: boolean,
+  nowMs = Date.now(),
+): number {
+  const next = nextBackoff(map.get(key) ?? { count: 0, lastFail: 0, until: 0 }, nowMs, success);
+  if (next.count === 0) map.delete(key);
+  else map.set(key, next);
+  saveBackoff(map);
+  return Math.max(0, next.until - nowMs);
+}
