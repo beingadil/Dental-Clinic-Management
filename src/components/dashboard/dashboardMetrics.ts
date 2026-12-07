@@ -32,6 +32,13 @@ export interface MetricsInput {
   labs: DentalLab[];
   /** Local-day YYYY-MM-DD. Injected so tests can freeze the clock. */
   todayStr?: string;
+  /**
+   * The window the Revenue panel covers, from the operator's date picker
+   * ('' = open end). Every money line in that panel is scoped to it; without
+   * it the panel used the calendar month, silently walking back to the last
+   * billed month when the current one was empty.
+   */
+  revenueRange?: { from: string; to: string };
 }
 
 /* ── small shared helpers ─────────────────────────────────────────────── */
@@ -74,9 +81,6 @@ function offsetDay(today: string, days: number): string {
   const dt = new Date(y, m - 1, d + days);
   return `${dt.getFullYear()}-${String(dt.getMonth() + 1).padStart(2, '0')}-${String(dt.getDate()).padStart(2, '0')}`;
 }
-
-const inMonth = (dateStr: string | undefined, monthPrefix: string) =>
-  !!dateStr && dateStr.slice(0, 7) === monthPrefix;
 
 const uniq = <T,>(xs: T[]) => Array.from(new Set(xs));
 
@@ -125,7 +129,6 @@ export function computeKpis(input: MetricsInput): KpiRow {
     (i) => balanceOf(i) > 0 && i.due_date && i.due_date < today
   );
 
-  const dueToday = cases.filter((c) => c.delivery_date === today);
   // "Next" is the soonest open delivery, today first. Sorted by date so the
   // answer is deterministic; ties fall back to case number.
   const nextOpen = [...active]
@@ -139,11 +142,21 @@ export function computeKpis(input: MetricsInput): KpiRow {
   return {
     activeCases: active.length,
     activeDelta: recent - prior,
-    inProduction: cases.filter(isBench).length,
+    /* isActive AND isBench: an archived case keeps its status, so a status-only
+       filter counted it as work still on the bench. */
+    inProduction: cases.filter((c) => isActive(c) && isBench(c)).length,
     inProductionDueToday: cases.filter(
-      (c) => c.delivery_date === today && isBench(c)
+      (c) => c.delivery_date === today && isActive(c) && isBench(c)
     ).length,
-    deliveriesToday: dueToday.length,
+    /* Same rule as Today's Schedule below, so the KPI and the list agree:
+       a cancelled, draft or archived case is not a delivery. */
+    deliveriesToday: cases.filter(
+      (c) =>
+        c.delivery_date === today &&
+        !c.archived_at &&
+        c.status !== 'draft' &&
+        c.status !== 'cancelled'
+    ).length,
     nextDeliveryRef: nextOpen?.case_number ?? null,
     outstanding: invoices.reduce((s, i) => s + balanceOf(i), 0),
     overdueAmount: overdueInvoices.reduce((s, i) => s + balanceOf(i), 0),
@@ -249,8 +262,13 @@ export function computeAttention(input: MetricsInput): AttentionRow[] {
     .sort((a, b) => (a.delivery_date || '').localeCompare(b.delivery_date || ''));
 
   const dueToday = cases.filter((c) => isActive(c) && c.delivery_date === today);
-  const qcPending = cases.filter((c) => c.status === 'qc' || c.status === 'revision');
-  const readyForDispatch = cases.filter((c) => c.status === 'ready');
+  /* Archived cases keep their status - exclude them here like everywhere else
+     in this module, or the attention list asks for work that is already put
+     away. */
+  const qcPending = cases.filter(
+    (c) => !c.archived_at && (c.status === 'qc' || c.status === 'revision')
+  );
+  const readyForDispatch = cases.filter((c) => !c.archived_at && c.status === 'ready');
 
   const refs = (xs: DentalCase[], max = 3) => {
     if (xs.length === 0) return '';
@@ -378,14 +396,9 @@ export interface RevenuePoint {
   value: number;
 }
 export interface RevenueSummary {
-  monthLabel: string;
-  monthPrefix: string;
-  /**
-   * True when the requested month had no billing at all and the panel walked
-   * back to the most recent month that did. The UI says so out loud — the
-   * window is never silently swapped under the user.
-   */
-  isFallbackPeriod: boolean;
+  /** The window the figures cover, as local-day strings ('' = open end). */
+  from: string;
+  to: string;
   billed: number;
   collected: number;
   outstanding: number;
@@ -402,94 +415,84 @@ export interface RevenueSummary {
 
 const MONTHS = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
 
-/** `Oct 2026` for a `YYYY-MM-DD` string. */
-function monthLabel(prefix: string): string {
-  const [y, m] = prefix.split('-').map(Number);
-  return `${MONTHS[m - 1]} ${y}`;
-}
-
 export function computeRevenue(input: MetricsInput, points = 6): RevenueSummary {
   const today = input.todayStr ?? getTodayStr();
-  const currentPrefix = today.slice(0, 7);
+  const from = input.revenueRange?.from || '';
+  const to = input.revenueRange?.to || '';
+  const inRange = (day: string) => !!day && (!from || day >= from) && (!to || day <= to);
 
-  const billedIn = (prefix: string) =>
-    input.invoices
-      .filter((i) => inMonth(i.issue_date || i.created_at, prefix))
-      .reduce((s, i) => s + i.final_amount, 0);
+  /* Booking day first, like the ledger and the printed statement. `issue_date`
+     is rewritten to the delivery date when a case is edited, which used to put
+     an invoice in a different month here than in the ledger. */
+  const invoiceDay = (i: Invoice) => dayOf(i.created_at) || dayOf(i.issue_date);
 
-  // A calendar month can be legitimately empty — cases dated for delivery in
-  // October are often registered in September. Rather than render a dead panel,
-  // walk back to the most recent month that actually had billing, and flag it
-  // so the header can say "last billed month" instead of pretending.
-  let monthPrefix = currentPrefix;
-  let isFallbackPeriod = false;
-  if (billedIn(currentPrefix) === 0) {
-    const prior = uniq(
-      input.invoices
-        .map((i) => (i.issue_date || i.created_at || '').slice(0, 7))
-        .filter((p) => /^\d{4}-\d{2}$/.test(p) && p < currentPrefix)
-    )
-      .sort()
-      .pop();
-    if (prior) {
-      monthPrefix = prior;
-      isFallbackPeriod = true;
-    }
-  }
+  const rangeInvoices = input.invoices.filter((i) => inRange(invoiceDay(i)));
+  const billed = rangeInvoices.reduce((s, i) => s + i.final_amount, 0);
 
-  const monthInvoices = input.invoices.filter((i) => inMonth(i.issue_date || i.created_at, monthPrefix));
-  const billed = monthInvoices.reduce((s, i) => s + i.final_amount, 0);
+  // Collections come from the payment register, not from `amount_paid` - that
+  // column has no date on it, so a payment made outside the range would
+  // otherwise be counted inside it.
+  const rangePayments = input.payments.filter((p) => inRange(dayOf(p.payment_date)));
+  const collected = rangePayments.reduce((s, p) => s + p.amount, 0);
 
-  // Collections come from the payment register, not from `amount_paid` — that
-  // column has no date on it, so a payment made last month would otherwise be
-  // counted against this month.
-  const monthPayments = input.payments.filter((p) => inMonth(p.payment_date, monthPrefix));
-  const collected = monthPayments.reduce((s, p) => s + p.amount, 0);
-
-  const outstanding = monthInvoices.reduce((s, i) => s + balanceOf(i), 0);
-  const overdue = input.invoices
+  /* Every line is scoped to the SAME invoices as `billed`: an overdue invoice
+     from another month may not inflate a percentage of this range. */
+  const outstanding = rangeInvoices.reduce((s, i) => s + balanceOf(i), 0);
+  const overdue = rangeInvoices
     .filter((i) => balanceOf(i) > 0 && i.due_date && i.due_date < today)
     .reduce((s, i) => s + balanceOf(i), 0);
 
-  const [y, m] = monthPrefix.split('-').map(Number);
-  // Day-of-month the period was measured to: "today" for the current month,
-  // end-of-month for a walked-back one.
-  const elapsed = isFallbackPeriod
-    ? new Date(y, m, 0).getDate()
-    : Math.min(Number(today.slice(8, 10)), new Date(y, m, 0).getDate());
+  // The chart spans the range (or the payments' own span when an end is open).
+  const paymentDays = rangePayments.map((p) => dayOf(p.payment_date)).filter(Boolean).sort();
+  const start = from || paymentDays[0] || '';
+  const end = to || paymentDays[paymentDays.length - 1] || '';
+  const span = start && end ? Math.max(1, daysDiff(start, end) + 1) : 0;
+  const labelOf = (day: string) => {
+    const [, m, d] = day.split('-').map(Number);
+    return `${MONTHS[m - 1]} ${d}`;
+  };
 
-  // Cumulative collections sampled evenly across the elapsed part of the month.
+  // Cumulative collections sampled evenly across the range.
   const series: RevenuePoint[] = [];
-  if (monthPayments.length > 0) {
-    const step = Math.max(1, Math.floor(elapsed / (points - 1)));
-    for (let day = step; day <= elapsed; day += step) {
-      const upto = `${monthPrefix}-${String(day).padStart(2, '0')}`;
+  if (rangePayments.length > 0 && span > 0) {
+    const step = Math.max(1, Math.floor(span / Math.max(1, points - 1)));
+    for (let dayNo = step; dayNo <= span; dayNo += step) {
+      const upto = offsetDay(start, dayNo - 1);
       series.push({
-        label: `${MONTHS[m - 1]} ${day}`,
-        value: monthPayments
-          .filter((p) => (p.payment_date || '').slice(0, 10) <= upto)
+        label: labelOf(upto),
+        value: rangePayments
+          .filter((p) => dayOf(p.payment_date) <= upto)
           .reduce((s, p) => s + p.amount, 0),
       });
     }
-    // Always terminate on the current day so the line reaches "now".
+    // Always terminate on the range's end so the line reaches it.
     const last = series[series.length - 1];
-    if (last.label !== `${MONTHS[m - 1]} ${elapsed}`) {
-      series.push({ label: `${MONTHS[m - 1]} ${elapsed}`, value: collected });
+    if (last.label !== labelOf(end)) {
+      series.push({ label: labelOf(end), value: collected });
     }
   }
 
-  // Previous month, for the MoM delta.
-  const prevPrefix = m === 1 ? `${y - 1}-12` : `${y}-${String(m - 1).padStart(2, '0')}`;
-  const prevCollected = input.payments
-    .filter((p) => inMonth(p.payment_date, prevPrefix))
-    .reduce((s, p) => s + p.amount, 0);
+  // The window of the same length immediately before this one, for the delta.
+  let momPct: number | null = null;
+  if (from && span > 0) {
+    const prevTo = offsetDay(from, -1);
+    const prevFrom = offsetDay(prevTo, -(span - 1));
+    const prevCollected = input.payments
+      .filter((p) => {
+        const day = dayOf(p.payment_date);
+        return !!day && day >= prevFrom && day <= prevTo;
+      })
+      .reduce((s, p) => s + p.amount, 0);
+    if (prevCollected > 0) {
+      momPct = Math.round(((collected - prevCollected) / prevCollected) * 100);
+    }
+  }
 
   const pct = (part: number) => (billed > 0 ? Math.round((part / billed) * 100) : null);
 
   return {
-    monthLabel: monthLabel(monthPrefix),
-    monthPrefix,
-    isFallbackPeriod,
+    from,
+    to,
     billed,
     collected,
     outstanding,
@@ -498,7 +501,7 @@ export function computeRevenue(input: MetricsInput, points = 6): RevenueSummary 
     outstandingPct: pct(outstanding),
     overduePct: pct(overdue),
     series,
-    momPct: prevCollected > 0 ? Math.round(((collected - prevCollected) / prevCollected) * 100) : null,
+    momPct,
   };
 }
 

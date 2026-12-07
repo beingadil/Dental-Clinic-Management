@@ -7,6 +7,7 @@
  */
 import { describe, it, expect } from 'vitest';
 import {
+  computeAttention,
   computeDashboardMetrics,
   computeKpis,
   computeRevenue,
@@ -154,8 +155,10 @@ describe('computeKpis', () => {
 });
 
 describe('computeRevenue', () => {
+  const thisMonth = { from: '2026-10-01', to: '2026-10-31' };
+
   it('reports null percentages rather than dividing by zero', () => {
-    const revenue = computeRevenue(base());
+    const revenue = computeRevenue(base({ revenueRange: thisMonth }));
     expect(revenue.billed).toBe(0);
     expect(revenue.collectedPct).toBeNull();
     expect(revenue.outstandingPct).toBeNull();
@@ -163,30 +166,51 @@ describe('computeRevenue', () => {
     expect(revenue.momPct).toBeNull();
   });
 
-  it('walks back to the last billed month and flags that it did', () => {
+  it('scopes every money line to the picked range', () => {
     const revenue = computeRevenue(
       base({
-        invoices: [makeInvoice({ created_at: '2026-09-14 10:00', final_amount: 4000 })],
+        revenueRange: thisMonth,
+        invoices: [
+          makeInvoice({ created_at: '2026-10-02 10:00', final_amount: 1000, due_date: '2026-10-01' }),
+          // September: billed, unpaid and past due, but not this window.
+          makeInvoice({ created_at: '2026-09-14 10:00', final_amount: 4000, due_date: '2026-09-01' }),
+        ],
+        payments: [
+          makePayment({ amount: 300, payment_date: '2026-10-02' }),
+          makePayment({ amount: 700, payment_date: '2026-09-20' }),
+        ],
       })
     );
-    expect(revenue.isFallbackPeriod).toBe(true);
-    expect(revenue.monthPrefix).toBe('2026-09');
-    expect(revenue.billed).toBe(4000);
+    expect(revenue.billed).toBe(1000);
+    expect(revenue.collected).toBe(300);
+    // Outstanding and overdue are the SAME population as billed - the
+    // September invoice may not inflate them.
+    expect(revenue.outstanding).toBe(1000);
+    expect(revenue.overdue).toBe(1000);
+    expect(revenue.overduePct).toBe(100);
+    expect(revenue.from).toBe('2026-10-01');
   });
 
-  it('stays on the current month when it has billing', () => {
+  it('dates an invoice by booking day, not the rewritten issue_date', () => {
+    // issue_date says October (a case edit rewrote it to the delivery date),
+    // the booking day is September: the ledger counts it in September.
     const revenue = computeRevenue(
-      base({ invoices: [makeInvoice({ created_at: `${TODAY} 10:00`, final_amount: 900 })] })
+      base({
+        revenueRange: thisMonth,
+        invoices: [
+          makeInvoice({ created_at: '2026-09-30 10:00', issue_date: '2026-10-02', final_amount: 500 }),
+        ],
+      })
     );
-    expect(revenue.isFallbackPeriod).toBe(false);
-    expect(revenue.monthPrefix).toBe('2026-10');
+    expect(revenue.billed).toBe(0);
   });
 
   it('counts collections from the dated payment register, not undated amount_paid', () => {
-    // The invoice says 900 was paid, but the payment landed last month. The
-    // month total must follow the payment's own date.
+    // The invoice says 900 was paid, but the payment landed outside the range.
+    // The total must follow the payment's own date.
     const revenue = computeRevenue(
       base({
+        revenueRange: thisMonth,
         invoices: [
           makeInvoice({ created_at: `${TODAY} 10:00`, final_amount: 900, amount_paid: 900, payment_status: 'paid' }),
         ],
@@ -194,6 +218,25 @@ describe('computeRevenue', () => {
       })
     );
     expect(revenue.collected).toBe(0);
+  });
+
+  it('keeps a credited invoice out of outstanding and out of the overdue alarm', () => {
+    const revenue = computeRevenue(
+      base({
+        revenueRange: thisMonth,
+        invoices: [
+          makeInvoice({
+            final_amount: 1000,
+            amount_paid: 0,
+            credit_notes_total: 1000,
+            due_date: '2026-09-01',
+          }),
+        ],
+      })
+    );
+    expect(revenue.billed).toBe(1000);
+    expect(revenue.outstanding).toBe(0);
+    expect(revenue.overdue).toBe(0);
   });
 });
 
@@ -339,6 +382,45 @@ describe('archived and draft cases never reach the dashboard', () => {
       })
     ).find((s) => s.key === 'received');
     expect(received!.count).toBe(1);
+  });
+
+  it('excludes them from In Production and from Deliveries Today', () => {
+    // An archived case keeps its status and its delivery date - a status-only
+    // filter counts it as bench work and as a delivery.
+    const kpis = computeKpis(
+      base({
+        cases: [
+          makeCase({ status: 'in_progress' }), // due today, real
+          makeCase({ status: 'in_progress', archived_at: archived }),
+          makeCase({ status: 'cancelled' }), // due today, cancelled
+          makeCase({ status: 'draft' }), // due today, never registered
+        ],
+      })
+    );
+    expect(kpis.inProduction).toBe(1);
+    // The KPI agrees with Today's Schedule, which lists only the real one.
+    expect(kpis.deliveriesToday).toBe(
+      computeTodaySchedule(
+        base({ cases: [makeCase({ status: 'in_progress' })] })
+      ).length
+    );
+    expect(kpis.deliveriesToday).toBe(1);
+  });
+
+  it('does not ask to inspect archived QC or archived ready work', () => {
+    const rows = computeAttention(
+      base({
+        cases: [
+          makeCase({ status: 'qc' }),
+          makeCase({ status: 'qc', archived_at: archived }),
+          makeCase({ status: 'ready' }),
+          makeCase({ status: 'ready', archived_at: archived }),
+        ],
+      })
+    );
+    const byKey = Object.fromEntries(rows.map((r) => [r.key, r.count]));
+    expect(byKey.qc).toBe(1);
+    expect(byKey.ready).toBe(1);
   });
 });
 

@@ -23,7 +23,6 @@ import {
   Bell,
   CalendarDays,
   CheckCircle2,
-  ChevronDown,
   ClipboardList,
   Clock,
   DollarSign,
@@ -57,6 +56,7 @@ import {
   type WorkflowStage,
 } from './dashboardMetrics';
 import { formatTimeAgo } from '../../utils/dateUtils';
+import { DatePickerRange } from '../common/DatePickerRange';
 import type { QueueId } from './CaseQueueModal';
 
 /* ── tone maps ────────────────────────────────────────────────────────── */
@@ -332,8 +332,7 @@ export const KpiCards: React.FC<{
   /** Deliveries beyond today, so today's share is a real proportion. */
   upcomingCount?: number;
   billed?: number;
-  collected?: number;
-}> = ({ kpis, onGo, totalCases, upcomingCount = 0, billed, collected }) => {
+}> = ({ kpis, onGo, totalCases, upcomingCount = 0, billed }) => {
   const noteCls = {
     pos: 'text-ds-pos-ink',
     risk: 'text-ds-risk',
@@ -346,9 +345,10 @@ export const KpiCards: React.FC<{
      to the data is a lie drawn in a circle. */
   const allCases = Math.max(totalCases ?? kpis.activeCases, 1);
   const billedTotal = Math.max(billed ?? kpis.totalBilled, 0);
-  const collectedTotal = Math.max(collected ?? kpis.totalCollected, 0);
-  const outstandingAmount =
-    kpis.outstanding > 0 ? kpis.outstanding : Math.max(0, billedTotal - collectedTotal);
+  /* The real balance, never `billed - collected`: that difference still counts
+     a credit note as owed, so a fully credited invoice displayed as
+     outstanding money. */
+  const outstandingAmount = Math.max(0, kpis.outstanding);
   const outstandingShare = billedTotal > 0 ? Math.min(1, outstandingAmount / billedTotal) : 0;
 
   const tiles: KpiTileSpec[] = [
@@ -950,12 +950,11 @@ const RevenueChart: React.FC<{ series: { label: string; value: number }[] }> = (
 
 export const RevenueCollections: React.FC<{
   revenue: RevenueSummary;
+  /** The window the operator picked; default current month, owned by the view. */
+  range: { from: string; to: string };
+  onRangeChange: (from: string, to: string) => void;
   onInvoices: () => void;
-}> = ({ revenue, onInvoices }) => {
-  const periodLabel = revenue.isFallbackPeriod
-    ? `Last billed month (${revenue.monthLabel})`
-    : `This month (${revenue.monthLabel})`;
-
+}> = ({ revenue, range, onRangeChange, onInvoices }) => {
   const empty = revenue.billed === 0;
 
   // Shares are computed from the three parts, so they always sum to 100% even
@@ -974,12 +973,11 @@ export const RevenueCollections: React.FC<{
     <section className="ds-panel ds-enter" data-purpose="revenue-collections">
       <PanelHead icon={DollarSign} tone="pos" title="Revenue & Collections" />
 
-      <div className="flex items-center justify-between gap-2 mt-3">
-        <p className="text-[11px] text-ds-body truncate">{periodLabel}</p>
-        <span className="shrink-0 inline-flex items-center gap-1 h-7 px-2.5 rounded-lg border border-ds-line bg-ds-surface text-[11px] font-semibold text-ds-ink-soft">
-          This Month
-          <ChevronDown className="w-3 h-3 text-ds-muted" />
-        </span>
+      {/* A real picker, not the old decorative "This Month" chip. The range
+          scopes every money line below it - billed, collected, outstanding,
+          overdue and their percentages - so the three can never mix periods. */}
+      <div className="mt-3">
+        <DatePickerRange from={range.from} to={range.to} onChange={onRangeChange} fullWidth />
       </div>
 
       {empty ? (
@@ -1001,7 +999,7 @@ export const RevenueCollections: React.FC<{
             ) : (
               <>
                 <TrendingUp className="w-3 h-3" strokeWidth={2.4} />
-                {revenue.momPct >= 0 ? '↑' : '↓'} {Math.abs(revenue.momPct)}% vs previous month
+                {revenue.momPct >= 0 ? '↑' : '↓'} {Math.abs(revenue.momPct)}% vs previous period
               </>
             )}
           </p>
