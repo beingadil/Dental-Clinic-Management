@@ -2076,7 +2076,7 @@ export const commissionPayoutsRepo = {
     return this.byId(id)!;
   },
   update(id: string, updates: any): CommissionPayoutRecord | undefined {
-    const allowed = ['paid_on', 'note'] as const;
+    const allowed = ['paid_on', 'note', 'amount'] as const;
     const sets: string[] = [];
     const values: any[] = [];
     for (const key of allowed) {

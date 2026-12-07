@@ -61,6 +61,7 @@ export const PartnersTab: React.FC = () => {
   const [assignFor, setAssignFor] = useState<string | null>(null);
   const [linkOpen, setLinkOpen] = useState(false);
   const [showOtherClinics, setShowOtherClinics] = useState(false);
+  const [clinicSearch, setClinicSearch] = useState('');
   const [linkForm, setLinkForm] = useState<{ labId: string; personId: string }>({ labId: '', personId: '' });
   const [deleteTarget, setDeleteTarget] = useState<Person | null>(null);
 
@@ -133,6 +134,13 @@ export const PartnersTab: React.FC = () => {
   };
 
   const deletePerson = (person: Person) => {
+    /* A payout row is the record of money handed over. Deleting the partner
+       would cascade it away, so it has to be reopened (typed UNDO) first. */
+    if (hasPayouts(person.id)) {
+      showToast('This partner has recorded payouts. Reopen them first - they are the record of money paid.', 'error');
+      setDeleteTarget(null);
+      return;
+    }
     const nextPersons = persons.filter((p) => p.id !== person.id);
     if (!savePersons(nextPersons, user?.name)) {
       showToast('Could not delete the partner - the database rejected the change.', 'error');
@@ -245,6 +253,9 @@ export const PartnersTab: React.FC = () => {
         return !ownerId || ownerId === assignmentModalPerson.id;
       })
     : [];
+  const assignmentClinicsFiltered = assignmentClinics.filter((lab) =>
+    lab.name.toLowerCase().includes(clinicSearch.trim().toLowerCase())
+  );
 
   return (
     <div className="space-y-4">
@@ -505,13 +516,29 @@ export const PartnersTab: React.FC = () => {
               Tick the clinics this partner owns. Changes are held until you save, so several clinics can be linked
               in one go.
             </p>
+            <label className="relative block">
+              <Search className="pointer-events-none absolute left-3 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-ds-muted" aria-hidden />
+              <input
+                type="search"
+                value={clinicSearch}
+                onChange={(event) => setClinicSearch(event.target.value)}
+                placeholder="Search clinics"
+                aria-label="Search clinics to assign"
+                className="ds-input w-full pl-9 text-xs"
+              />
+            </label>
             <ul className="max-h-[50vh] divide-y divide-ds-line overflow-auto rounded-xl border border-ds-line">
               {assignmentClinics.length === 0 && (
                 <li className="px-3 py-4 text-xs text-ds-muted">
                   Every clinic already belongs to another partner.
                 </li>
               )}
-              {assignmentClinics.map((lab) => {
+              {assignmentClinics.length > 0 && assignmentClinicsFiltered.length === 0 && (
+                <li className="px-3 py-4 text-xs text-ds-muted">
+                  No clinic matches “{clinicSearch}”.
+                </li>
+              )}
+              {assignmentClinicsFiltered.map((lab) => {
                 const owner = ownerOf(lab.id);
                 const mine = owner?.id === assignmentModalPerson.id;
                 const other = owner && !mine ? owner : null;
@@ -659,7 +686,7 @@ export const PartnersTab: React.FC = () => {
         confirmLabel="Delete partner"
         consequences={[
           `${deleteTarget ? clinicsOf(deleteTarget.id).length : 0} clinic(s) become unassigned and stop earning commission.`,
-          'Recorded commission payouts for this partner are deleted with them.',
+          'Partners with recorded payouts cannot be deleted until those payouts are reopened.',
           'Invoices, payments and case history are untouched.',
         ]}
         onCancel={() => setDeleteTarget(null)}

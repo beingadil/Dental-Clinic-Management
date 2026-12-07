@@ -106,6 +106,15 @@ export const loadPersons = (): Person[] => {
  * of showing a saved state that never reached SQLite).
  */
 export const savePersons = (persons: Person[], actor = 'System'): boolean => {
+  // Backstop for the editor's own check: two partners with one name make every
+  // statement ambiguous.
+  const seenNames = new Set<string>();
+  for (const p of persons) {
+    const key = (p.name || '').trim().toLowerCase();
+    if (!key) continue;
+    if (seenNames.has(key)) return false;
+    seenNames.add(key);
+  }
   let ok = true;
   try {
     const existingRows = personsRepo.all().map(fromDbPerson);
@@ -224,8 +233,9 @@ export const effectiveRate = (
   if (!a || !a.personId) return 0;
   const person = persons.find((p) => p.id === a.personId);
   if (!person) return 0;
-  if (person.rateScope === 'clinic' && a.rateOverride != null) return a.rateOverride;
-  return person.commissionRate;
+  const rate = person.rateScope === 'clinic' && a.rateOverride != null ? a.rateOverride : person.commissionRate;
+  // The database has no CHECK on the rate; an imported row must not pay >100%.
+  return Math.max(0, Math.min(100, Number.isFinite(rate) ? rate : 0));
 };
 
 /** Commission = rate% of the billed value. */

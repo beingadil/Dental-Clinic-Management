@@ -445,11 +445,17 @@ export interface RecordPayoutInput {
 
 export const recordPayout = (input: RecordPayoutInput): CommissionPayout => {
   const amount = Math.round(Number(input.amount));
-  if (!Number.isFinite(amount) || amount < 0) {
-    throw new Error('Payout amount must be a positive number.');
+  if (!Number.isFinite(amount) || amount <= 0) {
+    throw new Error('Payout amount must be greater than zero.');
   }
   if (!/^\d{4}-\d{2}-\d{2}$/.test(input.paidOn)) {
     throw new Error('Payout date must be a date (YYYY-MM-DD).');
+  }
+  const earned = Math.round(input.commission);
+  if (amount > earned) {
+    throw new Error(
+      `The payout cannot exceed the commission earned (${earned.toLocaleString()}): pay ${earned.toLocaleString()} or less.`,
+    );
   }
   const existing = (() => {
     try {
@@ -459,7 +465,7 @@ export const recordPayout = (input: RecordPayoutInput): CommissionPayout => {
     }
   })();
   if (existing) {
-    throw new Error(`${input.personName} is already recorded as paid for ${input.period.label}.`);
+    throw new Error(`${input.personName} already has a payout for ${input.period.label}. Use "Pay balance" to add to it.`);
   }
 
   const row = commissionPayoutsRepo.insert({
@@ -504,8 +510,62 @@ export const recordPayout = (input: RecordPayoutInput): CommissionPayout => {
   return toPayout(row);
 };
 
-export const removePayout = (input: { id: string; actor?: string; reason?: string }): void => {
-  const before = commissionPayoutsRepo.byId(input.id);
+/**
+ * Pay the rest of a period's commission on an existing payout record.
+ *
+ * A partial payout used to strand the remainder: the row existed, so the
+ * period read as paid and the Mark-paid button disappeared, with no way to
+ * hand over the balance except reopening (which deletes the record). This
+ * adds to the same record and writes BOTH amounts to the audit trail, so the
+ * history is still complete.
+ */
+export const topUpPayout = (input: {
+  payout: CommissionPayout;
+  /** The extra amount handed over now. */
+  additional: number;
+  paidOn: string;
+  note?: string;
+  actor?: string;
+  /** The commission currently earned for this partner-period. */
+  earned: number;
+}): CommissionPayout => {
+  const additional = Math.round(Number(input.additional));
+  if (!Number.isFinite(additional) || additional <= 0) {
+    throw new Error('The additional amount must be greater than zero.');
+  }
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(input.paidOn)) {
+    throw new Error('Payout date must be a date (YYYY-MM-DD).');
+  }
+  const total = input.payout.amount + additional;
+  const earned = Math.round(input.earned);
+  if (total > earned) {
+    throw new Error(
+      `The total payout cannot exceed the commission earned (${earned.toLocaleString()}).`,
+    );
+  }
+  const note = [input.payout.note, input.note?.trim() || `Balance paid ${input.paidOn}`]
+    .filter(Boolean)
+    .join(' · ');
+  const updated = commissionPayoutsRepo.update(input.payout.id, { amount: total, note });
+  if (!updated) throw new Error('The payout record could not be updated.');
+  try {
+    auditRepo.log({
+      actor: input.actor ?? 'System',
+      action: 'commission.payout.topped_up',
+      entity_type: 'commission_payout',
+      entity_id: input.payout.id,
+      entity_ref: `${input.payout.personId} · ${input.payout.periodKey}`,
+      notes: input.note?.trim() || undefined,
+      old_state: { amount: input.payout.amount },
+      new_state: { amount: total, additional, paid_on: input.paidOn },
+    });
+  } catch {
+    // The money record is updated; the audit trail must not undo it.
+  }
+  return toPayout(updated);
+};
+
+export const removePayout = (input: { id: string; actor?: string; reason?: string }): void => {  const before = commissionPayoutsRepo.byId(input.id);
   commissionPayoutsRepo.delete(input.id);
   try {
     auditRepo.log({

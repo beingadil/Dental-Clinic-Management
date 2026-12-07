@@ -9,6 +9,7 @@ import {
   buildMonthPeriods,
   loadPayouts,
   recordPayout,
+  topUpPayout,
   removePayout,
   type CommissionPeriodBlock,
   type CommissionPersonRow,
@@ -72,14 +73,22 @@ export const CommissionTab: React.FC<Props> = ({ onOpenPartners }) => {
      default is the periods with activity; the rest stay one click away. */
   const [showEmpty, setShowEmpty] = useState(false);
   const [payouts, setPayouts] = useState<CommissionPayout[]>(() => loadPayouts());
-  const [payTarget, setPayTarget] = useState<{ block: CommissionPeriodBlock; row: CommissionPersonRow } | null>(null);
+  const [payTarget, setPayTarget] = useState<{ block: CommissionPeriodBlock; row: CommissionPersonRow; mode: 'new' | 'topup' } | null>(null);
   const [payForm, setPayForm] = useState({ amount: '', paidOn: todayISO(), note: '' });
   const [payError, setPayError] = useState<string | null>(null);
   const [reopenTarget, setReopenTarget] = useState<{ row: CommissionPersonRow; payout: CommissionPayout } | null>(null);
   const [exportError, setExportError] = useState<string | null>(null);
 
   const periods = useMemo(() => buildMonthPeriods(closingStart), [closingStart]);
-  const payments = useMemo(() => collectAllPayments(invoices), [invoices]);
+  /* A legacy payment slice can be missing its clinic; the invoice it sits on
+     still knows it. Attribute before summing so old receipts are not dropped. */
+  const payments = useMemo(() => {
+    const labByInvoice = new Map(invoices.map((inv) => [inv.id, inv.lab_id]));
+    return collectAllPayments(invoices).map((payment) => ({
+      ...payment,
+      lab_id: payment.lab_id || labByInvoice.get(payment.invoice_id || '') || '',
+    }));
+  }, [invoices]);
 
   const blocks = useMemo(
     () =>
@@ -120,8 +129,8 @@ export const CommissionTab: React.FC<Props> = ({ onOpenPartners }) => {
     setClosingStartMonth(value);
   };
 
-  const openPayout = (block: CommissionPeriodBlock, row: CommissionPersonRow) => {
-    setPayTarget({ block, row });
+  const openPayout = (block: CommissionPeriodBlock, row: CommissionPersonRow, mode: 'new' | 'topup' = 'new') => {
+    setPayTarget({ block, row, mode });
     setPayForm({
       amount: String(Math.max(0, Math.round(row.outstanding || row.commission))),
       paidOn: todayISO(),
@@ -130,24 +139,44 @@ export const CommissionTab: React.FC<Props> = ({ onOpenPartners }) => {
     setPayError(null);
   };
 
+  /** The blended rate actually paid: total commission over collected money.
+   *  The old snapshot stored the FIRST clinic's rate, which misstates a
+   *  per-clinic partner with several clinics. */
+  const paidRateFor = (row: CommissionPersonRow): number => {
+    if (row.collected > 0) return Math.round((row.commission / row.collected) * 10000) / 100;
+    return persons.find((p) => p.id === row.personId)?.commissionRate ?? 0;
+  };
+
   const submitPayout = () => {
     const personId = payTarget?.row.personId ?? null;
     if (!payTarget || !personId || !canPay) return;
-    const { block, row } = payTarget;
+    const { block, row, mode } = payTarget;
     try {
-      recordPayout({
-        personId,
-        personName: row.personName,
-        period: block.period,
-        rate: row.clinics[0]?.rate ?? persons.find((p) => p.id === row.personId)?.commissionRate ?? 0,
-        billed: row.billed,
-        collected: row.collected,
-        commission: row.commission,
-        amount: Number(payForm.amount),
-        paidOn: payForm.paidOn,
-        note: payForm.note,
-        actor: user?.name || 'System',
-      });
+      const amount = Number(payForm.amount);
+      if (mode === 'topup' && row.payout) {
+        topUpPayout({
+          payout: row.payout,
+          additional: amount,
+          paidOn: payForm.paidOn,
+          note: payForm.note,
+          actor: user?.name || 'System',
+          earned: row.commission,
+        });
+      } else {
+        recordPayout({
+          personId,
+          personName: row.personName,
+          period: block.period,
+          rate: paidRateFor(row),
+          billed: row.billed,
+          collected: row.collected,
+          commission: row.commission,
+          amount,
+          paidOn: payForm.paidOn,
+          note: payForm.note,
+          actor: user?.name || 'System',
+        });
+      }
       setPayouts(loadPayouts());
       setPayTarget(null);
     } catch (error) {
@@ -290,21 +319,38 @@ export const CommissionTab: React.FC<Props> = ({ onOpenPartners }) => {
       render: (row) => {
         if (!row.personId) return <span className="text-[11px] text-ds-muted">Not payable</span>;
         if (row.payout) {
+          const overpaid = row.outstanding < 0;
           return (
             <div className="flex flex-col gap-1">
-              <StatusChip tone="settled" dot>
-                Paid {row.payout.paidOn}
+              <StatusChip tone={overpaid ? 'due' : 'settled'} dot>
+                {overpaid ? `Overpaid ${formatPKR(-row.outstanding)}` : `Paid ${formatPKR(row.payout.amount)}`}
               </StatusChip>
-              {canPay && (
-                <button
-                  type="button"
-                  onClick={() => setReopenTarget({ row, payout: row.payout! })}
-                  className="inline-flex items-center gap-1 text-[10.5px] font-semibold text-ds-muted hover:text-ds-ink cursor-pointer"
-                >
-                  <RotateCcw className="h-3 w-3" aria-hidden />
-                  Reopen
-                </button>
-              )}
+              <span className="text-[10px] text-ds-muted">on {row.payout.paidOn}</span>
+              <div className="flex flex-wrap items-center gap-2">
+                {canPay && row.outstanding > 0 && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      const block = blocks.find((candidate) => candidate.period.key === row.periodKey);
+                      if (block) openPayout(block, row, 'topup');
+                    }}
+                    className="inline-flex items-center gap-1 text-[10.5px] font-semibold text-ds-accent hover:underline cursor-pointer"
+                  >
+                    <HandCoins className="h-3 w-3" aria-hidden />
+                    Pay balance {formatPKR(row.outstanding)}
+                  </button>
+                )}
+                {canPay && (
+                  <button
+                    type="button"
+                    onClick={() => setReopenTarget({ row, payout: row.payout! })}
+                    className="inline-flex items-center gap-1 text-[10.5px] font-semibold text-ds-muted hover:text-ds-ink cursor-pointer"
+                  >
+                    <RotateCcw className="h-3 w-3" aria-hidden />
+                    Reopen
+                  </button>
+                )}
+              </div>
             </div>
           );
         }
@@ -542,8 +588,21 @@ export const CommissionTab: React.FC<Props> = ({ onOpenPartners }) => {
       </ReportShell>
 
       {/* ── record a payout ───────────────────────────────────────────── */}
-      <Modal open={!!payTarget} onClose={() => setPayTarget(null)} label="Record commission payout" maxWidth="max-w-lg">
-        {payTarget && (
+      <Modal
+        open={!!payTarget}
+        onClose={() => setPayTarget(null)}
+        label={payTarget?.mode === 'topup' ? 'Pay the commission balance' : 'Record commission payout'}
+        maxWidth="max-w-lg"
+      >
+        {payTarget && (() => {
+          const isTopUp = payTarget.mode === 'topup';
+          const alreadyPaid = payTarget.row.payout?.amount ?? 0;
+          const outstanding = Math.max(0, payTarget.row.outstanding);
+          const closed = closedMonthFor(payTarget.block.period.key);
+          const clinicsInRow = payTarget.row.clinics.map((c) => c.labId);
+          const closedCount = clinicsInRow.filter((id) => closed.has(id)).length;
+          const monthOpen = clinicsInRow.length > 0 && closedCount < clinicsInRow.length;
+          return (
           <div className="space-y-3 p-1">
             <div className="rounded-xl border border-ds-line bg-ds-sunken px-3 py-2 text-xs">
               <div className="font-bold text-ds-ink">
@@ -555,16 +614,26 @@ export const CommissionTab: React.FC<Props> = ({ onOpenPartners }) => {
                 <span>Commission earned</span>
                 <span className="ds-num text-right text-ds-ink">{formatPKR(payTarget.row.commission)}</span>
                 <span>Already paid</span>
-                <span className="ds-num text-right text-ds-ink">{formatPKR(payTarget.row.payout?.amount ?? 0)}</span>
+                <span className="ds-num text-right text-ds-ink">{formatPKR(alreadyPaid)}</span>
+                <span>Balance due</span>
+                <span className="ds-num text-right font-bold text-ds-ink">{formatPKR(outstanding)}</span>
               </div>
             </div>
 
-            <Field label="Amount paid (PKR)" required error={payError ?? undefined}>
+            {monthOpen && (
+              <p className="rounded-lg border border-ds-line bg-ds-warn-soft px-3 py-2 text-[11px] leading-relaxed text-ds-warn-ink">
+                {payTarget.block.period.label} is not closed for {clinicsInRow.length - closedCount} of{' '}
+                {clinicsInRow.length} clinics. A payout on an open month can be short if more money arrives later.
+              </p>
+            )}
+
+            <Field label={isTopUp ? 'Additional amount (PKR)' : 'Amount paid (PKR)'} required error={payError ?? undefined}>
               {(control) => (
                 <input
                   {...control}
                   type="number"
-                  min={0}
+                  min={1}
+                  max={outstanding}
                   step={1}
                   value={payForm.amount}
                   onChange={(event) => setPayForm({ ...payForm, amount: event.target.value })}
@@ -594,9 +663,9 @@ export const CommissionTab: React.FC<Props> = ({ onOpenPartners }) => {
             </Field>
 
             <p className="rounded-lg border border-ds-line bg-ds-warn-soft px-3 py-2 text-[11px] leading-relaxed text-ds-warn-ink">
-              This records a payout of {formatPKR(Number(payForm.amount) || 0)} for {payTarget.block.period.label},
-              marks the period settled for this partner, and is written to the audit trail. It cannot be edited
-              afterwards — only reopened.
+              This records {isTopUp ? 'an additional' : 'a'} payout of {formatPKR(Number(payForm.amount) || 0)} for{' '}
+              {payTarget.block.period.label} and is written to the audit trail. It cannot be edited afterwards — only
+              reopened.
             </p>
 
             <div className="flex justify-end gap-2">
@@ -604,11 +673,12 @@ export const CommissionTab: React.FC<Props> = ({ onOpenPartners }) => {
                 Cancel
               </button>
               <button type="button" onClick={submitPayout} className="ds-glass-pill text-xs font-bold">
-                Record payout
+                {isTopUp ? 'Record balance' : 'Record payout'}
               </button>
             </div>
           </div>
-        )}
+          );
+        })()}
       </Modal>
 
       <ConfirmDialog
