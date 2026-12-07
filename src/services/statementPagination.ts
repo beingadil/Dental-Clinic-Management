@@ -165,6 +165,10 @@ export const balanceBlockPx = (
   if (position.creditNotes > 0 || (position.debitNotes || 0) > 0) height += BALANCE_ROW_PX;
   if (position.advanceApplied > 0) height += BALANCE_NOTE_PX;
   if ((position.unallocatedAdvance || 0) > 0) height += BALANCE_WARNING_PX;
+  /* The "covers only the ticked invoices" note prints under the block on a
+     narrowed run, and wraps to two lines at the block's width. It was not
+     charged, so the closing sheet could overflow by exactly the note. */
+  if (position.selectionLimited) height += BALANCE_WARNING_PX;
   return height;
 };
 
