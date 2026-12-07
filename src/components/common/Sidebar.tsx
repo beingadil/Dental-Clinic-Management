@@ -43,7 +43,6 @@ import {
   BarChart3,
   Bell,
   Settings,
-  X,
   PanelLeftClose,
   PanelLeftOpen,
   Activity,
@@ -208,23 +207,16 @@ export const Sidebar: React.FC = () => {
             )}
           </button>
 
-          <div className="flex items-center gap-1">
-            <button
-              onClick={() => setIsCollapsed(!isCollapsed)}
-              className="m3-iconbtn hidden lg:inline-flex"
-              title={isCollapsed ? 'Expand navigation' : 'Collapse navigation'}
-              aria-label={isCollapsed ? 'Expand navigation' : 'Collapse navigation'}
-            >
-              {isCollapsed ? <PanelLeftOpen className="w-[18px] h-[18px]" /> : <PanelLeftClose className="w-[18px] h-[18px]" />}
-            </button>
-            <button
-              onClick={() => setSidebarOpen(false)}
-              className="m3-iconbtn lg:hidden"
-              aria-label="Close navigation"
-            >
-              <X className="w-[18px] h-[18px]" />
-            </button>
-          </div>
+          {/* No close (X) button: the drawer dismisses by its scrim, and a
+              cross in the brand row read as a browser tab, not navigation. */}
+          <button
+            onClick={() => setIsCollapsed(!isCollapsed)}
+            className="m3-iconbtn hidden lg:inline-flex"
+            title={isCollapsed ? 'Expand navigation' : 'Collapse navigation'}
+            aria-label={isCollapsed ? 'Expand navigation' : 'Collapse navigation'}
+          >
+            {isCollapsed ? <PanelLeftOpen className="w-[18px] h-[18px]" /> : <PanelLeftClose className="w-[18px] h-[18px]" />}
+          </button>
         </div>
 
         <nav className="flex-1 overflow-y-auto no-scrollbar pb-3" aria-label="Main navigation">
