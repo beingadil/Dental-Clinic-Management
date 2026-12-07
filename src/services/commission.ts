@@ -1,7 +1,6 @@
-import type { AccountAdjustment, DentalLab, Invoice, PaymentRecord } from '../types';
+import type { AccountAdjustment, AdvancePayment, DentalLab, Invoice, PaymentRecord } from '../types';
 import { auditRepo, commissionPayoutsRepo } from '../db/repos';
 import {
-  commissionFor,
   effectiveRate,
   type ClinicAssignment,
   type Person,
@@ -211,6 +210,8 @@ export interface CommissionPeriodBlock {
 export interface CommissionInput {
   invoices: Invoice[];
   payments: PaymentRecord[];
+  /** Advance deposits - cash received that lives outside the invoice rows. */
+  advances?: AdvancePayment[];
   refunds: AccountAdjustment[];
   labs: DentalLab[];
   persons: Person[];
@@ -225,11 +226,33 @@ const dayOf = (value: string | undefined | null): string => (value || '').slice(
 const inPeriod = (day: string, period: CommissionPeriod) =>
   !!day && day >= period.start && day <= period.end;
 
-/** Payment types that are bookkeeping, not new money arriving at the lab. */
-const NOT_NEW_MONEY = new Set(['advance_allocation', 'advance_applied', 'adjustment']);
+/**
+ * What a payment row does to "money received".
+ *
+ * Only real cash movements count. An advance ALLOCATION is excluded because
+ * the deposit that funded it was already counted on the day it was banked -
+ * counting the application too would pay the partner twice for one rupee. A
+ * credit note or debit adjustment moves no cash at all, and a refund sends
+ * money back out, so it subtracts.
+ */
+const paymentFactor = (type?: string): number => {
+  switch (String(type || '')) {
+    case 'advance_allocation':
+    case 'advance_applied':
+    case 'credit_note':
+    case 'debit_adjustment':
+    case 'adjustment':
+      return 0;
+    case 'refund':
+      return -1;
+    default:
+      // invoice_payment, advance_payment and legacy rows are real receipts.
+      return 1;
+  }
+};
 
 export const buildCommission = (input: CommissionInput): CommissionPeriodBlock[] => {
-  const { invoices, payments, refunds, labs, persons, assignments, payouts, periods } = input;
+  const { invoices, payments, advances, refunds, labs, persons, assignments, payouts, periods } = input;
   const filter = input.personFilter && input.personFilter !== 'all' ? input.personFilter : null;
   const labById = new Map(labs.map((lab) => [lab.id, lab]));
 
@@ -258,6 +281,10 @@ export const buildCommission = (input: CommissionInput): CommissionPeriodBlock[]
     };
 
     for (const invoice of invoices) {
+      /* A voided invoice was never owed, and a draft was never issued: neither
+         is billed work, and both used to inflate the case count and the billed
+         column. Collected money is unaffected - it comes from receipts. */
+      if (invoice.status_v2 === 'voided' || invoice.status_v2 === 'draft') continue;
       const day = dayOf(invoice.created_at || invoice.issue_date);
       if (!inPeriod(day, period)) continue;
       const row = touched(invoice.lab_id, invoice.lab_name);
@@ -266,12 +293,23 @@ export const buildCommission = (input: CommissionInput): CommissionPeriodBlock[]
     }
 
     for (const payment of payments) {
-      if (NOT_NEW_MONEY.has(String(payment.payment_type ?? ''))) continue;
+      const factor = paymentFactor(payment.payment_type);
+      if (factor === 0) continue;
       const day = dayOf(payment.payment_date);
       if (!inPeriod(day, period)) continue;
       const labId = payment.lab_id || '';
       if (!labId) continue;
-      touched(labId, payment.lab_name).collected += payment.amount || 0;
+      touched(labId, payment.lab_name).collected += factor * (payment.amount || 0);
+    }
+
+    /* Advance deposits are receipts too: the cash arrived on the deposit day
+       even though no invoice was touched. The deposit is counted here, once;
+       applying it later is an allocation and earns nothing more. */
+    for (const advance of advances || []) {
+      const day = dayOf(advance.payment_date || advance.created_at);
+      if (!inPeriod(day, period)) continue;
+      if (!advance.lab_id) continue;
+      touched(advance.lab_id, advance.lab_name).collected += advance.amount || 0;
     }
 
     for (const refund of refunds) {
@@ -283,7 +321,10 @@ export const buildCommission = (input: CommissionInput): CommissionPeriodBlock[]
     }
 
     for (const row of clinics.values()) {
-      row.commission = commissionFor(row.collected, row.rate);
+      /* Exact here; the partner row below is the rounding unit. Rounding every
+         clinic first and then adding them drifted a few rupees off the true
+         percentage of the partner's collections. */
+      row.commission = (row.collected * row.rate) / 100;
     }
 
     // Group by partner.
@@ -320,6 +361,9 @@ export const buildCommission = (input: CommissionInput): CommissionPeriodBlock[]
       row.collected += clinicRow.collected;
       row.commission += clinicRow.commission;
     }
+
+    // One rounding step per partner-period: the figure that is actually paid.
+    for (const row of byPerson.values()) row.commission = Math.round(row.commission);
 
     const rows = [...byPerson.values()]
       .filter((row) => (filter ? row.personId === filter : true))

@@ -53,7 +53,7 @@ interface Props {
  * instead of one rewritten number.
  */
 export const CommissionTab: React.FC<Props> = ({ onOpenPartners }) => {
-  const { invoices, labs, accountAdjustments, user } = useApp();
+  const { invoices, labs, accountAdjustments, advancePayments, user } = useApp();
   /* Recording or reopening a payout moves money out of the practice, so it is
      a billing post, not a report read. reports:view (held by the read-only
      Audit Checker) opens the statement; payment:record decides who can settle it. */
@@ -86,6 +86,7 @@ export const CommissionTab: React.FC<Props> = ({ onOpenPartners }) => {
       buildCommission({
         invoices,
         payments,
+        advances: advancePayments,
         refunds: accountAdjustments,
         labs,
         persons,
@@ -94,7 +95,7 @@ export const CommissionTab: React.FC<Props> = ({ onOpenPartners }) => {
         periods,
         personFilter,
       }),
-    [invoices, payments, accountAdjustments, labs, persons, assignments, payouts, periods, personFilter],
+    [invoices, payments, advancePayments, accountAdjustments, labs, persons, assignments, payouts, periods, personFilter],
   );
 
   const activeBlocks = useMemo(() => blocks.filter((block) => block.rows.length > 0), [blocks]);
