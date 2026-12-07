@@ -679,5 +679,3 @@ export const ClinicPaymentsView: React.FC = () => {
     </ReportShell>
   );
 };
-
-export default ClinicPaymentsView;

@@ -184,5 +184,3 @@ export const MonthPicker: React.FC<MonthPickerProps> = ({ label, value, onChange
     </div>
   );
 };
-
-export default MonthPicker;

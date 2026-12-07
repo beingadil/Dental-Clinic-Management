@@ -122,16 +122,10 @@ export function setCustomRoleBaseline(name: string, permissions: string[]): void
   if (name) CUSTOM_ROLE_BASELINES.set(name, [...(permissions || [])]);
 }
 
-export function clearCustomRoleBaselines(): void {
-  CUSTOM_ROLE_BASELINES.clear();
-}
-
 /** Built-ins first (code is truth), then custom roles, else none. */
 export function roleBaselineFor(role: string): string[] {
   return ROLE_BASELINE[role] || CUSTOM_ROLE_BASELINES.get(role) || [];
 }
-
-export const BUILTIN_ROLES: string[] = ['Super Admin', 'Clinic Entry Manager', 'Audit Checker'];
 
 export type BillingAction =
   | 'payment:record'

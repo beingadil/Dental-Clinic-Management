@@ -43,7 +43,6 @@ export const AXIS_TICK = { fontSize: 10, fill: 'var(--chart-axis-ink)', fontWeig
 /* The dark feature card carries its own axis ink: the theme-aware chart token
    is dark in light mode, which would vanish on the navy pane. */
 export const DARK_AXIS_TICK = { fontSize: 10, fill: '#cbd5e1', fontWeight: 600 as const };
-export const DARK_GRID_STROKE = 'rgba(255, 255, 255, 0.1)';
 
 const MONEY = new Intl.NumberFormat('en-PK', { maximumFractionDigits: 0 });
 

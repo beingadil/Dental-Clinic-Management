@@ -143,16 +143,6 @@ export const saveAssignments = (assignments: Record<string, ClinicAssignment>): 
 export const newPersonId = (): string =>
   `per_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 7)}`;
 
-export const personForLab = (
-  labId: string,
-  persons: Person[],
-  assignments: Record<string, ClinicAssignment>
-): Person | null => {
-  const a = assignments[labId];
-  if (!a || !a.personId) return null;
-  return persons.find((p) => p.id === a.personId) ?? null;
-};
-
 export const effectiveRate = (
   labId: string,
   persons: Person[],

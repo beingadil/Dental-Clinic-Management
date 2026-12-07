@@ -1,5 +1,4 @@
 import type { LedgerReportRow, LedgerReportSummary } from './ledgerReport';
-import { toCSV } from './csvExport';
 
 export interface LedgerCsvMeta {
   clinicLabel: string;
@@ -162,12 +161,4 @@ export function buildLedgerCsvRows(
     ledgerTotalsRow('OPENING BALANCE', { balance: summary.openingBalance }),
     ledgerTotalsRow('CLOSING BALANCE', { balance: summary.closingBalance }),
   ].map((row) => row.map(csvCell));
-}
-
-export function buildLedgerCsv(
-  rows: LedgerReportRow[],
-  summary: LedgerReportSummary,
-  meta: LedgerCsvMeta,
-): string {
-  return toCSV(buildLedgerCsvRows(rows, summary, meta));
 }

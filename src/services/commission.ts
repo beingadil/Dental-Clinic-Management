@@ -479,11 +479,3 @@ export const removePayout = (input: { id: string; actor?: string; reason?: strin
     // See above: the removal already happened and must not be half-undone.
   }
 };
-
-/** Total commission paid to a partner across the periods on screen. */
-export const paidFor = (blocks: CommissionPeriodBlock[], personId: string): number =>
-  blocks.reduce(
-    (total, block) =>
-      total + (block.rows.find((row) => row.personId === personId)?.payout?.amount ?? 0),
-    0,
-  );
