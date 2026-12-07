@@ -143,6 +143,13 @@ export function useAuthDomain(deps: {
   // First-run admin provisioning (hashed like any other user)
   const createInitialAdmin = async (name: string, username: string, password: string): Promise<void> => {
     if (!isDatabaseReady()) return;
+    /* First-run provisioning, not a back door: once an administrator exists,
+       any caller that reaches this function must not be able to mint another
+       one without authenticating. */
+    if (usersRepo.all().some((u: any) => u.is_super_admin)) {
+      showToast('An administrator already exists - sign in instead.', 'error');
+      return;
+    }
     if (!password || password.length < 8) {
       showToast('Choose a password of at least 8 characters for the administrator account', 'error');
       return;

@@ -244,6 +244,13 @@ pub async fn save_webview_as_pdf(
     if target.is_dir() {
         return Err("Refusing to overwrite a directory.".into());
     }
+    // Same boundary as every export: never into the app's own trees.
+    if crate::is_inside_app_dirs(webview.app_handle(), &target) {
+        return Err(
+            "Refusing to write inside the application's own data or install folder. Choose another destination."
+                .into(),
+        );
+    }
     let name_ends_pdf = target
         .file_name()
         .and_then(|n| n.to_str())

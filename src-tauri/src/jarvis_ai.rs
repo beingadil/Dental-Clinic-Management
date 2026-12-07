@@ -344,7 +344,16 @@ pub async fn jarvis_chat(
             Some(k) => k.clone(),
             None => continue,
         };
-        let url = format!("{}/chat/completions", provider.base_url.trim_end_matches('/'));
+        // Pinned in Rust: the webview supplies base_url, and the key rides on it.
+        let base = match pinned_base_url(&provider.id.trim().to_ascii_lowercase(), &provider.base_url) {
+            Ok(b) => b,
+            Err(_) => {
+                last_error = "invalid_provider".into();
+                last_detail = None;
+                continue;
+            }
+        };
+        let url = format!("{}/chat/completions", base.trim_end_matches('/'));
         let mut body = serde_json::json!({
             "model": provider.model,
             "temperature": temperature.unwrap_or(0.1),
@@ -490,6 +499,30 @@ fn parse_model_list(body: &str) -> Vec<String> {
 /// Groq retires ids on its own schedule, and a retired id fails every single
 /// request. `GET /models` is the only answer that tracks that, and it has to run
 /// here because the request carries the key.
+/// The base URL a stored key may be sent to.
+///
+/// The URL arrives from the webview, so honouring it verbatim would let any
+/// injected script post the saved key to its own server (`Authorization:
+/// Bearer …`). Known providers are therefore pinned to their canonical host
+/// here, in Rust, regardless of what the caller asked for. An unknown provider
+/// is the operator's own custom endpoint - the key was typed for it - so it is
+/// honoured, but https only.
+fn pinned_base_url(id: &str, requested: &str) -> Result<String, String> {
+    let canonical = match id {
+        "groq" => Some("https://api.groq.com/openai/v1"),
+        "openrouter" => Some("https://openrouter.ai/api/v1"),
+        _ => None,
+    };
+    if let Some(url) = canonical {
+        return Ok(url.to_string());
+    }
+    let requested = requested.trim().trim_end_matches('/');
+    if !requested.starts_with("https://") || requested.len() > 512 {
+        return Err("invalid base url".into());
+    }
+    Ok(requested.to_string())
+}
+
 #[tauri::command]
 pub async fn jarvis_ai_list_models(
     app: AppHandle,
@@ -498,10 +531,7 @@ pub async fn jarvis_ai_list_models(
     extra_headers: Option<BTreeMap<String, String>>,
 ) -> Result<ModelList, String> {
     let id = normalize_provider_id(&provider_id)?;
-    let base = base_url.trim().trim_end_matches('/').to_string();
-    if !(base.starts_with("https://") || base.starts_with("http://")) || base.len() > 512 {
-        return Err("invalid base url".into());
-    }
+    let base = pinned_base_url(&id, &base_url)?;
     let store = read_store(&app);
     let key = match store.keys.get(&id) {
         Some(k) => k.clone(),

@@ -264,20 +264,27 @@ const MainAppContent: React.FC = () => {
         </main>
       </div>
 
-      {/* Quick Create Case Modal triggered from Top Header / Dashboard button */}
+      {/* Quick Create Case Modal triggered from Top Header / Dashboard button.
+          Behind the SAME module gate as the Cases view: a modal mounted in the
+          shell must not hand out case data past a password the view enforces. */}
       {isNewCaseModalOpen && (
         <ErrorBoundary>
-          <CaseDetailModal onClose={() => setIsNewCaseModalOpen(false)} />
+          <ModuleAccessGate module="cases" view="cases">
+            <CaseDetailModal onClose={() => setIsNewCaseModalOpen(false)} />
+          </ModuleAccessGate>
         </ErrorBoundary>
       )}
 
-      {/* Case Detail Modal triggered from Global Search or Notifications */}
+      {/* Case Detail Modal triggered from Global Search or Notifications - the
+          path that used to bypass the Cases password entirely. */}
       {selectedCaseForModal && (
         <ErrorBoundary>
-          <CaseDetailModal
-            initialCase={selectedCaseForModal}
-            onClose={() => setSelectedCaseForModal(null)}
-          />
+          <ModuleAccessGate module="cases" view="cases">
+            <CaseDetailModal
+              initialCase={selectedCaseForModal}
+              onClose={() => setSelectedCaseForModal(null)}
+            />
+          </ModuleAccessGate>
         </ErrorBoundary>
       )}
 

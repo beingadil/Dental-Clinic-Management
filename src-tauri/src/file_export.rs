@@ -64,9 +64,23 @@ fn export_extension(path: &std::path::Path) -> Option<String> {
 /// Write `bytes_b64` to `path`, which the frontend obtained from the native
 /// save dialog. Returns the path written and the byte count.
 #[tauri::command]
-pub fn save_file_bytes(path: String, bytes_b64: String) -> Result<ExportResult, String> {
+pub fn save_file_bytes(
+    app: tauri::AppHandle,
+    path: String,
+    bytes_b64: String,
+) -> Result<ExportResult, String> {
     let bytes = base64_decode(&bytes_b64)?;
     let target = PathBuf::from(&path);
+
+    /* Never into the app's own trees (database, keys, staged updater receipt,
+       compiled frontend): writing there is persistence or credential theft,
+       not an export. */
+    if crate::is_inside_app_dirs(&app, &target) {
+        return Err(
+            "Refusing to write inside the application's own data or install folder. Choose another destination."
+                .into(),
+        );
+    }
 
     let ext = export_extension(&target).ok_or_else(|| {
         "Refusing to write a file without a recognised extension — choose a destination ending in .csv, .xlsx, .pdf, .html, .sql, .json, .txt or .dentalbackup.".to_string()

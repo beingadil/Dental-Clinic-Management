@@ -486,7 +486,11 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
           const sess = sessionsRepo.findValid(token);
           if (sess) {
             const row = usersRepo.byId(sess.user_id) as any;
-            if (row) {
+            /* A disabled account must not come back through a 30-day session:
+               login checks is_active, restore has to check it too. */
+            if (row && !row.is_active) {
+              safeRemoveItem('dsw_session_token');
+            } else if (row) {
               const safe = { ...row } as any;
               delete safe.password_hash;
               delete safe.password_salt;

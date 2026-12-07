@@ -96,8 +96,17 @@ fn backup_delete(state: State<DbState>, name: String) -> Result<(), String> {
             .clone()
     };
     let dir = path.parent().ok_or_else(|| "no parent dir".to_string())?;
-    // Refuse anything that isn't a plain .bak file name.
-    if name.contains('\\') || name.contains('/') || name.contains("..") || !name.ends_with(".bak") {
+    /* Refuse anything that isn't a plain .bak file name. The component check
+       also rejects drive-relative names ("C:victim.bak"): Windows'
+       PathBuf::push replaces the base for a prefixed path, so the join below
+       could otherwise leave the backup directory. */
+    if name.contains('\\')
+        || name.contains('/')
+        || name.contains(':')
+        || name.contains("..")
+        || !name.ends_with(".bak")
+        || std::path::Path::new(&name).file_name().and_then(|n| n.to_str()) != Some(name.as_str())
+    {
         return Err("invalid backup file name".to_string());
     }
     fs::remove_file(dir.join(&name)).map_err(|e| format!("delete failed: {e}"))
@@ -191,6 +200,40 @@ fn recover_interrupted_save(db_path: &std::path::Path) -> Result<bool, String> {
     }
     fs::rename(&tmp, db_path).map_err(|e| format!("cannot recover temp database: {e}"))?;
     Ok(true)
+}
+
+/// True when `target` sits inside the app's own data or install directory.
+///
+/// Those trees belong to the app, not to the operator: the database, the
+/// provider keys, the staged updater receipt and the compiled frontend live
+/// there. An export or a saved PDF must never overwrite them - a webview that
+/// could write `dist/index.html` or `jarvis-ai.json` turns a file save into
+/// code execution or credential theft. The save dialogs still let the operator
+/// choose any OTHER destination.
+pub(crate) fn is_inside_app_dirs(app: &AppHandle, target: &std::path::Path) -> bool {
+    let mut roots: Vec<PathBuf> = Vec::new();
+    if let Ok(p) = app.path().app_data_dir() {
+        roots.push(p);
+    }
+    if let Ok(p) = app.path().app_local_data_dir() {
+        roots.push(p);
+    }
+    if let Ok(exe) = std::env::current_exe() {
+        if let Some(dir) = exe.parent() {
+            roots.push(dir.to_path_buf());
+        }
+    }
+    let Some(parent) = target.parent() else {
+        return false;
+    };
+    let Ok(parent) = fs::canonicalize(parent) else {
+        return false;
+    };
+    let full = parent.join(target.file_name().unwrap_or_default());
+    roots
+        .iter()
+        .filter_map(|root| fs::canonicalize(root).ok())
+        .any(|root| full.starts_with(root))
 }
 
 /// Opens (creating if needed) the real SQLite file and remembers its path.
@@ -475,6 +518,15 @@ fn reveal_saved_file(app: AppHandle, path: String) -> Result<(), String> {
     if !target.is_file() {
         return Err("That file no longer exists.".into());
     }
+    /* Local paths only: explorer on a UNC path makes this machine authenticate
+       to an attacker-controlled SMB share (NTLM coercion). A saved export is
+       always an absolute path on a local drive. */
+    if path.starts_with("\\\\") || path.starts_with("//") {
+        return Err("Refusing to open a network path.".into());
+    }
+    if !target.is_absolute() {
+        return Err("Refusing to open a relative path.".into());
+    }
 
     #[cfg(target_os = "windows")]
     {
@@ -722,6 +774,17 @@ async fn update_install(
     // The version lands in the staged filename — never allow path characters.
     if !is_valid_version_string(&version) {
         return Err("Refusing to install: invalid version string".into());
+    }
+    /* A downgrade is not an update: an OLD official installer verifies against
+       its own release sums just as well as a new one. The webview chooses
+       `version`, so the floor is enforced here, never in the UI alone. */
+    let running_version = app.package_info().version.to_string();
+    if let (Some(target), Some(running)) = (parse_semver(&version), parse_semver(&running_version)) {
+        if semver_cmp(&target, &running) != std::cmp::Ordering::Greater {
+            return Err(format!(
+                "Refusing to install {version}: it is not newer than the running {running_version}."
+            ));
+        }
     }
 
     // 600s covers the installer with enormous headroom: the bundle is ~4 MB, so
@@ -1462,7 +1525,12 @@ pub fn run() {
             update_discard,
             update_cleanup_settled,
             update_diagnostics,
-            apply_app_patch,
+            /* NOT registered: apply_app_patch is an unsigned remote-code
+               channel (the manifest authenticates nothing - its hashes live in
+               the same file). The hot-patch channel is disabled in production
+               (HOT_PATCH_ENABLED in updateService), and a JS-only gate is not a
+               boundary: an injected script could invoke the command directly.
+               Re-register only with a signed manifest. */
             jarvis_ai::jarvis_ai_set_key,
             jarvis_ai::jarvis_ai_clear_key,
             jarvis_ai::jarvis_ai_keys_present,

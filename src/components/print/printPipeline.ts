@@ -68,7 +68,13 @@ export function buildStandaloneHtml(
   containerHtml: string,
   opts?: { title?: string; extraCss?: string; styles?: string },
 ): string {
-  const title = opts?.title || 'Print Document';
+  /* Escaped: the title reaches a saved HTML file that opens outside the app's
+     CSP. Today's callers pass a case number or a date, but a future caller
+     passing a patient name must not be able to inject markup. */
+  const title = (opts?.title || 'Print Document')
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;');
   const styles = opts?.styles ?? collectInlineStyles();
   const extra = opts?.extraCss ? `\n  <style>${opts.extraCss}</style>` : '';
   return `<!DOCTYPE html>
