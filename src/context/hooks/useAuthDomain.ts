@@ -7,11 +7,11 @@ import {
 } from '../../types';
 import type { UserRow } from '../../db/repos';
 import { usersRepo, sessionsRepo, caseTypesRepo, auditRepo, userClinicsRepo, userPermissionsRepo } from '../../db/repos';
-import { ROLE_BASELINE, ALL_ACTIONS, DESTRUCTIVE_ACTIONS, roleBaselineFor, setCustomRoleBaseline } from '../../services/permissions';
+import { ROLE_BASELINE, ALL_ACTIONS, DESTRUCTIVE_ACTIONS, roleBaselineFor, setCustomRoleBaseline, can, deniedTooltip } from '../../services/permissions';
 import { rolesRepo } from '../../db/repos';
 import { isDatabaseReady, getDatabase } from '../../db/core';
 import { getTodayStr } from '../../utils/dateUtils';
-import { hashPassword, verifyPassword } from '../../db/crypto';
+import { hashPassword, needsRehash, verifyPassword } from '../../db/crypto';
 import { INITIAL_USER_PREFERENCES, INITIAL_CASE_TYPES } from '../../data/initialData';
 import { getClinicalSpecs } from '../../services/clinicalSpecsService';
 import { nextBackoff, passwordProblem } from './loginBackoff';
@@ -140,6 +140,18 @@ export function useAuthDomain(deps: {
 
   // ────────────────────────────────────────────── auth + user management
 
+  /**
+   * Refuse an account-administration call the signed-in user is not allowed
+   * to make. The Settings tab is already hidden without `users:manage`, but a
+   * UI gate is not a boundary - any script running in the webview can call
+   * these context functions directly.
+   */
+  const requireUserAdmin = (): boolean => {
+    if (can(user, 'users:manage')) return true;
+    showToast(deniedTooltip, 'error');
+    return false;
+  };
+
   // First-run admin provisioning (hashed like any other user)
   const createInitialAdmin = async (name: string, username: string, password: string): Promise<void> => {
     if (!isDatabaseReady()) return;
@@ -219,6 +231,19 @@ export function useAuthDomain(deps: {
             });
           } catch { /* audit is best-effort */ }
         } else if (await verifyPassword(passwordAttempt, row.password_hash)) {
+          /* Upgrade a hash made with an older (cheaper) cost now that the
+             password proved correct - the only moment it can be replaced
+             without asking the user for anything. A failed upgrade must never
+             fail the login. */
+          if (needsRehash(row.password_hash)) {
+            try {
+              const upgraded = await hashPassword(passwordAttempt);
+              usersRepo.update(row.id, {
+                password_hash: upgraded,
+                password_salt: upgraded.split('$')[2] ?? '',
+              });
+            } catch { /* keep the old hash; the login itself succeeded */ }
+          }
           authenticatedUser = {
             id: row.id,
             username: row.username,
@@ -315,6 +340,7 @@ export function useAuthDomain(deps: {
   };
 
   const addUser = async (newUser: Omit<UserProfile, 'id' | 'created_at'>): Promise<UserProfile | undefined> => {
+    if (!requireUserAdmin()) return;
     const pwProblem = passwordProblem(newUser.password);
     if (pwProblem) {
       showToast(`${pwProblem} to create a user`, 'error');
@@ -383,6 +409,11 @@ export function useAuthDomain(deps: {
   };
 
   const updateUser = async (id: string, updates: Partial<UserProfile>) => {
+    /* Self-service (own profile/password, from Account) needs no admin right;
+       changing anyone else - or granting yourself a role - does. */
+    const isSelf = id === user?.id;
+    const changesAuthority = updates.role !== undefined || updates.isSuperAdmin !== undefined;
+    if ((!isSelf || changesAuthority) && !requireUserAdmin()) return;
     /* An admin password reset is a password SET, so it obeys the same rule as
        creating an account. It did not: the reset dialog only disabled its
        button on an empty string, so `updateUser(id, { password: 'a' })` was
@@ -455,6 +486,7 @@ export function useAuthDomain(deps: {
   };
 
   const deleteUser = (id: string) => {
+    if (!requireUserAdmin()) return;
     // The Super Admin account is protected; every other account can be removed.
     setUsers((prev) => prev.filter((u) => u.id !== id || !!u.isSuperAdmin));
     if (isDatabaseReady()) {
@@ -489,6 +521,7 @@ export function useAuthDomain(deps: {
   };
 
   const setUserPermissions = (userId: string, actions: string[]) => {
+    if (!requireUserAdmin()) return;
     const normalized = Array.from(new Set((actions || []).filter(Boolean)));
     const target = users.find((u) => u.id === userId);
     const isSuper = !!target?.isSuperAdmin;

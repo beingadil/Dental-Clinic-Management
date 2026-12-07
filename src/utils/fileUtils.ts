@@ -40,7 +40,15 @@ export const openFileInBrowser = (
         byteNumbers[i] = byteCharacters.charCodeAt(i);
       }
       const byteArray = new Uint8Array(byteNumbers);
-      const blob = new Blob([byteArray], { type: mime });
+      /* The MIME was chosen by whoever uploaded the file. Opening it as-is
+         would let an HTML/SVG attachment run as a same-origin blob document
+         with the app's storage (session token included) reachable. Only
+         media that cannot script is previewed; everything else is forced to
+         a download. */
+      const previewable = /^(image\/(png|jpe?g|gif|webp|bmp)|application\/pdf|text\/plain)$/i;
+      const blob = new Blob([byteArray], {
+        type: previewable.test(mime) ? mime : 'application/octet-stream',
+      });
       const blobUrl = URL.createObjectURL(blob);
 
       // Open Blob URL in a new browser tab

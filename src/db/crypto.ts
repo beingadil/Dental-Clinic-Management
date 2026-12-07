@@ -3,7 +3,21 @@
  * Format: pbkdf2$<iterations>$<salt-b64>$<hash-b64>
  */
 
-const ITERATIONS = 150_000;
+/**
+ * Current PBKDF2 cost. OWASP's floor for PBKDF2-HMAC-SHA256 is 600k; hashes
+ * made with a lower count stay verifiable and are upgraded on next login
+ * (`needsRehash`).
+ */
+const ITERATIONS = 600_000;
+
+/**
+ * Highest iteration count a stored hash may ask for.
+ *
+ * The count comes from the stored string, which a restored/corrupted database
+ * controls - an absurd value would stall the login screen deriving forever.
+ * Anything above this is treated as unreadable, not as a stronger hash.
+ */
+const MAX_ITERATIONS = 4_000_000;
 
 function toBase64(buffer: ArrayBuffer): string {
   const bytes = new Uint8Array(buffer);
@@ -45,12 +59,36 @@ export async function hashPassword(password: string): Promise<string> {
   return `pbkdf2$${ITERATIONS}$${toBase64(salt.buffer as ArrayBuffer)}$${toBase64(bits)}`;
 }
 
+/**
+ * Iteration count of a stored hash, or null when it is unreadable or outside
+ * the accepted range.
+ */
+export function storedIterations(stored: string): number | null {
+  const [scheme, iterStr] = (stored || '').split('$');
+  if (scheme !== 'pbkdf2' || !iterStr) return null;
+  const iterations = parseInt(iterStr, 10);
+  if (!Number.isFinite(iterations) || iterations <= 0 || iterations > MAX_ITERATIONS) {
+    return null;
+  }
+  return iterations;
+}
+
+/**
+ * True when a stored hash is cheaper than today's cost and should be rewritten
+ * after a successful verify. A hash this build cannot read also counts - the
+ * only safe moment to replace it is right after the password proved correct.
+ */
+export function needsRehash(stored: string): boolean {
+  const iterations = storedIterations(stored);
+  return iterations === null || iterations < ITERATIONS;
+}
+
 export async function verifyPassword(password: string, stored: string): Promise<boolean> {
   try {
-    const [scheme, iterStr, saltB64, hashB64] = stored.split('$');
-    if (scheme !== 'pbkdf2' || !iterStr || !saltB64 || !hashB64) return false;
-    const iterations = parseInt(iterStr, 10);
-    if (!Number.isFinite(iterations) || iterations <= 0) return false;
+    const [scheme, , saltB64, hashB64] = stored.split('$');
+    if (scheme !== 'pbkdf2' || !saltB64 || !hashB64) return false;
+    const iterations = storedIterations(stored);
+    if (iterations === null) return false;
     const salt = fromBase64(saltB64);
     const expected = fromBase64(hashB64);
     const bits = await deriveBits(password, salt, iterations);

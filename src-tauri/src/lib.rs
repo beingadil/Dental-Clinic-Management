@@ -807,7 +807,17 @@ async fn update_install(
     // Stream to a temp file, hashing as we go.
     let dir = std::env::temp_dir().join("dental-solutions-update");
     fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
-    let staged = dir.join(format!("Dental.Solutions_{}_x64-setup.exe", version));
+    /* A fresh subdirectory per install. The installer name is predictable, so
+       a same-user process could pre-create it as a hardlink to a victim file
+       and the write below would truncate that file through the link. A new
+       directory plus CREATE_NEW (below) means the path cannot already exist. */
+    let stamp = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_millis())
+        .unwrap_or(0);
+    let payload_dir = dir.join(format!("install-{stamp}"));
+    fs::create_dir_all(&payload_dir).map_err(|e| e.to_string())?;
+    let staged = payload_dir.join(format!("Dental.Solutions_{}_x64-setup.exe", version));
 
     let mut res = client
         .get(&url)
@@ -819,7 +829,11 @@ async fn update_install(
     }
     let total = res.content_length().unwrap_or(0);
 
-    let mut file = fs::File::create(&staged).map_err(|e| e.to_string())?;
+    let mut file = fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(&staged)
+        .map_err(|e| e.to_string())?;
     let mut hasher = Sha256::new();
     let mut received: u64 = 0;
     let mut last_emit = std::time::Instant::now();
