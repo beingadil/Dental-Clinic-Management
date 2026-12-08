@@ -397,3 +397,33 @@
     page-break-before: always;
   }
 }
+
+/* =========================================================================
+   Native PDF capture (Save PDF / Print on desktop).
+
+   WebView2's PrintToPdfStream paints the page as displayed, so withPdfCapture()
+   (src/utils/pdfCapture.ts) lifts the real @media print rules onto the screen
+   for the capture's duration and adds this class. These rules are the one part
+   that cannot be lifted: on screen the containing block is the window, not the
+   paper content box, and the canvas behind everything is the app's, not the
+   printer's white page.
+   ========================================================================= */
+html body.pdf-capture-on {
+  background: #ffffff !important;
+  background-image: none !important;
+}
+
+html body.pdf-capture-on .print-area,
+html body.pdf-capture-on .print-area.printable-area {
+  left: var(--capture-page-margin, var(--page-margin)) !important;
+  top: var(--capture-page-margin, var(--page-margin)) !important;
+  width: calc(var(--capture-paper-w, var(--paper-w)) - 2 * var(--capture-page-margin, var(--page-margin))) !important;
+  max-width: none !important;
+}
+
+html body.pdf-capture-on:not(:has(.print-area)) .print-page {
+  width: calc(var(--capture-paper-w, var(--paper-w)) - 2 * var(--capture-page-margin, var(--page-margin))) !important;
+  margin: 0 auto !important;
+  padding: 0 !important;
+  background: #ffffff !important;
+}

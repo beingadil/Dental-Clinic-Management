@@ -40,7 +40,7 @@ describe('probe: partner assignment across restore + boot sync', () => {
     engine.migrate();
     setDatabase(engine);
     personsRepo.insert({ id: 'per-1', name: 'Imran', commissionRate: 5, rateScope: 'person', createdAt: '2026-01-01' });
-    const lab = labsRepo.insert({ id: 'lab-1', name: 'Alpha Clinic', created_at: '2026-01-01' });
+    labsRepo.insert({ id: 'lab-1', name: 'Alpha Clinic', created_at: '2026-01-01' });
     labsRepo.update('lab-1', { person_id: 'per-1', commission_rate: null });
     expect(labsRepo.byId('lab-1')!.person_id).toBe('per-1');
 

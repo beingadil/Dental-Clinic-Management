@@ -11,6 +11,7 @@
  * the helper reports `unsupported` and callers keep their print button.
  */
 import { isDesktop } from '../db/persistence';
+import { withPdfCapture } from '../utils/pdfCapture';
 // Static, unlike the dialog below: `@tauri-apps/api/core` is already in the
 // entry chunk because window.js re-exports it statically, so the dynamic form
 // deferred nothing. The dialog plugin stays lazy — it is a genuine split point.
@@ -75,11 +76,10 @@ export async function saveAsPdf(
     if (!path) return { status: 'cancelled' };
     const safePath = path.toLowerCase().endsWith('.pdf') ? path : `${path}.pdf`;
 
-    await invokeFn('save_webview_as_pdf', {
-      path: safePath,
-      marginMm: options.marginMm ?? null,
-      paper: options.paper ?? null,
-    });
+    await withPdfCapture(
+      () => invokeFn!('save_webview_as_pdf', { path: safePath, marginMm: options.marginMm ?? null, paper: options.paper ?? null }),
+      { marginMm: options.marginMm, paper: options.paper },
+    );
     return { status: 'saved', path: safePath };
   } catch (err) {
     return { status: 'error', message: err instanceof Error ? err.message : String(err) };
@@ -99,10 +99,10 @@ export async function printAsPdf(options: SaveAsPdfOptions = {}): Promise<string
   const ok = await loadTauriApis();
   if (!ok || !invokeFn) return null;
   try {
-    const path = await invokeFn('print_webview_as_pdf', {
-      marginMm: options.marginMm ?? null,
-      paper: options.paper ?? null,
-    });
+    const path = await withPdfCapture(
+      () => invokeFn!('print_webview_as_pdf', { marginMm: options.marginMm ?? null, paper: options.paper ?? null }),
+      { marginMm: options.marginMm, paper: options.paper },
+    );
     return typeof path === 'string' ? path : null;
   } catch {
     return null;
