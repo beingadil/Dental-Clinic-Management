@@ -1,3 +1,11 @@
+## [2.43.14] - 2026-12-09
+
+### Changed
+- **Release pipeline only** — no application changes. The post-release
+  manifest verifier now retries with a cache-busting timestamp, so a stale
+  CDN copy can no longer fail an otherwise successful release run (as it did
+  for 2.43.13). The installer is the same app as 2.43.13.
+
 ## [2.43.13] - 2026-12-08
 
 ### Fixed
