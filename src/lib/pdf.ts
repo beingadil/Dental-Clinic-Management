@@ -25,7 +25,7 @@ import { saveFile } from './saveFile';
 export type PaperKind = 'a4' | 'letter';
 export type Orientation = 'portrait' | 'landscape';
 
-export interface Geo {
+interface Geo {
   W: number; H: number; MARGIN: number;
   CONTENT_W: number;
   TABLE_TOP: number;   // first row's y
@@ -331,7 +331,7 @@ const HELV_W: Record<string, number> = {
   '{': 334, '|': 260, '}': 334, '~': 584,
 };
 const charW = (ch: string) => HELV_W[ch] ?? 556;
-export const textW = (s: string, size: number) =>
+const textW = (s: string, size: number) =>
   [...s].reduce((sum, ch) => sum + charW(ch), 0) / 1000 * size;
 
 /** Word-wrap text to a point-width. Never drops words: an unbreakable token
@@ -370,7 +370,7 @@ export function wrapText(s: string, maxW: number, size: number): string[] {
 }
 
 /** Shrink-to-fit for identifiers that must never be clipped mid-value. */
-export const fitShrink = (s: string, maxW: number, size: number): { text: string; size: number } => {
+const fitShrink = (s: string, maxW: number, size: number): { text: string; size: number } => {
   s = String(s ?? '');
   if (!s) return { text: '', size };
   let sz = size;
@@ -2039,7 +2039,7 @@ export interface MonthlyStatementPdfMonth {
   headline: { label: string; value: string }[];
 }
 
-export const mm = (v: number) => (v * 72) / 25.4;
+const mm = (v: number) => (v * 72) / 25.4;
 
 const MS_NAVY = { rgb: [0.106, 0.188, 0.275] as [number, number, number] };
 const MS_HAIR = { grey: 0.55 };

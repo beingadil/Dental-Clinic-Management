@@ -123,7 +123,7 @@ pub fn save_file_bytes(
 ///
 /// The frontend base64-encodes with `btoa`, so the alphabet is standard and
 /// padding is always present.
-pub(crate) fn base64_decode(text: &str) -> Result<Vec<u8>, String> {
+fn base64_decode(text: &str) -> Result<Vec<u8>, String> {
     fn val(c: u8) -> Result<u32, String> {
         match c {
             b'A'..=b'Z' => Ok((c - b'A') as u32),

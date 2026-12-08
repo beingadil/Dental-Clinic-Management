@@ -110,32 +110,6 @@ export async function printAsPdf(options: SaveAsPdfOptions = {}): Promise<string
 }
 
 /**
- * Print a PDF built from the document's own data (the Reports approach).
- *
- * Same opening step as `printAsPdf` — the OS viewer's print dialog inherits
- * the PDF's page box — but no WebView2 capture is involved, so the dark app
- * theme cannot paint "black corners" onto the paper. Returns the temp path,
- * or null when the command is unavailable/failed so callers can fall back.
- */
-export async function printGeneratedPdf(pdf: string): Promise<string | null> {
-  const ok = await loadTauriApis();
-  if (!ok || !invokeFn) return null;
-  try {
-    const bytes = new Uint8Array(pdf.length);
-    for (let i = 0; i < pdf.length; i += 1) bytes[i] = pdf.charCodeAt(i) & 0xff;
-    let binary = '';
-    const CHUNK = 0x8000;
-    for (let i = 0; i < bytes.length; i += CHUNK) {
-      binary += String.fromCharCode(...bytes.subarray(i, i + CHUNK));
-    }
-    const path = await invokeFn('print_generated_pdf', { bytesB64: btoa(binary) });
-    return typeof path === 'string' ? path : null;
-  } catch {
-    return null;
-  }
-}
-
-/**
  * Show a saved PDF in the OS file manager (selects it on Windows). Best
  * effort: the file may have been moved since it was saved, and failing to
  * reveal it must not turn a successful save into an error.

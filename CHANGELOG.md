@@ -1,3 +1,21 @@
+## [2.43.12] - 2026-12-08
+
+### Fixed
+- **Print Invoices keeps its original print design.** A 2.43.11 attempt to
+  rebuild the statement as a generated PDF changed the layout and made the
+  Print button close the app. That path is removed: the familiar statement
+  design is back, and Print uses the native capture again.
+- **Save PDF / Print no longer put the dark app mat on the paper** ("black
+  corners"): the capture applies the real print layout for its duration and
+  uses the live margin/paper settings for the page box.
+- **The old individual Account Summary options are back** in the section
+  picker: Simple / Standard / Detailed remain as shortcuts, and every row
+  (opening balance, invoices, receipts, advance received, adjustments, net
+  movement, closing balance) can be ticked on its own again.
+
+### Note
+- 2.43.11 is superseded by this release; do not use its installer.
+
 ## [2.43.11] - 2026-12-08
 
 ### Added
@@ -17,12 +35,9 @@
   deposits count as collected once, voided/draft invoices no longer bill, and
   rounding happens once per partner-period.
 - **Save PDF / Print rendered the dark app mat around the sheet** ("black
-  corners"): statements now take the Reports module's route — the PDF is BUILT
-  from the statement's sheets (real A4/Letter pages, selectable text, white
-  paper) and written straight to file, instead of painting the dark app window
-  through WebView2. Print opens that same generated PDF, so paper and preview
-  agree. Other print surfaces keep the native capture with the print layout
-  applied for its duration.
+  corners"): the native capture now gets the real print layout applied for its
+  duration, with the page box taken from the live margin/paper settings. The
+  statement's original print design is unchanged.
 - **Session hardening**: expiry and revocation are enforced on focus and every
   five minutes, activity slides the 30-day window, "Remember me" decides
   whether the session survives closing the app, the lock screen has the login

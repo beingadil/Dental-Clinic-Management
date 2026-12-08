@@ -22,7 +22,6 @@
 //! Windows message loop while waiting for the async print. The tauri command
 //! thread blocks on a channel with a 30 s timeout.
 
-use crate::file_export::base64_decode;
 use std::sync::mpsc;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use tauri::Manager as _;
@@ -332,33 +331,6 @@ pub async fn print_webview_as_pdf(
     webview
         .app_handle()
         .opener()
-        .open_path(path_str.clone(), None::<&str>)
-        .map_err(|e| format!("PDF saved to {path_str} but could not be opened: {e}"))?;
-    Ok(path_str)
-}
-
-/// Print a PDF the frontend BUILT from the document's data (the Reports
-/// approach). No WebView2 painting is involved, so a dark application theme can
-/// never end up in the file: the bytes are a document the app wrote itself.
-///
-/// The bytes are checked for the PDF signature before they are written to a
-/// temporary file, and that file lives in the system temp directory — a
-/// compromised webview cannot use this command to drop an executable anywhere.
-#[tauri::command]
-pub fn print_generated_pdf(app: tauri::AppHandle, bytes_b64: String) -> Result<String, String> {
-    let bytes = base64_decode(&bytes_b64)?;
-    if bytes.len() < 5 || &bytes[..4] != b"%PDF" {
-        return Err("The document is not a PDF.".into());
-    }
-    let stamp = SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map(|d| d.as_millis())
-        .unwrap_or(0);
-    let path = std::env::temp_dir().join(format!("dental-solutions-statement-{stamp}.pdf"));
-    std::fs::write(&path, &bytes)
-        .map_err(|e| format!("Could not write the print file: {e}"))?;
-    let path_str = path.to_string_lossy().into_owned();
-    app.opener()
         .open_path(path_str.clone(), None::<&str>)
         .map_err(|e| format!("PDF saved to {path_str} but could not be opened: {e}"))?;
     Ok(path_str)

@@ -1553,7 +1553,6 @@ pub fn run() {
             jarvis_ai::jarvis_transcribe,
             pdf_save::save_webview_as_pdf,
             pdf_save::print_webview_as_pdf,
-            pdf_save::print_generated_pdf,
             reveal_saved_file,
             file_export::save_file_bytes
         ])
