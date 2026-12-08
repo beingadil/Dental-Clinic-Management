@@ -20,10 +20,13 @@ import {
 import { expenseCategoriesRepo } from '../../db/repos';
 import { buildXlsx, XL, type XlsxCell, type XlsxSheet } from '../../lib/xlsx';
 import { saveFile } from '../../lib/saveFile';
-import { DataTable, Field, GlassSelect, Modal, ConfirmDialog, PageHeader, StatusChip, type DataTableColumn } from '../common/ui';
+import { DataTable, Field, GlassSelect, Modal, ConfirmDialog, PageHeader, StatusChip, TabsNav, type DataTableColumn } from '../common/ui';
 import { DatePickerRange } from '../common/DatePickerRange';
 import { DatePickerSingle } from '../common/DatePickerSingle';
-import { Check, Pencil, Plus, Receipt, Repeat, Search, Trash2, Wallet, X } from 'lucide-react';
+import { BarChart3, Check, Pencil, Plus, Receipt, Repeat, Search, Trash2, Wallet, X } from 'lucide-react';
+
+/** The page's two jobs, kept apart: writing the register, and reading it. */
+type ExpenseTab = 'entry' | 'reports';
 
 const todayISO = (): string => {
   const now = new Date();
@@ -76,6 +79,7 @@ export const ExpensesView: React.FC = () => {
   const { labs, invoices, advancePayments, accountAdjustments, user, showToast } = useApp();
   const canEdit = canPost(user, 'expenses:manage');
 
+  const [tab, setTab] = useState<ExpenseTab>('entry');
   const [expenses, setExpenses] = useState<Expense[]>(() => loadExpenses());
   const [categories, setCategories] = useState<ExpenseCategory[]>(() => loadExpenseCategories());
   const [from, setFrom] = useState('');
@@ -127,7 +131,10 @@ export const ExpensesView: React.FC = () => {
     .filter((e) => (e.date || '').startsWith(monthKey))
     .reduce((sum, e) => sum + e.amount, 0);
 
-  const summary = useMemo(() => expenseSummaryByMonth(filtered), [filtered]);
+  /* The report reads the WHOLE register, not the register tab's filters: a
+     report that silently follows filters hidden on another tab is how two
+     people read two different numbers from the same screen. */
+  const summary = useMemo(() => expenseSummaryByMonth(expenses), [expenses]);
 
   const collected = useMemo(() => {
     const payments = collectAllPayments(invoices);
@@ -414,25 +421,47 @@ export const ExpensesView: React.FC = () => {
         title="Expenses"
         subtitle="Every cost of the lab in one register: rent, salaries, materials, courier, commission payouts."
         actions={
-          <>
+          tab === 'entry' ? (
+            <>
+              <button type="button" onClick={() => setCategoriesOpen(true)} className="ds-glass-pill text-xs">
+                Categories
+              </button>
+              <button type="button" onClick={exportExcel} className="ds-glass-pill text-xs">
+                Export to Excel
+              </button>
+              <button
+                type="button"
+                onClick={openCreate}
+                disabled={!canEdit}
+                className="ds-glass-pill text-xs font-bold disabled:opacity-50 disabled:cursor-not-allowed"
+              >
+                <Plus className="h-3.5 w-3.5" aria-hidden /> Record expense
+              </button>
+            </>
+          ) : (
             <button type="button" onClick={exportExcel} className="ds-glass-pill text-xs">
               Export to Excel
             </button>
-            <button type="button" onClick={() => setCategoriesOpen(true)} className="ds-glass-pill text-xs">
-              Categories
-            </button>
-            <button
-              type="button"
-              onClick={openCreate}
-              disabled={!canEdit}
-              className="ds-glass-pill text-xs font-bold disabled:opacity-50 disabled:cursor-not-allowed"
-            >
-              <Plus className="h-3.5 w-3.5" aria-hidden /> Record expense
-            </button>
-          </>
+          )
         }
       />
 
+      {/* Two jobs, two tabs: the register is where entries are written and
+          corrected; the report is where the month is read. They were stacked
+          on one long page, and the report was quietly filtered by the
+          register's date/category/search controls. */}
+      <TabsNav<ExpenseTab>
+        tabs={[
+          { id: 'entry', label: 'Record Entry', icon: Wallet },
+          { id: 'reports', label: 'Reports', icon: BarChart3 },
+        ]}
+        activeTab={tab}
+        onChange={setTab}
+        variant="contained"
+      />
+
+      {tab === 'entry' && (
+        <>
       <dl className="ds-daystrip grid grid-cols-2 sm:grid-cols-4">
         <div className="ds-daystrip-cell">
           <dt>Expenses in view</dt>
@@ -505,13 +534,16 @@ export const ExpensesView: React.FC = () => {
           }
         />
       </div>
+        </>
+      )}
 
       {/* ── the accountant's read ─────────────────────────────────────── */}
+      {tab === 'reports' && (
       <div className="grid gap-4 lg:grid-cols-2">
         <div className="ds-glass-card rounded-2xl overflow-hidden">
           <div className="border-b border-ds-line px-4 py-2.5">
             <h3 className="text-[13px] font-bold text-ds-ink">Expenses by month</h3>
-            <p className="text-[11px] text-ds-muted">The same view's expenses, grouped by month and category.</p>
+            <p className="text-[11px] text-ds-muted">Every recorded expense, grouped by month and category.</p>
           </div>
           <div className="max-h-[420px] overflow-auto">
             <table className="w-full border-collapse text-left text-xs">
@@ -580,6 +612,7 @@ export const ExpensesView: React.FC = () => {
           </div>
         </div>
       </div>
+      )}
 
       {/* ── record / edit ─────────────────────────────────────────────── */}
       <Modal open={editorOpen} onClose={() => setEditorOpen(false)} label={editing ? 'Edit expense' : 'Record expense'} maxWidth="max-w-xl">
