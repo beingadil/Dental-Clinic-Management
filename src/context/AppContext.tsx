@@ -1,5 +1,6 @@
 import React, { createContext, useContext, useState, useEffect, useMemo, useRef, useCallback } from 'react';
 import { loadBackoff } from './hooks/loginBackoff';
+import { sha256Hex } from '../db/crypto';
 import { setBackupAuthorizationUser } from '../services/backupService';
 import { canPost, can, deniedTooltip, ROLE_BASELINE, roleBaselineFor, setCustomRoleBaseline } from '../services/permissions';
 import {
@@ -127,6 +128,8 @@ interface AppContextType {
   currentView: string;
   setCurrentView: (view: string) => void;
   user: UserProfile | null;
+  /** True while the persisted session is being checked at boot. */
+  sessionRestoring: boolean;
   users: UserProfile[];
   login: (usernameOrEmail: string, passwordAttempt: string, rememberMe?: boolean) => Promise<boolean>;
   logout: () => void;
@@ -436,6 +439,13 @@ function clearSessionToken(): void {
   } catch { /* storage unavailable */ }
 }
 
+/**
+ * What the `sessions` table stores: the hash, never the raw token. The raw
+ * value stays in the browser's storage, so a copied database or backup holds
+ * nothing that can be replayed as a sign-in.
+ */
+const hashSessionToken = (raw: string): Promise<string> => sha256Hex(raw);
+
 /** A login is persistent unless it explicitly said otherwise. */
 function isPersistentSession(): boolean {
   try {
@@ -486,44 +496,63 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       });
   });
 
-  const [user, setUser] = useState<UserProfile | null>(() => {
-    // Session restore: valid token in localStorage → matching row in the SQLite
-    // `sessions` table → the user. Otherwise the app starts logged out at the
-    // login screen (never auto-authenticated, never from a cached user object).
-    try {
-      if (isDatabaseReady()) {
+  const [user, setUser] = useState<UserProfile | null>(null);
+  /**
+   * True while the persisted session is being checked. Restoring is ASYNC now
+   * (the stored token is hashed before it is looked up), so App shows a splash
+   * while this is true instead of flashing the login page at every launch.
+   */
+  const [sessionRestoring, setSessionRestoring] = useState(() => !!readSessionToken());
+
+  // Session restore: raw token in browser storage -> its hash -> matching row
+  // in the SQLite `sessions` table -> the user. Otherwise the app starts
+  // logged out (never auto-authenticated, never from a cached user object).
+  useEffect(() => {
+    if (!sessionRestoring) return;
+    let cancelled = false;
+    void (async () => {
+      try {
         const token = readSessionToken();
-        if (token) {
-          const sess = sessionsRepo.findValid(token);
-          if (sess) {
-            const row = usersRepo.byId(sess.user_id) as any;
-            /* A disabled account must not come back through a 30-day session:
-               login checks is_active, restore has to check it too. */
-            if (row && !row.is_active) {
-              clearSessionToken();
-            } else if (row) {
-              const safe = { ...row } as any;
-              delete safe.password_hash;
-              delete safe.password_salt;
-              delete safe.password;
-              safe.isSuperAdmin = !!row.is_super_admin;
-              safe.clinic_ids = userClinicsRepo.idsForUser(row.id);
-              let perms = userPermissionsRepo.forUser(row.id);
-              if (!perms.length && !userPermissionsRepo.exists(row.id) && !row.is_super_admin) {
-                const baseline = roleBaselineFor(row.role);
-                if (baseline.length) { try { userPermissionsRepo.setForUser(row.id, baseline); } catch {} perms = baseline; }
-              }
-              safe.permissions = row.is_super_admin ? ROLE_BASELINE['Super Admin'] : perms;
-              return safe as UserProfile;
-            }
-          } else {
-            clearSessionToken();
+        if (!token || !isDatabaseReady()) return;
+        const sess = sessionsRepo.findValid(await hashSessionToken(token));
+        if (cancelled) return;
+        if (!sess) {
+          clearSessionToken();
+          return;
+        }
+        const row = usersRepo.byId(sess.user_id) as any;
+        /* A disabled account must not come back through a 30-day session:
+           login checks is_active, restore has to check it too. */
+        if (!row || !row.is_active) {
+          clearSessionToken();
+          return;
+        }
+        const safe = { ...row } as any;
+        delete safe.password_hash;
+        delete safe.password_salt;
+        delete safe.password;
+        safe.isSuperAdmin = !!row.is_super_admin;
+        safe.clinic_ids = userClinicsRepo.idsForUser(row.id);
+        let perms = userPermissionsRepo.forUser(row.id);
+        if (!perms.length && !userPermissionsRepo.exists(row.id) && !row.is_super_admin) {
+          const baseline = roleBaselineFor(row.role);
+          if (baseline.length) {
+            try { userPermissionsRepo.setForUser(row.id, baseline); } catch { /* best-effort */ }
+            perms = baseline;
           }
         }
+        safe.permissions = row.is_super_admin ? ROLE_BASELINE['Super Admin'] : perms;
+        if (!cancelled) setUser(safe as UserProfile);
+      } catch {
+        /* fall through to logged-out */
+      } finally {
+        if (!cancelled) setSessionRestoring(false);
       }
-    } catch { /* fall through to logged-out */ }
-    return null;
-  });
+    })();
+    return () => { cancelled = true; };
+    // Runs once: the restore decision is made at boot.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
 
   const [sidebarOpen, setSidebarOpen] = useState(false);
   const [searchTerm, setSearchTerm] = useState('');
@@ -879,41 +908,52 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   // the opaque token (never the user object, never a password) so a valid
   // session survives restarts.
   useEffect(() => {
-    if (!isDatabaseReady()) return;
-    try {
-      if (user) {
-        sessionsRepo.purgeExpired();
-        let token = readSessionToken();
-        const valid = token ? sessionsRepo.findValid(token) : undefined;
-        if (!valid || valid.user_id !== user.id) {
-          if (token) sessionsRepo.delete(token);
-          const newToken: string =
-            (crypto as any)?.randomUUID?.() ??
-            `sess-${Date.now()}-${randomToken()}`;
-          // toISOString() is CORRECT here, unlike every other stamp in this file: a
-          // session expiry is an absolute instant compared against Date.now(),
-          // never a calendar day shown to a user. Switching it to a local-day
-          // helper would make the expiry silently depend on the operator's
-          // timezone. See utils/dateUtils.ts for the rule this file otherwise
-          // follows.
-          sessionsRepo.create(newToken, user.id, new Date(Date.now() + 30 * 86400000).toISOString());
-          /* "Remember me" decides where the token lives: localStorage keeps
-             the session across app restarts, sessionStorage ends it when the
-             window closes. It used to only remember the username. */
-          writeSessionToken(newToken, isPersistentSession());
+    /* Not before the boot restore has decided: with an async restore `user`
+       is null for a moment, and this effect would delete the stored token as
+       if the operator had signed out. */
+    if (!isDatabaseReady() || sessionRestoring) return;
+    void (async () => {
+      try {
+        if (user) {
+          sessionsRepo.purgeExpired();
+          sessionsRepo.deleteLegacy();
+          const raw = readSessionToken();
+          const hash = raw ? await hashSessionToken(raw) : null;
+          const valid = hash ? sessionsRepo.findValid(hash) : undefined;
+          if (!valid || valid.user_id !== user.id) {
+            if (hash) sessionsRepo.delete(hash);
+            const newToken: string =
+              (crypto as any)?.randomUUID?.() ??
+              `sess-${Date.now()}-${randomToken()}`;
+            // toISOString() is CORRECT here, unlike every other stamp in this file: a
+            // session expiry is an absolute instant compared against Date.now(),
+            // never a calendar day shown to a user. Switching it to a local-day
+            // helper would make the expiry silently depend on the operator's
+            // timezone. See utils/dateUtils.ts for the rule this file otherwise
+            // follows.
+            sessionsRepo.create(
+              await hashSessionToken(newToken),
+              user.id,
+              new Date(Date.now() + 30 * 86400000).toISOString(),
+            );
+            /* "Remember me" decides where the token lives: localStorage keeps
+               the session across app restarts, sessionStorage ends it when the
+               window closes. It used to only remember the username. */
+            writeSessionToken(newToken, isPersistentSession());
+          }
+        } else {
+          const raw = readSessionToken();
+          if (raw) {
+            sessionsRepo.delete(await hashSessionToken(raw));
+            clearSessionToken();
+          }
         }
-      } else {
-        const token = readSessionToken();
-        if (token) {
-          sessionsRepo.delete(token);
-          clearSessionToken();
-        }
+      } catch (e) {
+        // eslint-disable-next-line no-console
+        console.warn('[session] persist failed:', e);
       }
-    } catch (e) {
-      // eslint-disable-next-line no-console
-      console.warn('[session] persist failed:', e);
-    }
-  }, [user]);
+    })();
+  }, [user, sessionRestoring]);
 
   /* Live session enforcement and sliding expiry.
    *
@@ -930,15 +970,16 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     if (!user || !isDatabaseReady()) return;
     const tokenOf = () => readSessionToken();
     let lastRenew = 0;
+    /* Both lookups hash the presented token first - the table stores hashes. */
     const renew = () => {
       const token = tokenOf();
       if (!token) return;
       const nowMs = Date.now();
       if (nowMs - lastRenew < 60 * 60 * 1000) return;
       lastRenew = nowMs;
-      try {
-        sessionsRepo.touch(token, new Date(nowMs + 30 * 86400000).toISOString());
-      } catch { /* a failed touch only shortens the window */ }
+      void hashSessionToken(token)
+        .then((hash) => sessionsRepo.touch(hash, new Date(nowMs + 30 * 86400000).toISOString()))
+        .catch(() => { /* a failed touch only shortens the window */ });
     };
     const enforce = () => {
       const token = tokenOf();
@@ -946,16 +987,20 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         setUser(null);
         return;
       }
-      let sess: { user_id: string } | undefined;
-      try {
-        sess = sessionsRepo.findValid(token);
-      } catch {
-        return; // a database hiccup is not proof of logout
-      }
-      if (!sess || sess.user_id !== user.id) {
-        clearSessionToken();
-        setUser(null);
-      }
+      void hashSessionToken(token)
+        .then((hash) => {
+          let sess: { user_id: string } | undefined;
+          try {
+            sess = sessionsRepo.findValid(hash);
+          } catch {
+            return; // a database hiccup is not proof of logout
+          }
+          if (!sess || sess.user_id !== user.id) {
+            clearSessionToken();
+            setUser(null);
+          }
+        })
+        .catch(() => { /* cannot hash: not proof of logout */ });
     };
     const onVisible = () => {
       if (document.visibilityState === 'visible') enforce();
@@ -2578,6 +2623,7 @@ const deleteLab = (id: string) => {
 
         unreadCount,
         overdueCount,
+        sessionRestoring,
 
         updateBrandingSettings,
         getBackupData,

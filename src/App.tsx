@@ -61,7 +61,7 @@ const MainAppContent: React.FC = () => {
   // re-render and always sees the current state — `addCase` numbers cases from
   // the render closure it was created in, so a stale handle books duplicates.
   const app = useApp();
-  const { user, currentView, selectedCaseForModal, setSelectedCaseForModal } = app;
+  const { user, sessionRestoring, currentView, selectedCaseForModal, setSelectedCaseForModal } = app;
   // Analytics & Reports is a nav GROUP of two views; the rail (and the role
   // login redirect) hands over a view id, this resolves which surface it is.
   const reportsTab = reportsTabForView(currentView);
@@ -110,6 +110,17 @@ const MainAppContent: React.FC = () => {
       return () => uninstall?.();
     }
   }, []);
+
+  /* A session check is in flight: show the same quiet splash the database boot
+     uses instead of flashing the login page on every launch. */
+  if (sessionRestoring) {
+    return (
+      <div className="h-screen w-screen flex flex-col items-center justify-center bg-slate-50 gap-4">
+        <div className="w-10 h-10 border-4 border-indigo-200 border-t-indigo-600 rounded-full animate-spin" />
+        <div className="text-slate-600 font-medium">Restoring your session…</div>
+      </div>
+    );
+  }
 
   if (!user) {
     return (

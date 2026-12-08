@@ -129,6 +129,13 @@ export const usersRepo = {
   },
 };
 
+/**
+ * Sessions.
+ *
+ * `token` holds the SHA-256 of the bearer token, never the token itself: the
+ * raw value lives only in the browser's storage. A stolen database (or backup)
+ * therefore contains nothing that can be replayed as a sign-in.
+ */
 export const sessionsRepo = {
   create(token: string, userId: string, expiresAt: string): void {
     requireEngine().run(
@@ -163,6 +170,13 @@ export const sessionsRepo = {
   },
   purgeExpired(): void {
     requireEngine().run('DELETE FROM sessions WHERE expires_at <= ?', [now()]);
+  },
+  /** Drops pre-hash rows (raw tokens). One-time: those sessions cannot be
+   *  verified any more, so their owners sign in again. */
+  deleteLegacy(): void {
+    requireEngine().run(
+      "DELETE FROM sessions WHERE length(token) != 64 OR token GLOB '*[^0-9a-f]*'",
+    );
   },
 };
 
