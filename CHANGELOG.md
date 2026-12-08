@@ -1,4 +1,4 @@
-## [2.43.10] - 2026-12-08
+## [2.43.11] - 2026-12-08
 
 ### Added
 - **Expenses module** (sidebar → Management): a register for every lab cost -
