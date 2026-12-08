@@ -23,10 +23,14 @@ import { saveFile } from '../../lib/saveFile';
 import { DataTable, Field, GlassSelect, Modal, ConfirmDialog, PageHeader, StatusChip, TabsNav, type DataTableColumn } from '../common/ui';
 import { DatePickerRange } from '../common/DatePickerRange';
 import { DatePickerSingle } from '../common/DatePickerSingle';
-import { BarChart3, Check, Pencil, Plus, Receipt, Repeat, Search, Trash2, Wallet, X } from 'lucide-react';
+import { SavePdfButton } from '../print/SavePdfButton';
+import { printCurrentDocument } from '../../utils/printDocument';
+import { BarChart3, Check, Pencil, Plus, Printer, Receipt, Repeat, Search, Trash2, Wallet, X } from 'lucide-react';
 
 /** The page's two jobs, kept apart: writing the register, and reading it. */
 type ExpenseTab = 'entry' | 'reports';
+/** The two reports are read for different reasons - kept apart too. */
+type ReportTab = 'expense' | 'profit';
 
 const todayISO = (): string => {
   const now = new Date();
@@ -76,10 +80,11 @@ const blankForm = (): ExpenseForm => ({
  * category, and collected − expenses as the profit figure.
  */
 export const ExpensesView: React.FC = () => {
-  const { labs, invoices, advancePayments, accountAdjustments, user, showToast } = useApp();
+  const { labs, invoices, advancePayments, accountAdjustments, user, showToast, brandingSettings } = useApp();
   const canEdit = canPost(user, 'expenses:manage');
 
   const [tab, setTab] = useState<ExpenseTab>('entry');
+  const [reportTab, setReportTab] = useState<ReportTab>('expense');
   const [expenses, setExpenses] = useState<Expense[]>(() => loadExpenses());
   const [categories, setCategories] = useState<ExpenseCategory[]>(() => loadExpenseCategories());
   const [from, setFrom] = useState('');
@@ -417,6 +422,7 @@ export const ExpensesView: React.FC = () => {
 
   return (
     <div className="expenses-module print-page space-y-5">
+      <div className="no-print">
       <PageHeader
         title="Expenses"
         subtitle="Every cost of the lab in one register: rent, salaries, materials, courier, commission payouts."
@@ -445,6 +451,7 @@ export const ExpensesView: React.FC = () => {
           )
         }
       />
+      </div>
 
       {/* Two jobs, two tabs: the register is where entries are written and
           corrected; the report is where the month is read. They were stacked
@@ -458,6 +465,7 @@ export const ExpensesView: React.FC = () => {
         activeTab={tab}
         onChange={setTab}
         variant="contained"
+        className="no-print"
       />
 
       {tab === 'entry' && (
@@ -539,13 +547,62 @@ export const ExpensesView: React.FC = () => {
 
       {/* ── the accountant's read ─────────────────────────────────────── */}
       {tab === 'reports' && (
-      <div className="grid gap-4 lg:grid-cols-2">
+      /* `print-flow`: the shell's print contract drops every other child of
+         .print-page, so this is what marks the report as the document. */
+      <div className="space-y-3 print-flow">
+        {/* A4 for the Print path: the paper the report is laid out for. Save
+            PDF passes the same box to WebView2 itself. */}
+        <style>{`@page { size: A4; margin: 12mm; }`}</style>
+
+        {/* The report's own masthead: it is the document, so it prints too. */}
+        <div className="flex flex-wrap items-end justify-between gap-2 border-b-2 border-ds-ink pb-2">
+          <div>
+            <div className="text-base font-bold text-ds-ink">
+              {brandingSettings?.appName || brandingSettings?.lab_name || 'Dental Solutions'}
+            </div>
+            <div className="text-[12px] font-bold uppercase tracking-[0.2em] text-ds-body">
+              {reportTab === 'expense' ? 'Expense Report' : 'Profit Report'}
+            </div>
+          </div>
+          <div className="text-[11px] text-ds-muted">
+            All recorded expenses · generated {new Date().toLocaleString()}
+          </div>
+        </div>
+
+        {/* Two reports, one at a time: side by side they were cramped, and
+            each answers a different question. */}
+        <div className="no-print flex flex-wrap items-center justify-between gap-2">
+          <TabsNav<ReportTab>
+            tabs={[
+              { id: 'expense', label: 'Expense Report', icon: Receipt },
+              { id: 'profit', label: 'Profit Report', icon: BarChart3 },
+            ]}
+            activeTab={reportTab}
+            onChange={setReportTab}
+            variant="contained"
+          />
+          <div className="flex items-center gap-2">
+            <button type="button" onClick={() => void printCurrentDocument()} className="ds-glass-pill text-xs">
+              <Printer className="h-3.5 w-3.5" aria-hidden /> Print
+            </button>
+            <SavePdfButton
+              suggestedName={`${reportTab === 'expense' ? 'Expense' : 'Profit'}-Report-${todayISO()}.pdf`}
+              marginMm={12}
+              paper="a4"
+              className="ds-glass-pill text-xs"
+            />
+          </div>
+        </div>
+
+        {reportTab === 'expense' && (
         <div className="ds-glass-card rounded-2xl overflow-hidden">
           <div className="border-b border-ds-line px-4 py-2.5">
             <h3 className="text-[13px] font-bold text-ds-ink">Expenses by month</h3>
             <p className="text-[11px] text-ds-muted">Every recorded expense, grouped by month and category.</p>
           </div>
-          <div className="max-h-[420px] overflow-auto">
+          {/* No inner scroller: the page scrolls, and on paper a capped box
+              would clip the report to its first screenful. */}
+          <div>
             <table className="w-full border-collapse text-left text-xs">
               <thead className="ds-th sticky top-0 z-10">
                 <tr>
@@ -577,13 +634,17 @@ export const ExpensesView: React.FC = () => {
             </table>
           </div>
         </div>
+        )}
 
+        {reportTab === 'profit' && (
         <div className="ds-glass-card rounded-2xl overflow-hidden">
           <div className="border-b border-ds-line px-4 py-2.5">
             <h3 className="text-[13px] font-bold text-ds-ink">Profit by month</h3>
             <p className="text-[11px] text-ds-muted">Collected money − expenses. Collected is cash received, the same basis as the commission statement.</p>
           </div>
-          <div className="max-h-[420px] overflow-auto">
+          {/* No inner scroller: the page scrolls, and on paper a capped box
+              would clip the report to its first screenful. */}
+          <div>
             <table className="w-full border-collapse text-left text-xs">
               <thead className="ds-th sticky top-0 z-10">
                 <tr>
@@ -611,12 +672,33 @@ export const ExpensesView: React.FC = () => {
             </table>
           </div>
         </div>
+        )}
       </div>
       )}
 
       {/* ── record / edit ─────────────────────────────────────────────── */}
-      <Modal open={editorOpen} onClose={() => setEditorOpen(false)} label={editing ? 'Edit expense' : 'Record expense'} maxWidth="max-w-xl">
+      <Modal open={editorOpen} onClose={() => setEditorOpen(false)} label={editing ? 'Edit expense voucher' : 'Expense voucher'} maxWidth="max-w-xl">
         <div className="space-y-3 p-1">
+          {/* Voucher head: the document this form is - what it is, when it is
+              dated, and the amount it will post, readable before scrolling. */}
+          <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-ds-line bg-ds-sunken/60 px-3 py-2">
+            <div>
+              <div className="text-[10px] font-bold uppercase tracking-[0.14em] text-ds-muted">
+                Expense Voucher
+              </div>
+              <div className="text-[11px] font-semibold text-ds-ink">
+                {editing
+                  ? `Editing ${editing.id.slice(-8).toUpperCase()} · ${form.date}`
+                  : `New entry · dated ${form.date} · posted on save`}
+              </div>
+            </div>
+            <div className="text-right">
+              <div className="text-[10px] uppercase tracking-wider text-ds-muted">Amount</div>
+              <div className="ds-num text-base font-bold text-ds-ink">
+                {formatPKR(Number(form.amount) || 0)}
+              </div>
+            </div>
+          </div>
           <div className="grid gap-3 sm:grid-cols-2">
             <Field label="Date" required>
               {(control) => (
@@ -728,11 +810,17 @@ export const ExpensesView: React.FC = () => {
               Repeat monthly
             </label>
           </div>
-          <div className="flex justify-end gap-2 pt-1">
-            <button type="button" onClick={() => setEditorOpen(false)} className="ds-glass-pill text-xs">Cancel</button>
-            <button type="button" onClick={submit} disabled={!canEdit} className="ds-glass-pill text-xs font-bold disabled:opacity-50">
-              {editing ? 'Save expense' : 'Record expense'}
-            </button>
+          {/* Voucher footer: what will post, then the action. */}
+          <div className="flex flex-wrap items-center justify-between gap-2 border-t border-ds-line pt-3">
+            <span className="text-[11px] text-ds-muted">
+              {form.paymentMethod.toUpperCase()} · {form.clinicId ? 'posts to the clinic ledger' : 'lab-wide cost'}
+            </span>
+            <div className="flex gap-2">
+              <button type="button" onClick={() => setEditorOpen(false)} className="ds-glass-pill text-xs">Cancel</button>
+              <button type="button" onClick={submit} disabled={!canEdit} className="ds-glass-pill text-xs font-bold disabled:opacity-50">
+                {editing ? 'Save voucher' : 'Post voucher'}
+              </button>
+            </div>
           </div>
         </div>
       </Modal>

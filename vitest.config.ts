@@ -38,6 +38,11 @@ export default defineConfig(async (env) => {
       // Fail loudly on a stray unhandled rejection rather than letting it pass
       // silently as an unrelated later failure.
       dangerouslyIgnoreUnhandledErrors: false,
+      // PBKDF2 runs at 600k iterations (the OWASP floor), so a test that
+      // hashes or verifies a few passwords takes seconds under full parallel
+      // load - the 5s default flaked. Still a ceiling, so a hang is caught.
+      testTimeout: 30_000,
+      hookTimeout: 30_000,
     },
   });
 });
