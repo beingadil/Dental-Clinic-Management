@@ -9,11 +9,21 @@ import { useTransientFlag } from '../common/useTransient';
  */
 import { useEffect, useState } from 'react';
 import { Check, Download, FolderOpen, Loader2 } from 'lucide-react';
-import { canSaveAsPdf, revealSavedFile, saveAsPdf } from '../../lib/saveAsPdf';
+import { canSaveAsPdf, revealSavedFile, saveAsPdf, type SaveAsPdfResult } from '../../lib/saveAsPdf';
+import { downloadPdf } from '../../lib/pdf';
 
 interface SavePdfButtonProps {
   /** Destination file name suggestion, e.g. "Invoice_INV-0001.pdf". */
   suggestedName: string;
+  /**
+   * Build the PDF from the document's own data instead of painting the screen.
+   *
+   * Reports export this way: a real, white page with selectable text and no
+   * application chrome. Surfaces that keep the on-screen renderer omit it and
+   * use the WebView2 capture. A builder receives no arguments because it closes
+   * over the live state of the surface that renders the button.
+   */
+  renderPdf?: () => string | Promise<string>;
   disabled?: boolean;
   className?: string;
   /**
@@ -28,6 +38,7 @@ interface SavePdfButtonProps {
 
 export function SavePdfButton({
   suggestedName,
+  renderPdf,
   disabled = false,
   className = '',
   marginMm,
@@ -75,9 +86,23 @@ export function SavePdfButton({
       timedOut = true;
     }, LOCAL_TIMEOUT_MS);
 
-    let result: Awaited<ReturnType<typeof saveAsPdf>>;
+    let result: SaveAsPdfResult;
     try {
-      result = await saveAsPdf(suggestedName, { marginMm, paper });
+      if (renderPdf) {
+        /* The Reports path: build the bytes, then write them to the file the
+           operator picked. No WebView2 paint, no screenshot of the app, so
+           there is no dark mat in the corners of the saved sheet. */
+        const outcome = await downloadPdf(suggestedName, await renderPdf(), 'PDF document');
+        result = outcome.status === 'saved'
+          ? { status: 'saved', path: outcome.path }
+          : outcome.status === 'cancelled'
+          ? { status: 'cancelled' }
+          : outcome.status === 'unsupported'
+          ? { status: 'unsupported' }
+          : { status: 'error', message: outcome.message };
+      } else {
+        result = await saveAsPdf(suggestedName, { marginMm, paper });
+      }
     } catch (err) {
       result = { status: 'error', message: err instanceof Error ? err.message : String(err) };
     } finally {

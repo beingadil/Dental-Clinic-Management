@@ -1,5 +1,7 @@
 import { buildStatementAccountPosition } from '../../services/invoiceAccount';
 import { printCurrentDocument } from '../../utils/printDocument';
+import { printGeneratedPdf } from '../../lib/saveAsPdf';
+import { buildBatchStatementPdf } from '../../lib/batchStatementPdf';
 
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { useApp } from '../../context/AppContext';
@@ -329,7 +331,24 @@ export const PrintInvoicesView: React.FC = () => {
     };
   }, [previewOpen]);
 
-  const handlePrint = () => {
+  /* The statement PDF is BUILT from these sheets, not painted from the screen
+     (the Reports module's Export PDF approach). One page per preview sheet,
+     white paper, selectable text, no application chrome in the corners. */
+  const buildStatementPdf = () =>
+    buildBatchStatementPdf({
+      pages,
+      invoices: selected,
+      cases,
+      branding: brandingSettings,
+      clinicName: selectedClinic?.name,
+      period: { from, to },
+      sections: statementSections,
+      printSettings,
+      accountPosition: statementAccountPosition,
+      advanceBalance: statementAccountPosition?.unallocatedAdvance ?? 0,
+    }).pdf;
+
+  const handlePrint = async () => {
     if (selected.length === 0) return;
     selected.forEach((inv) => {
       const due = invoiceBalanceDue(inv);
@@ -346,8 +365,12 @@ export const PrintInvoicesView: React.FC = () => {
         notes: `Batch print (${selected.length} invoices) ${from || 'start'} — ${to || 'today'} · Paid: PKR ${(inv.amount_paid || 0).toLocaleString()} | Balance: PKR ${due.toLocaleString()}`,
       });
     });
-    /* Same page box as the preview: on desktop this prints the A4 PDF
-       instead of handing the sheet to the printer's default paper. */
+    /* Print the generated PDF in the system viewer, so the print dialog takes
+       its page box from the document itself. The screen-paint path is kept as
+       a fallback for any environment where the generated-PDF command is not
+       available (e.g. a web preview). */
+    const opened = await printGeneratedPdf(buildStatementPdf());
+    if (opened) return;
     void printCurrentDocument({
       marginMm: PRINT_MARGIN_MM[printSettings.margin || 'normal'] ?? PRINT_MARGIN_MM.normal,
       paper: printSettings.paper,
@@ -394,6 +417,7 @@ export const PrintInvoicesView: React.FC = () => {
           <>
             <SavePdfButton
               suggestedName={statementFileName(selectedClinic?.name, from, to)}
+              renderPdf={buildStatementPdf}
               disabled={selected.length === 0}
               /* Same page box as the preview and the printed sheet: the
                  margin here is the one PrintDocument writes into @page. */

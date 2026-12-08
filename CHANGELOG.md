@@ -1,3 +1,40 @@
+## [2.43.10] - 2026-12-08
+
+### Added
+- **Expenses module** (sidebar → Management): a register for every lab cost -
+  rent, salaries, materials, courier, commission payouts - with editable
+  categories, optional clinic tagging, receipt attachments, monthly repeats,
+  an Excel export and a by-month / profit report. Commission payouts write a
+  linked expense automatically, so paid commission is in the books once.
+- **Ownership history**: every clinic reassignment or rate change is dated and
+  audited, and commission for a period uses the owner and rate in force at its
+  end instead of rewriting earlier months.
+
+### Fixed
+- **Commission controls and arithmetic**: payout writes now require
+  `payment:record` and ownership edits `clinic:edit`; payout amounts are capped
+  at the earned commission with a balance top-up on the same record; advance
+  deposits count as collected once, voided/draft invoices no longer bill, and
+  rounding happens once per partner-period.
+- **Save PDF / Print rendered the dark app mat around the sheet** ("black
+  corners"): statements now take the Reports module's route — the PDF is BUILT
+  from the statement's sheets (real A4/Letter pages, selectable text, white
+  paper) and written straight to file, instead of painting the dark app window
+  through WebView2. Print opens that same generated PDF, so paper and preview
+  agree. Other print surfaces keep the native capture with the print layout
+  applied for its duration.
+- **Session hardening**: expiry and revocation are enforced on focus and every
+  five minutes, activity slides the 30-day window, "Remember me" decides
+  whether the session survives closing the app, the lock screen has the login
+  backoff and survives a reload, Settings → Account lists and revokes active
+  sessions, and a restored backup starts signed out.
+- **A partner's clinic links survived restore/restart**: the boot sync keeps
+  `person_id`/`commission_rate` from the database rather than the UI mirror.
+
+### Changed
+- Removed unreferenced exports left behind by earlier print and voice
+  refactors (no behaviour change).
+
 ## [2.43.1] - 2026-12-05
 
 ### Fixed
