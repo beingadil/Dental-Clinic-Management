@@ -10,7 +10,7 @@ import {
   type LockableModuleId,
 } from '../../services/moduleSecurity';
 import { MODULE_ICONS, VIEW_LABELS } from './moduleVisuals';
-import { backoffWaitMs, loadBackoff, recordAttempt } from '../../context/hooks/loginBackoff';
+import { backoffStore, backoffWaitMs, recordAttempt } from '../../context/hooks/loginBackoff';
 import { ArrowLeft, LockKeyhole, ShieldCheck } from 'lucide-react';
 
 interface ModuleAccessGateProps {
@@ -59,7 +59,7 @@ export const ModuleAccessGate: React.FC<ModuleAccessGateProps> = ({
   const [checking, setChecking] = useState(false);
   /* The same persisted limiter as the login form and the lock screen: the
      gate used to count failures only to change its error text. */
-  const attemptsRef = React.useRef(loadBackoff());
+  const attemptsRef = React.useRef(backoffStore());
 
   if (unlocked) return <>{children}</>;
 

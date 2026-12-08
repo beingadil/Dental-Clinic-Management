@@ -2,7 +2,7 @@ import React, { useEffect, useRef, useState } from 'react';
 import { useApp } from '../../context/AppContext';
 import { verifyPassword } from '../../db/crypto';
 import { usersRepo, auditRepo } from '../../db/repos';
-import { nextBackoff, type BackoffState } from '../../context/hooks/loginBackoff';
+import { backoffStore, backoffWaitMs, recordAttempt } from '../../context/hooks/loginBackoff';
 
 /** Idle window before the lock screen appears. */
 const IDLE_MS = 15 * 60 * 1000;
@@ -36,7 +36,9 @@ const writeLockFlag = (locked: boolean): void => {
  * loginBackoff). Kept module-level so remounting the overlay cannot reset the
  * penalty, and keyed by user so one operator's failures never lock another out.
  */
-const unlockBackoff = new Map<string, BackoffState>();
+/* The shared PERSISTED store (see loginBackoff): a reload must not reset the
+   penalty, and the login form and module gate enforce the same policy. */
+const unlockBackoff = backoffStore();
 
 /**
  * Lock screen (RBAC v2). After 15 minutes of inactivity the app is covered
@@ -91,6 +93,14 @@ export const LockScreen: React.FC = () => {
     }
   }, [locked]);
 
+  // A stored penalty survives a reload: restore its deadline (and countdown)
+  // when the lock shows again.
+  useEffect(() => {
+    if (!locked || !user) return;
+    const wait = backoffWaitMs(unlockBackoff, `lock:${user.id}`);
+    if (wait > 0) setBlockedUntil(Date.now() + wait);
+  }, [locked, user]);
+
   // The backoff is a deadline: re-render once a second so the countdown and
   // the disabled button actually move without the operator having to type.
   const waitSec = Math.max(0, Math.ceil((blockedUntil - Date.now()) / 1000));
@@ -111,10 +121,8 @@ export const LockScreen: React.FC = () => {
     try {
       const row = usersRepo.byId(user.id);
       if (!row || !(await verifyPassword(password, row.password_hash))) {
-        const prev = unlockBackoff.get(user.id) ?? { count: 0, lastFail: 0, until: 0 };
-        const next = nextBackoff(prev, Date.now());
-        unlockBackoff.set(user.id, next);
-        setBlockedUntil(next.until);
+        const lockedMs = recordAttempt(unlockBackoff, `lock:${user.id}`, false);
+        setBlockedUntil(Date.now() + lockedMs);
         setError('Incorrect password.');
         try {
           auditRepo.log({
@@ -137,7 +145,7 @@ export const LockScreen: React.FC = () => {
           entity_ref: user.username,
         });
       } catch { /* audit is best-effort */ }
-      unlockBackoff.delete(user.id);
+      recordAttempt(unlockBackoff, `lock:${user.id}`, true);
       setBlockedUntil(0);
       setLocked(false);
       writeLockFlag(false);

@@ -64,6 +64,18 @@ export function nextBackoff(
  */
 const STORE_KEY = 'dsw_attempt_backoff';
 
+/**
+ * The ONE live store every prompt shares: login, idle lock and module gate.
+ * Separate Map instances loaded from the same key would overwrite each
+ * other's entries on every save.
+ */
+let shared: Map<string, BackoffState> | null = null;
+
+export function backoffStore(): Map<string, BackoffState> {
+  if (!shared) shared = loadBackoff();
+  return shared;
+}
+
 export function loadBackoff(): Map<string, BackoffState> {
   try {
     const raw = localStorage.getItem(STORE_KEY);
