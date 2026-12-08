@@ -18,20 +18,10 @@
  * owner, and an owner that disappears under test is an owner that can be broken
  * without a red test.
  */
-import type { ClinicAssignment, Person } from './persons';
+import type { ClinicAssignment } from './persons';
 
 export const OWNER_PERSON_ID = '__owner__';
 export const OWNER_PERSON_NAME = 'Owner (default)';
-
-/** The owner as a Person, for callers that need one shape. Earns no commission. */
-export const OWNER_PERSON: Person = {
-  id: OWNER_PERSON_ID,
-  name: OWNER_PERSON_NAME,
-  commissionRate: 0,
-  rateScope: 'person',
-  createdAt: '',
-  updatedAt: '',
-};
 
 export const isOwnerPersonId = (id?: string | null): boolean => id === OWNER_PERSON_ID;
 

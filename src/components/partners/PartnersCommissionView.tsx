@@ -68,5 +68,3 @@ export const PartnersCommissionView: React.FC = () => {
     </div>
   );
 };
-
-export default PartnersCommissionView;

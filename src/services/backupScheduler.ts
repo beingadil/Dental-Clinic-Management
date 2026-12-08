@@ -55,10 +55,6 @@ function tauri(): { invoke: (cmd: string, args?: Record<string, unknown>) => Pro
   return api && typeof api.invoke === 'function' ? api : null;
 }
 
-export function isDesktopShell(): boolean {
-  return tauri() !== null;
-}
-
 export function getBackupSchedule(): BackupScheduleState {
   try {
     const row = settingsRepo.get('backups', SCHEDULE_KEY); // already JSON-parsed

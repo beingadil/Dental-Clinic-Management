@@ -23,8 +23,6 @@ import { userPreferencesRepo } from '../../db/userPreferencesRepo';
 import { getNowStamp } from '../../utils/dateUtils';
 import { DEFAULT_HIDDEN } from './panelRegistry';
 
-export type PanelWidth = 'full' | 'half';
-
 /** Panel density: how much breathing room panels get. */
 export type DashboardDensity = 'compact' | 'default' | 'roomy';
 

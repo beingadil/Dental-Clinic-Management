@@ -69,6 +69,7 @@ export const PERMISSION_MODULES: { module: string; actions: { key: string; label
     { key: 'refund:issue', label: 'Issue refund' },
     { key: 'payment:edit', label: 'Edit payment' },
     { key: 'payment:bulk', label: 'Bulk mark paid' },
+    { key: 'expenses:manage', label: 'Manage expenses' },
     { key: 'invoice:void', label: 'Void invoice' },
     { key: 'billing:close', label: 'Close month' },
   ]},
@@ -122,16 +123,10 @@ export function setCustomRoleBaseline(name: string, permissions: string[]): void
   if (name) CUSTOM_ROLE_BASELINES.set(name, [...(permissions || [])]);
 }
 
-export function clearCustomRoleBaselines(): void {
-  CUSTOM_ROLE_BASELINES.clear();
-}
-
 /** Built-ins first (code is truth), then custom roles, else none. */
 export function roleBaselineFor(role: string): string[] {
   return ROLE_BASELINE[role] || CUSTOM_ROLE_BASELINES.get(role) || [];
 }
-
-export const BUILTIN_ROLES: string[] = ['Super Admin', 'Clinic Entry Manager', 'Audit Checker'];
 
 export type BillingAction =
   | 'payment:record'
@@ -141,6 +136,7 @@ export type BillingAction =
   | 'refund:issue'
   | 'payment:edit'
   | 'payment:bulk'
+  | 'expenses:manage'
   | 'invoice:void'
   | 'billing:close';
 

@@ -67,7 +67,6 @@ import {
 import { currentVersion } from './updateService';
 
 export type VoiceRisk = 'read' | 'write' | 'destructive';
-export type ConfirmMode = 'none' | 'confirm';
 
 export interface VoiceApi {
   labs: DentalLab[];
@@ -1441,78 +1440,3 @@ const tools: VoiceTool[] = [
 ];
 
 export const VOICE_TOOLS = tools;
-
-export const toolDescriptions = () => tools.map((t) => `• ${t.description}`).join('\n');
-
-export const riskForResult = (result: VoiceToolResult): VoiceRisk =>
-  (result && result.kind === 'action' ? result.risk : 'read') as VoiceRisk;
-
-/** Machine-readable parameter hints per tool id - used to build Groq JSON Schema. */
-export const TOOL_PARAMS: Record<string, { required: string[]; optional: string[] }> = {
-  navigate: { required: ['view'], optional: [] },
-  cashCollected: { required: [], optional: ['period'] },
-  overdueCases: { required: [], optional: [] },
-  dueToday: { required: [], optional: [] },
-  standings: { required: [], optional: [] },
-  monthClose: { required: [], optional: ['month'] },
-  clinicBalance: { required: ['clinic'], optional: [] },
-  narrate: { required: ['clinic'], optional: ['period'] },
-  briefing: { required: [], optional: [] },
-  qc_state: { required: ['caseNumber'], optional: [] },
-  qc_gate_check: { required: ['caseNumber'], optional: [] },
-  qc_inspection_log: { required: ['caseNumber'], optional: [] },
-  qc_metrics_summary: { required: [], optional: [] },
-  qc_rework: { required: [], optional: [] },
-  qc_reasons: { required: [], optional: [] },
-  case_detail: { required: ['caseNumber'], optional: [] },
-  case_search: { required: ['query'], optional: [] },
-  case_timeline: { required: ['caseNumber'], optional: [] },
-  case_notes_list: { required: ['caseNumber'], optional: [] },
-  case_attachments: { required: ['caseNumber'], optional: [] },
-  exportInvoicesCsv: { required: [], optional: [] },
-  exportTransactionsCsv: { required: [], optional: [] },
-  statement: { required: ['clinic'], optional: ['period', 'from', 'to'] },
-  ledger: { required: ['clinic'], optional: ['period', 'from', 'to'] },
-  outstanding: { required: ['clinic'], optional: ['overdueOnly'] },
-  advanceWallet: { required: ['clinic'], optional: [] },
-  invoiceSearch: { required: ['query'], optional: [] },
-  codebase: { required: ['query'], optional: [] },
-  recordPayment: { required: ['clinic', 'amount'], optional: ['method', 'invoice'] },
-  recordAdvance: { required: ['clinic', 'amount'], optional: ['method'] },
-  applyAdvance: { required: ['invoice', 'amount'], optional: ['clinic'] },
-  markInvoicePaid: { required: ['invoiceNumbers'], optional: ['dryRun'] },
-  printSettingsSave: { required: [], optional: ['paper', 'margin', 'fontSize', 'showLogo', 'logoPosition', 'jobSlipStyle'] },
-  printSectionsSave: { required: ['docKind', 'sections'], optional: [] },
-  notificationConfigSave: { required: ['type', 'frequencies'], optional: ['escalation', 'thresholdDays', 'interval'] },
-  addClinicContact: { required: ['clinic', 'contactName', 'contactPhone'], optional: ['contactEmail', 'contactRole', 'isPrimary'] },
-  addClinicAddress: { required: ['clinic', 'addressType', 'street', 'city', 'state', 'postalCode', 'country'], optional: ['isDefault'] },
-  createClinic: { required: ['name'], optional: ['doctor', 'phone'] },
-  addPricingOverride: { required: ['clinic', 'caseType', 'customPrice'], optional: ['discountPercentage', 'effectiveDate'] },
-  closeMonth: { required: ['clinic', 'month'], optional: [] },
-  setCaseStatus: { required: ['caseNumber', 'targetStatus'], optional: [] },
-  casePriority: { required: ['caseNumber', 'priority'], optional: [] },
-  addCaseNote: { required: ['caseNumber', 'noteText'], optional: [] },
-  recordQc: { required: ['caseNumber', 'qcResult'], optional: ['qcReason'] },
-  archiveCase: { required: ['caseNumber'], optional: [] },
-  caseUpdateFields: { required: ['caseNumber'], optional: ['priority', 'shade', 'material', 'instructions', 'teeth', 'delivery_date'] },
-  bulkCaseStatus: { required: ['caseNumbers', 'targetStatus'], optional: ['dryRun'] },
-  restoreCase: { required: ['caseNumber'], optional: [] },
-  caseTemplateSave: { required: ['caseNumber', 'templateName'], optional: [] },
-  deleteCase: { required: ['caseNumber'], optional: [] },
-  purgeCase: { required: ['caseNumber'], optional: [] },
-  cancelCase: { required: ['caseNumber'], optional: [] },
-  updateClinicDoctor: { required: ['clinic', 'doctorName'], optional: [] },
-  updateClinicField: { required: ['clinic', 'field', 'value'], optional: [] },
-  fillForm: { required: ['target', 'data'], optional: [] },
-  updateStatus: { required: [], optional: [] },
-  checkUpdates: { required: [], optional: [] },
-  applyPatch: { required: [], optional: [] },
-  help: { required: [], optional: [] },
-  undo_last: { required: [], optional: [] },
-  pending_approvals: { required: [], optional: [] },
-  approve_queued: { required: [], optional: ['id'] },
-  watch_add: { required: ['metric', 'direction', 'threshold'], optional: ['clinic', 'phrase'] },
-  watch_list: { required: [], optional: [] },
-  watch_remove: { required: [], optional: ['id'] },
-  anomalies: { required: [], optional: [] },
-};

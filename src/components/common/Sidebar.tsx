@@ -48,6 +48,7 @@ import {
   Activity,
   BookOpen,
   ChevronDown,
+  Wallet,
 } from 'lucide-react';
 
 const NAV_ACTION: Record<string, string> = {
@@ -56,6 +57,7 @@ const NAV_ACTION: Record<string, string> = {
   labs: 'clinics:view',
   billing: 'billing:view',
   'print-invoices': 'billing:view',
+  expenses: 'billing:view',
   catalog: 'catalog:view',
   notifications: 'notifications:view',
   settings: 'settings:view',
@@ -123,6 +125,7 @@ export const Sidebar: React.FC = () => {
           ],
         },
         { id: 'catalog', label: 'Price List & Catalog', icon: BookOpen },
+        { id: 'expenses', label: 'Expenses', icon: Wallet },
       ],
     },
     {

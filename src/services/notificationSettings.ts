@@ -1,6 +1,6 @@
-import { notificationConfigRepo, emailTemplatesRepo } from '../db/repos';
-import { INITIAL_NOTIFICATION_CONFIG, INITIAL_EMAIL_TEMPLATES } from '../data/initialData';
-import type { EmailTemplate, NotificationConfig } from '../types';
+import { notificationConfigRepo } from '../db/repos';
+import { INITIAL_NOTIFICATION_CONFIG } from '../data/initialData';
+import type { NotificationConfig } from '../types';
 import type { EscalationRule } from './notificationDomain';
 
 /**
@@ -12,23 +12,6 @@ import type { EscalationRule } from './notificationDomain';
  * Every accessor is failure-tolerant: a missing table or unparsable row falls
  * back to the shipped defaults instead of taking the app down on boot.
  */
-
-const TEMPLATE_KEYS: EmailTemplate['key'][] = ['overdue_case', 'pending_payment', 'escalation', 'payment_received'];
-
-export const CADENCE_OPTIONS = [
-  { id: '1_day_before', label: '1 day before' },
-  { id: 'on_due_date', label: 'On the due date' },
-  { id: '1_day_after', label: '1 day after' },
-  { id: '3_days_after', label: '3 days after' },
-  { id: '7_days_after', label: '7 days after' },
-  { id: '14_days_after', label: '14 days after' },
-];
-
-export const RECURRING_INTERVALS: { id: NotificationConfig['recurring_interval']; label: string }[] = [
-  { id: 'daily', label: 'Every day' },
-  { id: 'every_3_days', label: 'Every 3 days' },
-  { id: 'weekly', label: 'Every week' },
-];
 
 /** Reminder config, defaults included. */
 export function loadNotificationConfig(): NotificationConfig {
@@ -92,46 +75,4 @@ export function readEscalationRule(): EscalationRule {
     thresholdDays: typeof c.escalation_threshold_days === 'number' ? c.escalation_threshold_days : 7,
     interval: typeof c.recurring_interval === 'string' ? c.recurring_interval : 'weekly',
   };
-}
-
-/** Every template row, backfilled with any shipped template the DB is missing. */
-export function loadEmailTemplates(): EmailTemplate[] {
-  let stored: EmailTemplate[] = [];
-  try {
-    stored = (emailTemplatesRepo.all() as EmailTemplate[]) || [];
-  } catch {
-    stored = [];
-  }
-  const byKey = new Map(stored.map((t) => [t.key, t]));
-  // A key can exist in the DB without the newest shipped columns; the shipped
-  // row is the fallback for every field the stored row left empty.
-  return TEMPLATE_KEYS.map((key) => {
-    const shipped = INITIAL_EMAIL_TEMPLATES.find((t) => t.key === key)!;
-    const row = byKey.get(key);
-    return row ? { ...shipped, ...row } : { ...shipped };
-  });
-}
-
-export function saveEmailTemplate(template: EmailTemplate): void {
-  emailTemplatesRepo.upsert({ ...template, updated_at: new Date().toISOString() });
-}
-
-/** Restore one template to the shipped default (used by "Reset"). */
-export function resetEmailTemplate(key: EmailTemplate['key']): EmailTemplate {
-  const shipped = INITIAL_EMAIL_TEMPLATES.find((t) => t.key === key)!;
-  const restored = { ...shipped, updated_at: new Date().toISOString() };
-  emailTemplatesRepo.upsert(restored);
-  return restored;
-}
-
-/**
- * Fill `{{placeholder}}` tokens with sample values so the editor can show a
- * real-looking letter offline. Unknown tokens are left visible on purpose —
- * an unresolved token should look unresolved, not silently vanish.
- */
-export function renderTemplatePreview(text: string, values: Record<string, string>): string {
-  return (text || '').replace(/\{\{\s*([a-zA-Z_]+)\s*\}\}/g, (match, name: string) => {
-    const value = values[name];
-    return value === undefined ? match : value;
-  });
 }

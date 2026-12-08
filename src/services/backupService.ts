@@ -89,7 +89,7 @@ export function looksLikeSqlite(bytes: Uint8Array): boolean {
 const MANIFEST_TABLES = [
   'users', 'labs', 'case_types', 'cases', 'case_notes', 'attachments', 'invoices', 'payments',
   'payment_attachments', 'advance_payments', 'account_adjustments', 'journal_entries', 'notifications',
-  'audit_events', 'saved_vouchers', 'persons', 'commission_payouts',
+  'audit_events', 'saved_vouchers', 'persons', 'commission_payouts', 'expenses', 'expense_categories',
 ] as const;
 
 /**
@@ -301,6 +301,14 @@ export async function applyRestoredBytes(
   // after the first call, leaving the restored database unwatched: nothing
   // marked it dirty, so nothing was ever saved and nothing survived a restart.
   installAutoPersistence(engine);
+
+  // A restored database carries the sessions of the machine it was backed up
+  // from. They are meaningless here (their tokens live in that machine's
+  // storage) and keeping them would resurrect logins nobody on this machine
+  // can see or revoke: clear them so the restored database starts signed out.
+  try { engine.run('DELETE FROM sessions'); } catch { /* table absent in old payload */ }
+  try { localStorage.removeItem('dsw_session_token'); } catch { /* storage unavailable */ }
+  try { sessionStorage.removeItem('dsw_session_token'); } catch { /* storage unavailable */ }
 
   const persisted = await persistEngineNow(engine);
   if (!persisted) {

@@ -158,14 +158,67 @@ describe('buildCommission — what is paid on', () => {
     expect(block.totals.outstanding).toBe(0);
   });
 
-  it('does not count advance credit twice', () => {
+  it('counts an advance deposit once, never its application', () => {
     const block = run({
+      advances: [
+        { id: 'adv-1', lab_id: 'lab-1', lab_name: 'Alpha Clinic', amount: 30000, payment_date: '2026-09-20', created_at: '2026-09-20' },
+      ] as never[],
       payments: [
-        payment({ id: 'dep', amount: 30000, payment_date: '2026-09-20', payment_type: 'advance_deposit' }),
         payment({ id: 'app', amount: 30000, payment_date: '2026-10-01', payment_type: 'advance_allocation' }),
       ],
     });
     expect(block.rows[0].collected).toBe(30000);
+  });
+
+  it('counts a refund-typed receipt as money out and a credit note as no cash', () => {
+    const block = run({
+      payments: [
+        payment({ id: 'a', amount: 10000 }),
+        payment({ id: 'b', amount: 2000, payment_type: 'credit_note' }),
+        payment({ id: 'c', amount: 1000, payment_type: 'refund' }),
+      ],
+    });
+    expect(block.rows[0].collected).toBe(9000); // 10,000 - 1,000
+  });
+
+  it('does not bill a voided or draft invoice', () => {
+    const block = run({
+      invoices: [
+        invoice({ id: 'v', status_v2: 'voided' }),
+        invoice({ id: 'd', status_v2: 'draft' }),
+        invoice({ id: 'o', status_v2: 'open', final_amount: 5000 }),
+      ],
+    });
+    expect(block.rows[0]).toMatchObject({ cases: 1, billed: 5000 });
+  });
+
+  it('rounds once per partner-period, not per clinic', () => {
+    const block = run({
+      payments: [
+        payment({ id: 'a', lab_id: 'lab-1', amount: 3333 }),
+        payment({ id: 'b', lab_id: 'lab-2', amount: 3333 }),
+      ],
+      assignments: { 'lab-1': assignment('per-1'), 'lab-2': assignment('per-1') } as Record<string, ClinicAssignment>,
+    });
+    // 6,666 at 5% is 333.3 -> 333. Rounding each clinic first gave 334.
+    expect(block.rows[0].commission).toBe(333);
+  });
+
+  it('uses the owner and rate in force at the period end, not today’s', () => {
+    const block = run({
+      payments: [payment({ amount: 10000 })],
+      persons: [person(), person({ id: 'per-2', name: 'Sana', commissionRate: 10 })],
+      assignments: { 'lab-1': assignment('per-1') } as Record<string, ClinicAssignment>,
+      ownershipHistory: [
+        { lab_id: 'lab-1', person_id: 'per-2', rate: 10, effective_from: '2026-09-01' },
+        { lab_id: 'lab-1', person_id: 'per-1', rate: 5, effective_from: '2026-11-01' },
+      ],
+    });
+    // The period ends 2026-10-05: Sana owns the clinic then, at 10%.
+    const row = block.rows.find((r) => r.personId === 'per-2')!;
+    expect(row.collected).toBe(10000);
+    expect(row.commission).toBe(1000);
+    expect(block.rows.some((r) => r.personId === 'per-1')).toBe(false);
   });
 
   it('subtracts refunds from collected money', () => {

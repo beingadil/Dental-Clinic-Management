@@ -1,0 +1,788 @@
+import React, { useEffect, useMemo, useRef, useState } from 'react';
+import { useApp } from '../../context/AppContext';
+import { canPost } from '../../services/permissions';
+import { formatPKR } from '../../services/financeDomain';
+import { collectAllPayments } from '../../services/ledgerDomain';
+import {
+  EXPENSE_METHODS,
+  MAX_RECEIPT_BYTES,
+  collectedByMonth,
+  deleteExpense,
+  expenseSummaryByMonth,
+  loadExpenseCategories,
+  loadExpenses,
+  materializeRecurring,
+  profitByMonth,
+  saveExpense,
+  type Expense,
+  type ExpenseCategory,
+} from '../../services/expenseDomain';
+import { expenseCategoriesRepo } from '../../db/repos';
+import { buildXlsx, XL, type XlsxCell, type XlsxSheet } from '../../lib/xlsx';
+import { saveFile } from '../../lib/saveFile';
+import { DataTable, Field, GlassSelect, Modal, ConfirmDialog, PageHeader, StatusChip, type DataTableColumn } from '../common/ui';
+import { DatePickerRange } from '../common/DatePickerRange';
+import { DatePickerSingle } from '../common/DatePickerSingle';
+import { Check, Pencil, Plus, Receipt, Repeat, Search, Trash2, Wallet, X } from 'lucide-react';
+
+const todayISO = (): string => {
+  const now = new Date();
+  return `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}-${String(now.getDate()).padStart(2, '0')}`;
+};
+
+const monthLabel = (key: string): string => {
+  const [y, m] = key.split('-').map(Number);
+  if (!y || !m) return key;
+  return new Date(y, m - 1, 1).toLocaleString('default', { month: 'short', year: 'numeric' });
+};
+
+interface ExpenseForm {
+  id?: string;
+  date: string;
+  categoryId: string;
+  description: string;
+  amount: string;
+  paymentMethod: string;
+  clinicId: string;
+  notes: string;
+  receiptName: string;
+  receiptUrl: string;
+  recurring: boolean;
+}
+
+const blankForm = (): ExpenseForm => ({
+  date: todayISO(),
+  categoryId: '',
+  description: '',
+  amount: '',
+  paymentMethod: 'cash',
+  clinicId: '',
+  notes: '',
+  receiptName: '',
+  receiptUrl: '',
+  recurring: false,
+});
+
+/**
+ * Expenses - the money-out register.
+ *
+ * One table for every cost: lab-wide (never touches a clinic balance),
+ * clinic-tagged (the clinic's ledger carries it) and commission payouts
+ * (written by the payout itself and linked, so they cannot be expensed
+ * twice). The report below it is the accountant's read: expenses per month by
+ * category, and collected − expenses as the profit figure.
+ */
+export const ExpensesView: React.FC = () => {
+  const { labs, invoices, advancePayments, accountAdjustments, user, showToast } = useApp();
+  const canEdit = canPost(user, 'expenses:manage');
+
+  const [expenses, setExpenses] = useState<Expense[]>(() => loadExpenses());
+  const [categories, setCategories] = useState<ExpenseCategory[]>(() => loadExpenseCategories());
+  const [from, setFrom] = useState('');
+  const [to, setTo] = useState('');
+  const [categoryFilter, setCategoryFilter] = useState('all');
+  const [clinicFilter, setClinicFilter] = useState('all');
+  const [search, setSearch] = useState('');
+  const [editorOpen, setEditorOpen] = useState(false);
+  const [editing, setEditing] = useState<Expense | null>(null);
+  const [form, setForm] = useState<ExpenseForm>(blankForm());
+  const [formError, setFormError] = useState<string | null>(null);
+  const [deleteTarget, setDeleteTarget] = useState<Expense | null>(null);
+  const [categoriesOpen, setCategoriesOpen] = useState(false);
+  const [newCategory, setNewCategory] = useState('');
+  const [renaming, setRenaming] = useState<{ id: string; name: string } | null>(null);
+  const fileRef = useRef<HTMLInputElement>(null);
+
+  const reload = () => {
+    setExpenses(loadExpenses());
+    setCategories(loadExpenseCategories());
+  };
+
+  /* Monthly repeats are materialised once per visit. The service is
+     idempotent (each generated row points at its origin and a month is only
+     filled once), so a reload can never duplicate a rent row. */
+  useEffect(() => {
+    const created = materializeRecurring(loadExpenses());
+    if (created.length) setExpenses(loadExpenses());
+  }, []);
+
+  const filtered = useMemo(() => {
+    const q = search.trim().toLowerCase();
+    return expenses.filter((e) => {
+      const day = (e.date || '').slice(0, 10);
+      if (from && day < from) return false;
+      if (to && day > to) return false;
+      if (categoryFilter !== 'all' && (e.categoryId ?? 'none') !== categoryFilter) return false;
+      if (clinicFilter !== 'all' && (e.clinicId ?? 'none') !== clinicFilter) return false;
+      if (!q) return true;
+      return [e.description, e.categoryName, e.clinicName, e.notes, e.receiptName]
+        .filter(Boolean)
+        .some((v) => String(v).toLowerCase().includes(q));
+    });
+  }, [expenses, from, to, categoryFilter, clinicFilter, search]);
+
+  const filteredTotal = filtered.reduce((sum, e) => sum + e.amount, 0);
+  const monthKey = todayISO().slice(0, 7);
+  const thisMonthTotal = expenses
+    .filter((e) => (e.date || '').startsWith(monthKey))
+    .reduce((sum, e) => sum + e.amount, 0);
+
+  const summary = useMemo(() => expenseSummaryByMonth(filtered), [filtered]);
+
+  const collected = useMemo(() => {
+    const payments = collectAllPayments(invoices);
+    return collectedByMonth({
+      payments,
+      advances: (advancePayments || []).map((a) => ({ amount: a.amount, payment_date: a.payment_date, created_at: a.created_at })),
+      refunds: (accountAdjustments || []).map((a) => ({ type: a.type, amount: a.amount, date: a.date, created_at: a.created_at })),
+    });
+  }, [invoices, advancePayments, accountAdjustments]);
+
+  const profitRows = useMemo(() => profitByMonth(expenses, collected).slice(0, 12), [expenses, collected]);
+
+  const openCreate = () => {
+    if (!canEdit) return;
+    setEditing(null);
+    setForm(blankForm());
+    setFormError(null);
+    setEditorOpen(true);
+  };
+
+  const openEdit = (expense: Expense) => {
+    if (!canEdit) return;
+    if (expense.commissionPayoutId) {
+      showToast('This expense came from a commission payout: edit it from Partners & Commission.', 'error');
+      return;
+    }
+    setEditing(expense);
+    setForm({
+      id: expense.id,
+      date: expense.date,
+      categoryId: expense.categoryId ?? '',
+      description: expense.description,
+      amount: String(expense.amount),
+      paymentMethod: expense.paymentMethod ?? 'cash',
+      clinicId: expense.clinicId ?? '',
+      notes: expense.notes ?? '',
+      receiptName: expense.receiptName ?? '',
+      receiptUrl: expense.receiptUrl ?? '',
+      recurring: expense.recurring === 'monthly',
+    });
+    setFormError(null);
+    setEditorOpen(true);
+  };
+
+  const submit = () => {
+    const amount = Number(form.amount);
+    const clinic = labs.find((l) => l.id === form.clinicId);
+    try {
+      saveExpense(
+        {
+          id: form.id,
+          date: form.date,
+          categoryId: form.categoryId || null,
+          categoryName: categories.find((c) => c.id === form.categoryId)?.name ?? null,
+          description: form.description,
+          amount,
+          paymentMethod: form.paymentMethod,
+          clinicId: clinic?.id ?? null,
+          clinicName: clinic?.name ?? null,
+          notes: form.notes,
+          receiptName: form.receiptName || null,
+          receiptUrl: form.receiptUrl || null,
+          recurring: form.recurring ? 'monthly' : 'none',
+        },
+        user?.name || 'System',
+      );
+      setEditorOpen(false);
+      reload();
+    } catch (error) {
+      setFormError(error instanceof Error ? error.message : 'Could not save the expense.');
+    }
+  };
+
+  const confirmDelete = () => {
+    if (!deleteTarget) return;
+    try {
+      deleteExpense(deleteTarget.id, user?.name || 'System');
+      setDeleteTarget(null);
+      reload();
+    } catch (error) {
+      showToast(error instanceof Error ? error.message : 'Could not delete the expense.', 'error');
+      setDeleteTarget(null);
+    }
+  };
+
+  const pickReceipt = (file: File | undefined) => {
+    if (!file) return;
+    if (file.size > MAX_RECEIPT_BYTES) {
+      setFormError('The receipt file is too large (max 1.5 MB).');
+      return;
+    }
+    const reader = new FileReader();
+    reader.onload = () => {
+      setForm((prev) => ({ ...prev, receiptName: file.name, receiptUrl: String(reader.result || '') }));
+      setFormError(null);
+    };
+    reader.readAsDataURL(file);
+  };
+
+  const exportExcel = async () => {
+    const titleRows: XlsxCell[][] = [
+      [{ value: 'Expense register', style: XL.totalLabel }],
+      [{ value: `Window: ${from || 'beginning'} → ${to || 'today'}` }],
+      [{ value: `Entries: ${filtered.length} · Total ${formatPKR(filteredTotal)}` }],
+      [{ value: 'All amounts in PKR' }],
+      [{ value: '' }],
+    ];
+    const header = ['Date', 'Category', 'Expense', 'Clinic', 'Method', 'Amount', 'Note', 'Receipt'];
+    const sheet: XlsxSheet = {
+      name: 'Expenses',
+      rows: [
+        ...titleRows,
+        header.map((value) => ({ value, style: XL.header })),
+        ...filtered.map((e) => [
+          { value: e.date },
+          { value: e.categoryName || 'Uncategorised' },
+          { value: e.description },
+          { value: e.clinicName || 'Lab-wide' },
+          { value: e.paymentMethod || '' },
+          { value: e.amount, style: XL.money },
+          { value: e.notes || '' },
+          { value: e.receiptName || '' },
+        ]),
+        [
+          { value: 'TOTAL', style: XL.totalLabel },
+          { value: '' }, { value: '' }, { value: '' }, { value: '' },
+          { value: filteredTotal, style: XL.totalMoney },
+          { value: '' }, { value: '' },
+        ],
+      ],
+      widths: [12, 16, 40, 24, 10, 14, 30, 20],
+      freezeRows: titleRows.length + 1,
+    };
+    const summarySheet: XlsxSheet = {
+      name: 'By month',
+      rows: [
+        ['Month', 'Category', 'Amount'].map((value) => ({ value, style: XL.header })),
+        ...summary.flatMap((m) => [
+          ...m.byCategory.map((c) => [
+            { value: monthLabel(m.month) },
+            { value: c.category },
+            { value: c.amount, style: XL.money },
+          ]),
+          [
+            { value: `${monthLabel(m.month)} total`, style: XL.totalLabel },
+            { value: '', style: XL.totalLabel },
+            { value: m.total, style: XL.totalMoney },
+          ],
+        ]),
+      ],
+      widths: [16, 22, 14],
+      freezeRows: 1,
+    };
+    const bytes = buildXlsx([sheet, summarySheet]);
+    await saveFile('expenses.xlsx', bytes, {
+      extension: 'xlsx',
+      mimeType: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
+      dialogTitle: 'Save expense register',
+    });
+  };
+
+  const addCategory = () => {    const name = newCategory.trim();
+    if (!name) return;
+    try {
+      expenseCategoriesRepo.insert({ name });
+      setNewCategory('');
+      setCategories(loadExpenseCategories());
+    } catch {
+      showToast('That category already exists.', 'error');
+    }
+  };
+
+  const renameCategory = () => {
+    if (!renaming) return;
+    const name = renaming.name.trim();
+    if (!name) return;
+    try {
+      expenseCategoriesRepo.rename(renaming.id, name);
+      setRenaming(null);
+      reload();
+    } catch {
+      showToast('That category name is already used.', 'error');
+    }
+  };
+
+  const removeCategory = (category: ExpenseCategory) => {
+    if (category.isSystem) return;
+    expenseCategoriesRepo.delete(category.id);
+    reload();
+  };
+
+  const columns: DataTableColumn<Expense>[] = [
+    {
+      header: 'Date',
+      className: 'whitespace-nowrap text-ds-muted tabular-nums',
+      render: (e) => <>{e.date}</>,
+    },
+    {
+      header: 'Category',
+      className: 'whitespace-nowrap',
+      render: (e) => (
+        <span className="inline-flex items-center gap-1.5">
+          <StatusChip tone="neutral">{e.categoryName || 'Uncategorised'}</StatusChip>
+          {e.recurring === 'monthly' && (
+            <span title="Repeats monthly" className="text-ds-muted">
+              <Repeat className="h-3 w-3" aria-hidden />
+            </span>
+          )}
+        </span>
+      ),
+    },
+    {
+      header: 'Expense',
+      render: (e) => (
+        <div className="min-w-0">
+          <div className="truncate text-[12px] font-semibold text-ds-ink">{e.description}</div>
+          <div className="truncate text-[10.5px] text-ds-muted">
+            {e.clinicName ? e.clinicName : 'Lab-wide'}
+            {e.notes ? ` · ${e.notes}` : ''}
+            {e.commissionPayoutId ? ' · from commission payout' : ''}
+          </div>
+        </div>
+      ),
+    },
+    {
+      header: 'Method',
+      className: 'whitespace-nowrap text-[11px] text-ds-body capitalize',
+      render: (e) => <>{e.paymentMethod || '—'}</>,
+    },
+    {
+      header: 'Amount',
+      align: 'right',
+      className: 'whitespace-nowrap font-mono font-bold text-ds-ink',
+      render: (e) => <>{formatPKR(e.amount)}</>,
+    },
+    {
+      header: 'Receipt',
+      render: (e) =>
+        e.receiptUrl ? (
+          <a
+            href={e.receiptUrl}
+            target="_blank"
+            rel="noreferrer"
+            title={e.receiptName || 'Receipt'}
+            className="inline-flex items-center gap-1 text-[11px] font-semibold text-ds-accent hover:underline"
+          >
+            <Receipt className="h-3.5 w-3.5" aria-hidden /> View
+          </a>
+        ) : (
+          <span className="text-[11px] text-ds-muted">—</span>
+        ),
+    },
+    {
+      header: '',
+      align: 'right',
+      render: (e) => (
+        <div className="flex items-center justify-end gap-1">
+          <button
+            type="button"
+            onClick={() => openEdit(e)}
+            disabled={!canEdit}
+            aria-label={`Edit expense ${e.description}`}
+            className="p-1.5 rounded-lg text-ds-muted hover:bg-ds-sunken hover:text-ds-ink cursor-pointer disabled:opacity-40"
+          >
+            <Pencil className="h-3.5 w-3.5" />
+          </button>
+          <button
+            type="button"
+            onClick={() => setDeleteTarget(e)}
+            disabled={!canEdit}
+            aria-label={`Delete expense ${e.description}`}
+            className="p-1.5 rounded-lg text-ds-risk-ink hover:bg-ds-risk-soft cursor-pointer disabled:opacity-40"
+          >
+            <Trash2 className="h-3.5 w-3.5" />
+          </button>
+        </div>
+      ),
+    },
+  ];
+
+  return (
+    <div className="expenses-module print-page space-y-5">
+      <PageHeader
+        title="Expenses"
+        subtitle="Every cost of the lab in one register: rent, salaries, materials, courier, commission payouts."
+        actions={
+          <>
+            <button type="button" onClick={exportExcel} className="ds-glass-pill text-xs">
+              Export to Excel
+            </button>
+            <button type="button" onClick={() => setCategoriesOpen(true)} className="ds-glass-pill text-xs">
+              Categories
+            </button>
+            <button
+              type="button"
+              onClick={openCreate}
+              disabled={!canEdit}
+              className="ds-glass-pill text-xs font-bold disabled:opacity-50 disabled:cursor-not-allowed"
+            >
+              <Plus className="h-3.5 w-3.5" aria-hidden /> Record expense
+            </button>
+          </>
+        }
+      />
+
+      <dl className="ds-daystrip grid grid-cols-2 sm:grid-cols-4">
+        <div className="ds-daystrip-cell">
+          <dt>Expenses in view</dt>
+          <dd className="ds-num">{formatPKR(filteredTotal)}</dd>
+        </div>
+        <div className="ds-daystrip-cell">
+          <dt>This month</dt>
+          <dd className="ds-num">{formatPKR(thisMonthTotal)}</dd>
+        </div>
+        <div className="ds-daystrip-cell">
+          <dt>Entries in view</dt>
+          <dd className="ds-num">{filtered.length}</dd>
+        </div>
+        <div className="ds-daystrip-cell">
+          <dt>Recurring</dt>
+          <dd className="ds-num">{expenses.filter((e) => e.recurring === 'monthly').length}</dd>
+        </div>
+      </dl>
+
+      <div className="ds-glass-card rounded-2xl overflow-hidden">
+        <div className="flex flex-wrap items-center gap-2 border-b border-ds-line px-4 py-3">
+          <DatePickerRange from={from} to={to} onChange={(f, t) => { setFrom(f); setTo(t); }} />
+          <GlassSelect
+            value={categoryFilter}
+            onChange={setCategoryFilter}
+            ariaLabel="Filter by category"
+            className="h-8 px-3 text-xs font-semibold text-ds-ink"
+            options={[
+              { value: 'all', label: 'All categories' },
+              { value: 'none', label: 'Uncategorised' },
+              ...categories.map((c) => ({ value: c.id, label: c.name })),
+            ]}
+          />
+          <GlassSelect
+            value={clinicFilter}
+            onChange={setClinicFilter}
+            ariaLabel="Filter by clinic"
+            className="h-8 px-3 text-xs font-semibold text-ds-ink"
+            options={[
+              { value: 'all', label: 'All clinics' },
+              { value: 'none', label: 'Lab-wide' },
+              ...labs.map((l) => ({ value: l.id, label: l.name })),
+            ]}
+          />
+          <label className="relative min-w-[200px] flex-1">
+            <Search className="pointer-events-none absolute left-2.5 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-ds-muted" aria-hidden />
+            <input
+              type="search"
+              value={search}
+              onChange={(event) => setSearch(event.target.value)}
+              placeholder="Search description, category, clinic, note"
+              aria-label="Search expenses"
+              className="ds-input w-full pl-8 text-xs"
+            />
+          </label>
+        </div>
+
+        <DataTable
+          columns={columns}
+          data={filtered}
+          rowKey={(e) => e.id}
+          emptyState={
+            <div className="px-6 py-14 text-center">
+              <Wallet className="mx-auto mb-2 h-6 w-6 text-ds-muted" aria-hidden />
+              <p className="text-sm font-bold text-ds-ink">No expenses in this view</p>
+              <p className="mx-auto mt-1 max-w-sm text-xs text-ds-muted">
+                Record rent, salaries, materials or any other cost - or widen the dates to see earlier ones.
+              </p>
+            </div>
+          }
+        />
+      </div>
+
+      {/* ── the accountant's read ─────────────────────────────────────── */}
+      <div className="grid gap-4 lg:grid-cols-2">
+        <div className="ds-glass-card rounded-2xl overflow-hidden">
+          <div className="border-b border-ds-line px-4 py-2.5">
+            <h3 className="text-[13px] font-bold text-ds-ink">Expenses by month</h3>
+            <p className="text-[11px] text-ds-muted">The same view's expenses, grouped by month and category.</p>
+          </div>
+          <div className="max-h-[420px] overflow-auto">
+            <table className="w-full border-collapse text-left text-xs">
+              <thead className="ds-th sticky top-0 z-10">
+                <tr>
+                  <th scope="col" className="px-3 py-2">Month</th>
+                  <th scope="col" className="px-3 py-2">Category</th>
+                  <th scope="col" className="px-3 py-2 text-right">Amount</th>
+                </tr>
+              </thead>
+              <tbody className="divide-y divide-ds-line">
+                {summary.map((m) => (
+                  <React.Fragment key={m.month}>
+                    {m.byCategory.map((c, i) => (
+                      <tr key={c.category} className="hover:bg-ds-sunken/60">
+                        <td className="px-3 py-1.5 font-bold text-ds-ink whitespace-nowrap">{i === 0 ? monthLabel(m.month) : ''}</td>
+                        <td className="px-3 py-1.5 text-ds-body">{c.category}</td>
+                        <td className="px-3 py-1.5 text-right font-mono tabular-nums">{formatPKR(c.amount)}</td>
+                      </tr>
+                    ))}
+                    <tr className="bg-ds-sunken/60 font-bold">
+                      <td className="px-3 py-1.5" colSpan={2}>{monthLabel(m.month)} total</td>
+                      <td className="px-3 py-1.5 text-right font-mono tabular-nums">{formatPKR(m.total)}</td>
+                    </tr>
+                  </React.Fragment>
+                ))}
+                {summary.length === 0 && (
+                  <tr><td colSpan={3} className="px-3 py-6 text-center text-ds-muted">Nothing to summarise yet.</td></tr>
+                )}
+              </tbody>
+            </table>
+          </div>
+        </div>
+
+        <div className="ds-glass-card rounded-2xl overflow-hidden">
+          <div className="border-b border-ds-line px-4 py-2.5">
+            <h3 className="text-[13px] font-bold text-ds-ink">Profit by month</h3>
+            <p className="text-[11px] text-ds-muted">Collected money − expenses. Collected is cash received, the same basis as the commission statement.</p>
+          </div>
+          <div className="max-h-[420px] overflow-auto">
+            <table className="w-full border-collapse text-left text-xs">
+              <thead className="ds-th sticky top-0 z-10">
+                <tr>
+                  <th scope="col" className="px-3 py-2">Month</th>
+                  <th scope="col" className="px-3 py-2 text-right">Collected</th>
+                  <th scope="col" className="px-3 py-2 text-right">Expenses</th>
+                  <th scope="col" className="px-3 py-2 text-right">Profit</th>
+                </tr>
+              </thead>
+              <tbody className="divide-y divide-ds-line">
+                {profitRows.map((row) => (
+                  <tr key={row.month} className="hover:bg-ds-sunken/60">
+                    <td className="px-3 py-1.5 font-bold text-ds-ink whitespace-nowrap">{monthLabel(row.month)}</td>
+                    <td className="px-3 py-1.5 text-right font-mono tabular-nums">{formatPKR(row.collected)}</td>
+                    <td className="px-3 py-1.5 text-right font-mono tabular-nums">{formatPKR(row.expenses)}</td>
+                    <td className={`px-3 py-1.5 text-right font-mono font-bold tabular-nums ${row.profit < 0 ? 'text-ds-risk-ink' : 'text-ds-ink'}`}>
+                      {formatPKR(row.profit)}
+                    </td>
+                  </tr>
+                ))}
+                {profitRows.length === 0 && (
+                  <tr><td colSpan={4} className="px-3 py-6 text-center text-ds-muted">No money in or out yet.</td></tr>
+                )}
+              </tbody>
+            </table>
+          </div>
+        </div>
+      </div>
+
+      {/* ── record / edit ─────────────────────────────────────────────── */}
+      <Modal open={editorOpen} onClose={() => setEditorOpen(false)} label={editing ? 'Edit expense' : 'Record expense'} maxWidth="max-w-xl">
+        <div className="space-y-3 p-1">
+          <div className="grid gap-3 sm:grid-cols-2">
+            <Field label="Date" required>
+              {(control) => (
+                <DatePickerSingle id={control.id} label="Date" value={form.date} onChange={(date) => setForm({ ...form, date })} className="w-full" />
+              )}
+            </Field>
+            <Field label="Amount (PKR)" required error={formError ?? undefined}>
+              {(control) => (
+                <input
+                  {...control}
+                  type="number"
+                  min={0}
+                  step="0.01"
+                  value={form.amount}
+                  onChange={(event) => setForm({ ...form, amount: event.target.value })}
+                />
+              )}
+            </Field>
+          </div>
+          <Field label="Description" required>
+            {(control) => (
+              <input
+                {...control}
+                value={form.description}
+                onChange={(event) => setForm({ ...form, description: event.target.value })}
+                placeholder="e.g. November rent, zirconia blanks, courier to Iqbal Dental"
+              />
+            )}
+          </Field>
+          <div className="grid gap-3 sm:grid-cols-2">
+            <Field label="Category">
+              {(control) => (
+                <GlassSelect
+                  triggerId={control.id}
+                  value={form.categoryId}
+                  onChange={(categoryId) => setForm({ ...form, categoryId })}
+                  ariaLabel="Category"
+                  className="h-9 w-full px-3 text-xs font-semibold text-ds-ink"
+                  options={[{ value: '', label: 'Uncategorised' }, ...categories.map((c) => ({ value: c.id, label: c.name }))]}
+                />
+              )}
+            </Field>
+            <Field label="Paid with">
+              {(control) => (
+                <GlassSelect
+                  triggerId={control.id}
+                  value={form.paymentMethod}
+                  onChange={(paymentMethod) => setForm({ ...form, paymentMethod })}
+                  ariaLabel="Paid with"
+                  className="h-9 w-full px-3 text-xs font-semibold text-ds-ink"
+                  options={EXPENSE_METHODS.map((m) => ({ value: m, label: m.charAt(0).toUpperCase() + m.slice(1) }))}
+                />
+              )}
+            </Field>
+          </div>
+          <Field label="Clinic" hint="Optional. Tagging a clinic posts the cost to that clinic's ledger; leave it empty for a lab-wide cost.">
+            {(control) => (
+              <GlassSelect
+                triggerId={control.id}
+                value={form.clinicId}
+                onChange={(clinicId) => setForm({ ...form, clinicId })}
+                ariaLabel="Clinic"
+                searchable
+                className="h-9 w-full px-3 text-xs font-semibold text-ds-ink"
+                options={[{ value: '', label: 'Lab-wide (no clinic)' }, ...labs.map((l) => ({ value: l.id, label: l.name }))]}
+              />
+            )}
+          </Field>
+          <Field label="Note">
+            {(control) => (
+              <input
+                {...control}
+                value={form.notes}
+                onChange={(event) => setForm({ ...form, notes: event.target.value })}
+                placeholder="Reference, cheque number, what it was for"
+              />
+            )}
+          </Field>
+          <div className="flex flex-wrap items-center gap-3">
+            <input
+              ref={fileRef}
+              type="file"
+              accept="image/*,application/pdf"
+              className="hidden"
+              onChange={(event) => pickReceipt(event.target.files?.[0])}
+            />
+            <button type="button" onClick={() => fileRef.current?.click()} className="ds-glass-pill text-xs">
+              <Receipt className="h-3.5 w-3.5" aria-hidden /> {form.receiptName ? 'Replace receipt' : 'Attach receipt'}
+            </button>
+            {form.receiptName && (
+              <span className="inline-flex items-center gap-1.5 text-[11px] text-ds-body">
+                {form.receiptName}
+                <button
+                  type="button"
+                  onClick={() => setForm({ ...form, receiptName: '', receiptUrl: '' })}
+                  aria-label="Remove receipt"
+                  className="text-ds-muted hover:text-ds-risk-ink cursor-pointer"
+                >
+                  <X className="h-3.5 w-3.5" />
+                </button>
+              </span>
+            )}
+            <label className="ml-auto flex items-center gap-1.5 text-[11px] font-semibold text-ds-body cursor-pointer select-none">
+              <input
+                type="checkbox"
+                checked={form.recurring}
+                onChange={(event) => setForm({ ...form, recurring: event.target.checked })}
+              />
+              Repeat monthly
+            </label>
+          </div>
+          <div className="flex justify-end gap-2 pt-1">
+            <button type="button" onClick={() => setEditorOpen(false)} className="ds-glass-pill text-xs">Cancel</button>
+            <button type="button" onClick={submit} disabled={!canEdit} className="ds-glass-pill text-xs font-bold disabled:opacity-50">
+              {editing ? 'Save expense' : 'Record expense'}
+            </button>
+          </div>
+        </div>
+      </Modal>
+
+      {/* ── categories ───────────────────────────────────────────────── */}
+      <Modal open={categoriesOpen} onClose={() => setCategoriesOpen(false)} label="Expense categories" maxWidth="max-w-md">
+        <div className="space-y-3 p-1">
+          <p className="text-[11px] leading-relaxed text-ds-muted">
+            Categories are shared by the register and the report. The shipped ones can be renamed but not deleted; your
+            own can be removed.
+          </p>
+          <ul className="divide-y divide-ds-line rounded-xl border border-ds-line">
+            {categories.map((c) => (
+              <li key={c.id} className="flex items-center gap-2 px-3 py-2">
+                {renaming?.id === c.id ? (
+                  <>
+                    <input
+                      value={renaming.name}
+                      onChange={(event) => setRenaming({ id: c.id, name: event.target.value })}
+                      aria-label={`Rename ${c.name}`}
+                      className="ds-input min-w-0 flex-1 text-xs"
+                    />
+                    <button type="button" onClick={renameCategory} aria-label="Save name" className="p-1 text-ds-pos-ink cursor-pointer">
+                      <Check className="h-4 w-4" />
+                    </button>
+                    <button type="button" onClick={() => setRenaming(null)} aria-label="Cancel rename" className="p-1 text-ds-muted cursor-pointer">
+                      <X className="h-4 w-4" />
+                    </button>
+                  </>
+                ) : (
+                  <>
+                    <span className="min-w-0 flex-1 text-xs font-semibold text-ds-ink">{c.name}</span>
+                    {c.isSystem && <StatusChip tone="neutral">shipped</StatusChip>}
+                    <button
+                      type="button"
+                      onClick={() => setRenaming({ id: c.id, name: c.name })}
+                      aria-label={`Rename category ${c.name}`}
+                      className="p-1 text-ds-muted hover:text-ds-ink cursor-pointer"
+                    >
+                      <Pencil className="h-3.5 w-3.5" />
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => removeCategory(c)}
+                      disabled={c.isSystem}
+                      aria-label={`Delete category ${c.name}`}
+                      className="p-1 text-ds-risk-ink disabled:opacity-30 cursor-pointer"
+                    >
+                      <Trash2 className="h-3.5 w-3.5" />
+                    </button>
+                  </>
+                )}
+              </li>
+            ))}
+          </ul>
+          <div className="flex items-center gap-2">
+            <input
+              value={newCategory}
+              onChange={(event) => setNewCategory(event.target.value)}
+              placeholder="New category name"
+              aria-label="New category name"
+              className="ds-input min-w-0 flex-1 text-xs"
+            />
+            <button type="button" onClick={addCategory} className="ds-glass-pill text-xs font-bold">Add</button>
+          </div>
+        </div>
+      </Modal>
+
+      <ConfirmDialog
+        open={!!deleteTarget}
+        title="Delete this expense?"
+        tone="rose"
+        typedPhrase="DELETE"
+        confirmLabel="Delete expense"
+        consequences={[
+          `${deleteTarget ? formatPKR(deleteTarget.amount) : ''} · ${deleteTarget?.description ?? ''}`,
+          'The register and the report stop counting it; the audit trail keeps the record of what it was.',
+        ]}
+        onCancel={() => setDeleteTarget(null)}
+        onConfirm={confirmDelete}
+      />
+    </div>
+  );
+};
+
+export default ExpensesView;

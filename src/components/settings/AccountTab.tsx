@@ -1,6 +1,7 @@
 import React, { useState } from 'react';
 import { useTransientMessage, TransientBanner } from '../common/useTransient';
 import { useApp } from '../../context/AppContext';
+import { sessionsRepo } from '../../db/repos';
 import {
   User,
   Lock,
@@ -8,11 +9,52 @@ import {
   Edit2,
   Mail,
   AtSign,
+  MonitorSmartphone,
+  LogOut,
+  RefreshCw,
 } from 'lucide-react';
 
 /** TAB: MY ACCOUNT & SECURITY — read-only summary first, edit on demand. */
 export const AccountTab: React.FC = () => {
-  const { user, users, updateUser, changePassword } = useApp();
+  const { user, users, updateUser, changePassword, logout } = useApp();
+
+  /* Sessions this account holds. A session is a row in SQLite and the token in
+     localStorage is only a pointer to it, so the list is read from the DB and
+     refreshed after every revoke - never derived from React state. */
+  const readSessions = () => {
+    try {
+      return user ? sessionsRepo.forUser(user.id) : [];
+    } catch {
+      return [];
+    }
+  };
+  const [sessions, setSessions] = useState(readSessions);
+  const currentToken = (() => {
+    try {
+      const raw = localStorage.getItem('dsw_session_token') ?? sessionStorage.getItem('dsw_session_token');
+      return JSON.parse(raw || 'null') as string | null;
+    } catch {
+      return null;
+    }
+  })();
+
+  const revokeSession = (token: string) => {
+    try { sessionsRepo.delete(token); } catch { /* best-effort */ }
+    /* Revoking the session in use is a logout, not a list refresh. */
+    if (token === currentToken) { logout(); return; }
+    setSessions(readSessions());
+  };
+
+  const revokeEverywhere = () => {
+    if (!user) return;
+    try { sessionsRepo.deleteForUser(user.id); } catch { /* best-effort */ }
+    logout();
+  };
+
+  const fmt = (iso: string) => {
+    const d = new Date(iso);
+    return isNaN(d.getTime()) ? iso : d.toLocaleString();
+  };
 
   const [isEditing, setIsEditing] = useState(false);
   const [accountForm, setAccountForm] = useState({
@@ -235,6 +277,63 @@ export const AccountTab: React.FC = () => {
           </div>
         </form>
       )}
+
+      {/* Sessions: every live token this account holds, with the current one
+          marked. Revoking a session is what makes a stolen/forgotten token
+          useless without changing the password. */}
+      <section className="set-section space-y-3">
+        <div className="flex items-center justify-between gap-2">
+          <h3 className="set-section-title flex items-center gap-1.5">
+            <MonitorSmartphone className="w-3.5 h-3.5" /> Active sessions
+          </h3>
+          <button
+            type="button"
+            onClick={() => setSessions(readSessions())}
+            className="px-2.5 py-1 bg-slate-100 hover:bg-slate-200 text-slate-700 text-[11px] font-semibold rounded-lg flex items-center gap-1 cursor-pointer transition-colors"
+          >
+            <RefreshCw className="w-3 h-3" /> Refresh
+          </button>
+        </div>
+        <p className="text-[11px] text-slate-500">
+          Each row is a signed-in window or device. Sessions expire after 30 days without use.
+        </p>
+        <div className="space-y-2">
+          {sessions.map((s) => (
+            <div key={s.token} className="set-inset flex items-center justify-between gap-3">
+              <div className="min-w-0">
+                <div className="text-xs font-bold text-slate-800 flex items-center gap-2">
+                  {s.token === currentToken ? 'This device' : 'Signed-in device'}
+                  {s.token === currentToken && (
+                    <span className="px-1.5 py-0.5 rounded-full text-[9px] font-bold bg-emerald-50 text-emerald-700 border border-emerald-200">
+                      current
+                    </span>
+                  )}
+                </div>
+                <div className="text-[11px] text-slate-500">
+                  Started {fmt(s.created_at)} · Expires {fmt(s.expires_at)}
+                </div>
+              </div>
+              <button
+                type="button"
+                onClick={() => revokeSession(s.token)}
+                className="px-2.5 py-1 text-[11px] font-semibold rounded-lg border border-rose-200 text-rose-600 hover:bg-rose-50 cursor-pointer transition-colors whitespace-nowrap"
+              >
+                Revoke
+              </button>
+            </div>
+          ))}
+          {sessions.length === 0 && (
+            <p className="text-xs text-slate-500">No live sessions on record.</p>
+          )}
+        </div>
+        <button
+          type="button"
+          onClick={revokeEverywhere}
+          className="px-3 py-1.5 bg-rose-600 hover:bg-rose-700 text-white text-xs font-bold rounded-lg flex items-center gap-1.5 cursor-pointer transition-colors"
+        >
+          <LogOut className="w-3.5 h-3.5" /> Sign out everywhere
+        </button>
+      </section>
     </div>
   );
 };

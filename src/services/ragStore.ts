@@ -27,9 +27,6 @@ export type RagStatus = 'idle' | 'loading' | 'ready' | 'unavailable';
 let cachedEngine: SqliteEngine | null = null;
 let cachedManifest: RagManifest | null = null;
 let loadPromise: Promise<SqliteEngine | null> | null = null;
-let status: RagStatus = 'idle';
-
-export const getRagStatus = (): RagStatus => status;
 export const getRagManifest = (): RagManifest | null => cachedManifest;
 
 const bytesMatch = async (bytes: Uint8Array, expectedSha: string): Promise<boolean> => {
@@ -73,11 +70,3 @@ export async function ensureRagStore(): Promise<SqliteEngine | null> {
   if (!loadPromise) loadPromise = loadOnce();
   return loadPromise;
 }
-
-/** Test-only: drop the memoised engine so a suite can re-initialise. */
-export const resetRagStoreForTests = (): void => {
-  cachedEngine = null;
-  cachedManifest = null;
-  loadPromise = null;
-  status = 'idle';
-};

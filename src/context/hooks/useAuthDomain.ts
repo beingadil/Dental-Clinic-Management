@@ -132,7 +132,10 @@ export function useAuthDomain(deps: {
     try {
       if (!isDatabaseReady()) return;
       sessionsRepo.deleteForUser(userId);
-      if (user?.id === userId) safeRemoveItem('dsw_session_token');
+      if (user?.id === userId) {
+        safeRemoveItem('dsw_session_token');
+        try { sessionStorage.removeItem('dsw_session_token'); } catch { /* storage unavailable */ }
+      }
     } catch {
       /* session hygiene must never block the edit itself */
     }
@@ -214,7 +217,10 @@ export function useAuthDomain(deps: {
       return false;
     }
 
-    // Remember me support
+    // Remember me support: the username is a convenience, the flag decides
+    // whether the session token survives closing the app (localStorage) or
+    // ends with the window (sessionStorage). See AppContext's token helpers.
+    try { localStorage.setItem('dsw_remember_session', rememberMe ? '1' : '0'); } catch (e) {}
     if (rememberMe) {
       try { localStorage.setItem('dsw_remember_user', usernameOrEmail.trim()); } catch (e) {}
     } else {
@@ -316,6 +322,9 @@ export function useAuthDomain(deps: {
     if (authenticatedUser) {
       recordAttempt(loginBackoffState.current, backoffKey, true);
       setUser(authenticatedUser);
+      // A fresh sign-in is never locked: the flag belongs to the previous
+      // operator's window (see LockScreen).
+      try { sessionStorage.removeItem('dsw_locked'); } catch { /* storage unavailable */ }
 
       // Role-based routing
       if (authenticatedUser.role === 'Clinic Entry Manager') {
@@ -342,6 +351,7 @@ export function useAuthDomain(deps: {
     setUser(null);
     localStorage.removeItem('dsw_auth_user');
     localStorage.removeItem('dsw_user');
+    try { sessionStorage.removeItem('dsw_locked'); } catch { /* storage unavailable */ }
   };
 
   const addUser = async (newUser: Omit<UserProfile, 'id' | 'created_at'>): Promise<UserProfile | undefined> => {

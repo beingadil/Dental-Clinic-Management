@@ -7,10 +7,7 @@
  */
 import {
   hasJarvisKey,
-  jarvisChat,
-  transcribeAudio,
   type JarvisChatMessage,
-  type JarvisToolCall,
 } from './jarvisAi';
 
 const ENABLED = 'ds.voice.groq.enabled';
@@ -30,40 +27,3 @@ export const groqEnabled = (): boolean =>
   groqKeyPresent() && (typeof localStorage === 'undefined' || localStorage.getItem(ENABLED) !== 'false');
 
 export type GroqChatMessage = JarvisChatMessage;
-
-/** Tool-calling variant returning the raw assistant message (may include tool_calls). */
-export async function groqChatTools(
-  messages: GroqChatMessage[],
-  tools: { type: 'function'; function: { name: string; description: string; parameters: Record<string, unknown> } }[],
-  opts?: { maxTokens?: number; timeoutMs?: number; tool_choice?: 'auto' | 'none' | 'any'; temperature?: number },
-): Promise<{ content: string | null; tool_calls?: JarvisToolCall[] } | null> {
-  const reply = await jarvisChat({
-    providers: [GROQ_PROVIDER],
-    messages,
-    tools,
-    maxTokens: opts?.maxTokens,
-    temperature: opts?.temperature,
-    timeoutMs: opts?.timeoutMs,
-    toolChoice: opts?.tool_choice,
-  });
-  if (!reply || reply.error) return null;
-  return { content: reply.content, tool_calls: reply.tool_calls ?? undefined };
-}
-
-export async function groqChat(
-  messages: GroqChatMessage[],
-  opts?: { maxTokens?: number; timeoutMs?: number },
-): Promise<string | null> {
-  const reply = await jarvisChat({
-    providers: [GROQ_PROVIDER],
-    messages,
-    tools: [],
-    maxTokens: opts?.maxTokens,
-    timeoutMs: opts?.timeoutMs,
-  });
-  return reply?.error ? null : (reply?.content ?? null);
-}
-
-/** Whisper transcription, uploaded by Rust with the stored key. */
-export const transcribeWithGroq = (audioBase64: string, mime: string): Promise<string | null> =>
-  transcribeAudio(audioBase64, mime);

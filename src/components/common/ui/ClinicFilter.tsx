@@ -245,5 +245,3 @@ export const ClinicFilter: React.FC<ClinicFilterProps> = ({
     </div>
   );
 };
-
-export default ClinicFilter;

@@ -333,7 +333,11 @@ describe('no patient data in console output (src/context/AppContext.tsx)', () =>
     // Guards the scanner: if the file is emptied, renamed, or the console calls
     // are all deleted, everything below would pass vacuously.
     expect(source.length).toBeGreaterThan(10_000);
-    expect(calls.length).toBeGreaterThanOrEqual(5);
+    // Four console calls remain after the unused localStorage helpers (three
+    // console.warn sites) were removed in the dead-code pass. The number is a
+    // canary, not a target: it only has to be more than zero so the scan below
+    // is not vacuous.
+    expect(calls.length).toBeGreaterThanOrEqual(4);
     expect(trigger).not.toBeNull();
   });
 

@@ -1,7 +1,6 @@
-import type { AccountAdjustment, DentalLab, Invoice, PaymentRecord } from '../types';
+import type { AccountAdjustment, AdvancePayment, DentalLab, Invoice, PaymentRecord } from '../types';
 import { auditRepo, commissionPayoutsRepo } from '../db/repos';
 import {
-  commissionFor,
   effectiveRate,
   type ClinicAssignment,
   type Person,
@@ -208,13 +207,24 @@ export interface CommissionPeriodBlock {
   };
 }
 
+export interface OwnershipPoint {
+  lab_id: string;
+  person_id: string | null;
+  rate: number;
+  effective_from: string;
+}
+
 export interface CommissionInput {
   invoices: Invoice[];
   payments: PaymentRecord[];
+  /** Advance deposits - cash received that lives outside the invoice rows. */
+  advances?: AdvancePayment[];
   refunds: AccountAdjustment[];
   labs: DentalLab[];
   persons: Person[];
   assignments: Record<string, ClinicAssignment>;
+  /** Dated ownership/rate changes; a period uses the value in force at its end. */
+  ownershipHistory?: OwnershipPoint[];
   payouts: CommissionPayout[];
   periods: CommissionPeriod[];
   /** `'all'` or a person id. */
@@ -225,13 +235,42 @@ const dayOf = (value: string | undefined | null): string => (value || '').slice(
 const inPeriod = (day: string, period: CommissionPeriod) =>
   !!day && day >= period.start && day <= period.end;
 
-/** Payment types that are bookkeeping, not new money arriving at the lab. */
-const NOT_NEW_MONEY = new Set(['advance_allocation', 'advance_applied', 'adjustment']);
+/**
+ * What a payment row does to "money received".
+ *
+ * Only real cash movements count. An advance ALLOCATION is excluded because
+ * the deposit that funded it was already counted on the day it was banked -
+ * counting the application too would pay the partner twice for one rupee. A
+ * credit note or debit adjustment moves no cash at all, and a refund sends
+ * money back out, so it subtracts.
+ */
+export const paymentFactor = (type?: string): number => {
+  switch (String(type || '')) {
+    case 'advance_allocation':
+    case 'advance_applied':
+    case 'credit_note':
+    case 'debit_adjustment':
+    case 'adjustment':
+      return 0;
+    case 'refund':
+      return -1;
+    default:
+      // invoice_payment, advance_payment and legacy rows are real receipts.
+      return 1;
+  }
+};
 
 export const buildCommission = (input: CommissionInput): CommissionPeriodBlock[] => {
-  const { invoices, payments, refunds, labs, persons, assignments, payouts, periods } = input;
+  const { invoices, payments, advances, refunds, labs, persons, assignments, payouts, periods } = input;
   const filter = input.personFilter && input.personFilter !== 'all' ? input.personFilter : null;
   const labById = new Map(labs.map((lab) => [lab.id, lab]));
+  /* Ownership is dated: sorted once, then read per period. */
+  const historyByLab = new Map<string, OwnershipPoint[]>();
+  for (const point of input.ownershipHistory || []) {
+    if (!historyByLab.has(point.lab_id)) historyByLab.set(point.lab_id, []);
+    historyByLab.get(point.lab_id)!.push(point);
+  }
+  for (const rows of historyByLab.values()) rows.sort((a, b) => a.effective_from.localeCompare(b.effective_from));
 
   const payoutFor = (personId: string | null, periodKey: string): CommissionPayout | null =>
     personId
@@ -239,6 +278,31 @@ export const buildCommission = (input: CommissionInput): CommissionPeriodBlock[]
       : null;
 
   return periods.map((period) => {
+    /* Who owned a clinic on the day this period closed, and at what rate.
+       Dated history wins; a clinic with no history falls back to today's
+       assignment, which is what every clinic had before migration 037. */
+    const ownerAt = (labId: string): { personId: string | null; rate: number } => {
+      const rows = historyByLab.get(labId);
+      if (rows && rows.length) {
+        let chosen: OwnershipPoint | undefined;
+        for (const point of rows) {
+          if (point.effective_from <= period.end) chosen = point;
+          else break;
+        }
+        if (chosen) {
+          const rate = Number(chosen.rate);
+          return {
+            personId: chosen.person_id ?? null,
+            rate: Math.max(0, Math.min(100, Number.isFinite(rate) ? rate : 0)),
+          };
+        }
+      }
+      return {
+        personId: assignments[labId]?.personId ?? null,
+        rate: effectiveRate(labId, persons, assignments),
+      };
+    };
+
     // One pass over the period's invoices and receipts, keyed by clinic.
     const clinics = new Map<string, CommissionClinicRow>();
     const touched = (labId: string, labName?: string): CommissionClinicRow => {
@@ -250,7 +314,7 @@ export const buildCommission = (input: CommissionInput): CommissionPeriodBlock[]
         cases: 0,
         billed: 0,
         collected: 0,
-        rate: effectiveRate(labId, persons, assignments),
+        rate: ownerAt(labId).rate,
         commission: 0,
       };
       clinics.set(labId, row);
@@ -258,6 +322,10 @@ export const buildCommission = (input: CommissionInput): CommissionPeriodBlock[]
     };
 
     for (const invoice of invoices) {
+      /* A voided invoice was never owed, and a draft was never issued: neither
+         is billed work, and both used to inflate the case count and the billed
+         column. Collected money is unaffected - it comes from receipts. */
+      if (invoice.status_v2 === 'voided' || invoice.status_v2 === 'draft') continue;
       const day = dayOf(invoice.created_at || invoice.issue_date);
       if (!inPeriod(day, period)) continue;
       const row = touched(invoice.lab_id, invoice.lab_name);
@@ -266,12 +334,23 @@ export const buildCommission = (input: CommissionInput): CommissionPeriodBlock[]
     }
 
     for (const payment of payments) {
-      if (NOT_NEW_MONEY.has(String(payment.payment_type ?? ''))) continue;
+      const factor = paymentFactor(payment.payment_type);
+      if (factor === 0) continue;
       const day = dayOf(payment.payment_date);
       if (!inPeriod(day, period)) continue;
       const labId = payment.lab_id || '';
       if (!labId) continue;
-      touched(labId, payment.lab_name).collected += payment.amount || 0;
+      touched(labId, payment.lab_name).collected += factor * (payment.amount || 0);
+    }
+
+    /* Advance deposits are receipts too: the cash arrived on the deposit day
+       even though no invoice was touched. The deposit is counted here, once;
+       applying it later is an allocation and earns nothing more. */
+    for (const advance of advances || []) {
+      const day = dayOf(advance.payment_date || advance.created_at);
+      if (!inPeriod(day, period)) continue;
+      if (!advance.lab_id) continue;
+      touched(advance.lab_id, advance.lab_name).collected += advance.amount || 0;
     }
 
     for (const refund of refunds) {
@@ -283,14 +362,17 @@ export const buildCommission = (input: CommissionInput): CommissionPeriodBlock[]
     }
 
     for (const row of clinics.values()) {
-      row.commission = commissionFor(row.collected, row.rate);
+      /* Exact here; the partner row below is the rounding unit. Rounding every
+         clinic first and then adding them drifted a few rupees off the true
+         percentage of the partner's collections. */
+      row.commission = (row.collected * row.rate) / 100;
     }
 
     // Group by partner.
     const byPerson = new Map<string, CommissionPersonRow>();
     for (const clinicRow of clinics.values()) {
-      const assignment = assignments[clinicRow.labId];
-      const personId = assignment?.personId ?? null;
+      const owner = ownerAt(clinicRow.labId);
+      const personId = owner.personId;
       const person = personId ? persons.find((p) => p.id === personId) : null;
       const key = person?.id ?? '__unassigned__';
       let row = byPerson.get(key);
@@ -320,6 +402,9 @@ export const buildCommission = (input: CommissionInput): CommissionPeriodBlock[]
       row.collected += clinicRow.collected;
       row.commission += clinicRow.commission;
     }
+
+    // One rounding step per partner-period: the figure that is actually paid.
+    for (const row of byPerson.values()) row.commission = Math.round(row.commission);
 
     const rows = [...byPerson.values()]
       .filter((row) => (filter ? row.personId === filter : true))
@@ -401,11 +486,17 @@ export interface RecordPayoutInput {
 
 export const recordPayout = (input: RecordPayoutInput): CommissionPayout => {
   const amount = Math.round(Number(input.amount));
-  if (!Number.isFinite(amount) || amount < 0) {
-    throw new Error('Payout amount must be a positive number.');
+  if (!Number.isFinite(amount) || amount <= 0) {
+    throw new Error('Payout amount must be greater than zero.');
   }
   if (!/^\d{4}-\d{2}-\d{2}$/.test(input.paidOn)) {
     throw new Error('Payout date must be a date (YYYY-MM-DD).');
+  }
+  const earned = Math.round(input.commission);
+  if (amount > earned) {
+    throw new Error(
+      `The payout cannot exceed the commission earned (${earned.toLocaleString()}): pay ${earned.toLocaleString()} or less.`,
+    );
   }
   const existing = (() => {
     try {
@@ -415,7 +506,7 @@ export const recordPayout = (input: RecordPayoutInput): CommissionPayout => {
     }
   })();
   if (existing) {
-    throw new Error(`${input.personName} is already recorded as paid for ${input.period.label}.`);
+    throw new Error(`${input.personName} already has a payout for ${input.period.label}. Use "Pay balance" to add to it.`);
   }
 
   const row = commissionPayoutsRepo.insert({
@@ -460,8 +551,62 @@ export const recordPayout = (input: RecordPayoutInput): CommissionPayout => {
   return toPayout(row);
 };
 
-export const removePayout = (input: { id: string; actor?: string; reason?: string }): void => {
-  const before = commissionPayoutsRepo.byId(input.id);
+/**
+ * Pay the rest of a period's commission on an existing payout record.
+ *
+ * A partial payout used to strand the remainder: the row existed, so the
+ * period read as paid and the Mark-paid button disappeared, with no way to
+ * hand over the balance except reopening (which deletes the record). This
+ * adds to the same record and writes BOTH amounts to the audit trail, so the
+ * history is still complete.
+ */
+export const topUpPayout = (input: {
+  payout: CommissionPayout;
+  /** The extra amount handed over now. */
+  additional: number;
+  paidOn: string;
+  note?: string;
+  actor?: string;
+  /** The commission currently earned for this partner-period. */
+  earned: number;
+}): CommissionPayout => {
+  const additional = Math.round(Number(input.additional));
+  if (!Number.isFinite(additional) || additional <= 0) {
+    throw new Error('The additional amount must be greater than zero.');
+  }
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(input.paidOn)) {
+    throw new Error('Payout date must be a date (YYYY-MM-DD).');
+  }
+  const total = input.payout.amount + additional;
+  const earned = Math.round(input.earned);
+  if (total > earned) {
+    throw new Error(
+      `The total payout cannot exceed the commission earned (${earned.toLocaleString()}).`,
+    );
+  }
+  const note = [input.payout.note, input.note?.trim() || `Balance paid ${input.paidOn}`]
+    .filter(Boolean)
+    .join(' · ');
+  const updated = commissionPayoutsRepo.update(input.payout.id, { amount: total, note });
+  if (!updated) throw new Error('The payout record could not be updated.');
+  try {
+    auditRepo.log({
+      actor: input.actor ?? 'System',
+      action: 'commission.payout.topped_up',
+      entity_type: 'commission_payout',
+      entity_id: input.payout.id,
+      entity_ref: `${input.payout.personId} · ${input.payout.periodKey}`,
+      notes: input.note?.trim() || undefined,
+      old_state: { amount: input.payout.amount },
+      new_state: { amount: total, additional, paid_on: input.paidOn },
+    });
+  } catch {
+    // The money record is updated; the audit trail must not undo it.
+  }
+  return toPayout(updated);
+};
+
+export const removePayout = (input: { id: string; actor?: string; reason?: string }): void => {  const before = commissionPayoutsRepo.byId(input.id);
   commissionPayoutsRepo.delete(input.id);
   try {
     auditRepo.log({
@@ -479,11 +624,3 @@ export const removePayout = (input: { id: string; actor?: string; reason?: strin
     // See above: the removal already happened and must not be half-undone.
   }
 };
-
-/** Total commission paid to a partner across the periods on screen. */
-export const paidFor = (blocks: CommissionPeriodBlock[], personId: string): number =>
-  blocks.reduce(
-    (total, block) =>
-      total + (block.rows.find((row) => row.personId === personId)?.payout?.amount ?? 0),
-    0,
-  );

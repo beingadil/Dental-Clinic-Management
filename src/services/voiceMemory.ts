@@ -26,11 +26,3 @@ export const remember = (question: string, answer: string): void => {
   entries.unshift({ id: `mem-${Date.now()}`, question: q, answer: a, at: new Date().toISOString() });
   localStorage.setItem(KEY, JSON.stringify(entries.slice(0, MAX_ENTRIES)));
 };
-
-/** Short, redacted digest to ground the optional Groq channel; never clinical. */
-export const memoryContext = (): string => {
-  const entries = read().slice(0, 12);
-  if (!entries.length) return '';
-  return 'Prior operator questions and accepted answers (redacted):\n'
-    + entries.map((e) => `- Q: ${e.question}\n  A: ${e.answer}`).join('\n');
-};

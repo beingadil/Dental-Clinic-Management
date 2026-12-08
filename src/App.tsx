@@ -50,6 +50,9 @@ const CatalogView = lazy(() =>
 const PrintInvoicesView = lazy(() =>
   import('./components/billing/PrintInvoicesView').then((m) => ({ default: m.PrintInvoicesView }))
 );
+const ExpensesView = lazy(() =>
+  import('./components/expenses/ExpensesView').then((m) => ({ default: m.ExpensesView }))
+);
 
 const MainAppContent: React.FC = () => {
   // The whole context object is kept (not just the fields the shell needs)
@@ -232,6 +235,12 @@ const MainAppContent: React.FC = () => {
                 {currentView === 'catalog' && (
                   <ModuleAccessGate module="catalog" view={currentView}>
                     <CatalogView />
+                  </ModuleAccessGate>
+                )}
+
+                {currentView === 'expenses' && (
+                  <ModuleAccessGate module="billing" view={currentView}>
+                    <ExpensesView />
                   </ModuleAccessGate>
                 )}
 

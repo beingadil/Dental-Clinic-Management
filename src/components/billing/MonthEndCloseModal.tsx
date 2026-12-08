@@ -400,5 +400,3 @@ const MonthEndCloseBody: React.FC<{ onClose: () => void }> = ({ onClose }) => {
     </Modal>
   );
 };
-
-export default MonthEndCloseModal;
