@@ -18,6 +18,7 @@ afterEach(() => {
   document.body.classList.remove(PDF_CAPTURE_BODY_CLASS);
   document.getElementById('probe-style')?.remove();
   document.getElementById('probe')?.remove();
+  document.getElementById('dark-frame')?.remove();
   document.documentElement.style.removeProperty('--capture-page-margin');
   document.documentElement.style.removeProperty('--capture-paper-w');
 });
@@ -36,7 +37,45 @@ const installProbe = () => {
   return probe;
 };
 
+const installDarkFrame = () => {
+  const frame = document.createElement('div');
+  frame.id = 'dark-frame';
+  frame.style.backgroundColor = 'rgb(14, 15, 18)';
+  frame.style.boxShadow = '0 0 0 8px rgb(0, 0, 0)';
+  const flow = document.createElement('div');
+  flow.className = 'print-flow';
+  const sheet = document.createElement('div');
+  sheet.className = 'print-doc';
+  sheet.style.backgroundColor = 'rgb(241, 245, 249)';
+  flow.appendChild(sheet);
+  frame.appendChild(flow);
+  document.body.appendChild(frame);
+  return { frame, flow, sheet };
+};
+
 describe('withPdfCapture', () => {
+  it('pins the dark app ancestors to white without changing the sheet', async () => {
+    const { frame, flow, sheet } = installDarkFrame();
+    const seen = await withPdfCapture(async () => ({
+      frame: frame.style.getPropertyValue('background-color'),
+      shadow: frame.style.getPropertyValue('box-shadow'),
+      flow: flow.style.getPropertyValue('background-color'),
+      body: document.body.style.getPropertyValue('background-color'),
+      sheet: sheet.style.getPropertyValue('background-color'),
+    }));
+    expect(seen.frame).toBe('rgb(255, 255, 255)');
+    expect(seen.flow).toBe('rgb(255, 255, 255)');
+    expect(seen.body).toBe('rgb(255, 255, 255)');
+    expect(seen.shadow).toBe('none');
+    // The paper's own furniture is not an ancestor of the print root.
+    expect(seen.sheet).toBe('rgb(241, 245, 249)');
+
+    expect(frame.style.backgroundColor).toBe('rgb(14, 15, 18)');
+    expect(frame.style.boxShadow).toBe('0 0 0 8px rgb(0, 0, 0)');
+    expect(document.body.style.getPropertyValue('background-color')).toBe('');
+  });
+
+
   it('applies the real print rules while the capture runs, then restores them', async () => {
     const probe = installProbe();
     const seen = await withPdfCapture(async () => ({

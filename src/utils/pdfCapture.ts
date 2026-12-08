@@ -78,6 +78,55 @@ export function liftPrintRulesForCapture(): () => void {
   return () => style.remove();
 }
 
+/**
+ * Whiten every element from the print root up to <html>.
+ *
+ * The lifted print rules handle the document as a whole, but a theme can paint
+ * dark on ANY ancestor (the app frame, a glass card, the main column). Those
+ * ancestors are exactly what WebView2's PrintToPdfStream captures around the
+ * sheet, so they are pinned white with inline styles for the capture's
+ * duration. The sheet's own contents are never touched.
+ */
+function whitenPrintAncestors(): () => void {
+  const root =
+    document.querySelector('.print-area') ||
+    document.querySelector('.print-flow') ||
+    document.querySelector('.print-page') ||
+    document.body;
+  const chain: HTMLElement[] = [];
+  let el: HTMLElement | null = root instanceof HTMLElement ? root : null;
+  while (el) {
+    chain.push(el);
+    el = el.parentElement;
+  }
+
+  const white = [
+    ['background-color', '#ffffff'],
+    ['background-image', 'none'],
+    ['box-shadow', 'none'],
+    ['border-color', 'transparent'],
+  ] as const;
+  type Restore = { el: HTMLElement; name: string; value: string; priority: string };
+  const restores: Restore[] = [];
+  for (const element of chain) {
+    for (const [name, value] of white) {
+      restores.push({
+        el: element,
+        name,
+        value: element.style.getPropertyValue(name),
+        priority: element.style.getPropertyPriority(name),
+      });
+      element.style.setProperty(name, value, 'important');
+    }
+  }
+  return () => {
+    for (const r of restores) {
+      if (r.value) r.el.style.setProperty(r.name, r.value, r.priority);
+      else r.el.style.removeProperty(r.name);
+    }
+  };
+}
+
 export interface PdfCaptureOptions {
   /** Page margin in millimetres, mirroring the native print settings. */
   marginMm?: number;
@@ -97,6 +146,7 @@ export async function withPdfCapture<T>(
   if (typeof document === 'undefined' || !document.body) return capture();
 
   const restoreRules = liftPrintRulesForCapture();
+  const restoreWhiten = whitenPrintAncestors();
   const root = document.documentElement;
   const previousMargin = root.style.getPropertyValue('--capture-page-margin');
   const previousPaper = root.style.getPropertyValue('--capture-paper-w');
@@ -113,6 +163,7 @@ export async function withPdfCapture<T>(
     return await capture();
   } finally {
     document.body.classList.remove(PDF_CAPTURE_BODY_CLASS);
+    restoreWhiten();
     restoreRules();
     if (previousMargin) root.style.setProperty('--capture-page-margin', previousMargin);
     else root.style.removeProperty('--capture-page-margin');

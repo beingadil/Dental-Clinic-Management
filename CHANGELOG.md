@@ -6,8 +6,10 @@
   Print button close the app. That path is removed: the familiar statement
   design is back, and Print uses the native capture again.
 - **Save PDF / Print no longer put the dark app mat on the paper** ("black
-  corners"): the capture applies the real print layout for its duration and
-  uses the live margin/paper settings for the page box.
+  corners"): the capture applies the real print layout for its duration, pins
+  every ancestor of the sheet (app frame, glass card, main column) to white
+  while WebView2 paints, and uses the live margin/paper settings for the page
+  box. The sheet's own design is untouched.
 - **The old individual Account Summary options are back** in the section
   picker: Simple / Standard / Detailed remain as shortcuts, and every row
   (opening balance, invoices, receipts, advance received, adjustments, net
