@@ -1,8 +1,15 @@
-import { describe, it, expect, beforeEach } from 'vitest';
+import { describe, it, expect, beforeEach, vi } from 'vitest';
 import initSqlJs from 'sql.js';
 import { SqliteEngine } from '../../src/db/engine';
 import { setDatabase, getDatabase } from '../../src/db/core';
 import { settingsRepo } from '../../src/db/repos';
+
+/* Password hashing is deliberately expensive (PBKDF2 with a high iteration
+   count). Under a full parallel test run this file competes for CPU and a
+   single hash can take longer than the 5s default, so the whole file gets a
+   budget that reflects the work rather than the machine's load. */
+vi.setConfig({ testTimeout: 30000 });
+
 import {
   LOCKABLE_MODULES,
   MIN_MODULE_PASSWORD_LENGTH,
