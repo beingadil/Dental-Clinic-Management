@@ -1,3 +1,13 @@
+## [2.43.13] - 2026-12-08
+
+### Fixed
+- **The real cause of the "black corners"**: Chromium/WebView2 paints a
+  `#121212` canvas behind a document whose colour scheme is still dark, even
+  when every element on the sheet is white. Print and the native PDF capture
+  now force `color-scheme: light` on the root, so the saved page is white paper
+  with the statement's original design, selectable text and one page per
+  preview sheet. 2.43.12 whitened elements but missed this canvas.
+
 ## [2.43.12] - 2026-12-08
 
 ### Fixed

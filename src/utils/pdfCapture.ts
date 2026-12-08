@@ -101,6 +101,9 @@ function whitenPrintAncestors(): () => void {
   }
 
   const white = [
+    /* Chromium's automatic dark canvas (#121212) is painted when the document
+       still asks for a dark colour scheme. Force LIGHT for the capture. */
+    ['color-scheme', 'light'],
     ['background-color', '#ffffff'],
     ['background-image', 'none'],
     ['box-shadow', 'none'],

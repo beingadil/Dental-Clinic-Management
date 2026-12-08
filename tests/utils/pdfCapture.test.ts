@@ -62,17 +62,22 @@ describe('withPdfCapture', () => {
       flow: flow.style.getPropertyValue('background-color'),
       body: document.body.style.getPropertyValue('background-color'),
       sheet: sheet.style.getPropertyValue('background-color'),
+      scheme: document.documentElement.style.getPropertyValue('color-scheme'),
     }));
     expect(seen.frame).toBe('rgb(255, 255, 255)');
     expect(seen.flow).toBe('rgb(255, 255, 255)');
     expect(seen.body).toBe('rgb(255, 255, 255)');
     expect(seen.shadow).toBe('none');
+    /* Chromium's auto-dark canvas (#121212) is the black corner: the capture
+       must pin the document to LIGHT, not only paint white elements. */
+    expect(seen.scheme).toBe('light');
     // The paper's own furniture is not an ancestor of the print root.
     expect(seen.sheet).toBe('rgb(241, 245, 249)');
 
     expect(frame.style.backgroundColor).toBe('rgb(14, 15, 18)');
     expect(frame.style.boxShadow).toBe('0 0 0 8px rgb(0, 0, 0)');
     expect(document.body.style.getPropertyValue('background-color')).toBe('');
+    expect(document.documentElement.style.getPropertyValue('color-scheme')).toBe('');
   });
 
 

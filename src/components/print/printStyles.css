@@ -60,6 +60,20 @@
 /* ---- Actual printing ---- */
 
 @media print {
+  /* Chromium/WebView2 paints a #121212 canvas behind a transparent document
+     when the OS/browser prefers dark. That canvas is the "big black corners"
+     around the sheet - whitening elements is not enough while color-scheme is
+     still dark. Pin the root to light paper in BOTH the browser print dialog
+     and the native PDF capture (the capture lifts these rules onto screen). */
+  :root,
+  html,
+  body {
+    color-scheme: light !important;
+    forced-color-adjust: none !important;
+    background-color: #ffffff !important;
+    background-image: none !important;
+  }
+
   /* Kill transitions/animations on paper: with `transition: all` chrome,
      visibility flips could otherwise be captured mid-transition. */
   *, *::before, *::after {
