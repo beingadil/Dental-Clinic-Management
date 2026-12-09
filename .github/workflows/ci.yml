@@ -422,10 +422,16 @@ jobs:
           $tag = $env:GITHUB_REF_NAME
           $version = $tag.TrimStart('v')
           $expectedChecksum = "sha256:$env:INSTALLER_SHA256"
-          $url = "https://raw.githubusercontent.com/beingadil/Dental-Clinic-Management/gh-pages/update-manifest.json?v=$tag"
+          $baseUrl = "https://raw.githubusercontent.com/beingadil/Dental-Clinic-Management/gh-pages/update-manifest.json?v=$tag"
           $ok = $false
           for ($attempt = 1; $attempt -le 12; $attempt++) {
             try {
+              # raw.githubusercontent serves through a CDN. A FIXED query
+              # string makes every retry hit the same cached copy, so the
+              # verifier can time out while the branch already holds the new
+              # manifest (v2.43.13). The app's updater already busts the CDN
+              # with ?t=Date.now(); do the same on every attempt here.
+              $url = "$baseUrl&t=$([DateTime]::UtcNow.Ticks)"
               $m = Invoke-RestMethod -Uri $url -TimeoutSec 20
               if ($m.version -eq $version -and $m.payload_checksum -eq $expectedChecksum) {
                 Write-Host "Manifest live at $url — version=$($m.version), payload_checksum matches the release."

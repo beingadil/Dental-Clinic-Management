@@ -1,4 +1,5 @@
 import { test, expect } from '@playwright/test';
+import { inflateSync } from 'node:zlib';
 
 /**
  * Golden print geometry, one test per document kind.
@@ -65,3 +66,36 @@ for (const c of CASES) {
     expect(Math.abs(Number(box![2]) - c.paper[1])).toBeLessThan(2);
   });
 }
+
+test('a dark application theme never paints the #121212 canvas on paper', async ({
+  page,
+}) => {
+  await page.goto('/e2e/fixtures/print-golden.html?kind=statement');
+  /* The application sets this inline when the operator uses the dark theme.
+     Chromium paints a #121212 (0.0706) canvas behind a dark-scheme document,
+     which is the "big black corners" around an otherwise white sheet. */
+  await page.evaluate(() => {
+    document.documentElement.style.colorScheme = 'dark';
+  });
+
+  const pdf = await page.pdf({ preferCSSPageSize: true, printBackground: true });
+  const text = pdf.toString('latin1');
+  let darkCanvas = false;
+  let at = 0;
+  while (true) {
+    const start = text.indexOf('stream\n', at);
+    if (start < 0) break;
+    const end = text.indexOf('\nendstream', start);
+    if (end < 0) break;
+    try {
+      const content = inflateSync(pdf.subarray(start + 7, end)).toString('latin1');
+      if (/0\.070[56]\d*\s+0\.070[56]\d*\s+0\.070[56]\d*\s+rg/.test(content)) {
+        darkCanvas = true;
+      }
+    } catch {
+      // Not a Flate stream - nothing to inspect.
+    }
+    at = end + 10;
+  }
+  expect(darkCanvas).toBe(false);
+});

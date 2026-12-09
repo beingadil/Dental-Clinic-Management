@@ -1,3 +1,75 @@
+## [2.43.14] - 2026-12-09
+
+### Changed
+- **Release pipeline only** — no application changes. The post-release
+  manifest verifier now retries with a cache-busting timestamp, so a stale
+  CDN copy can no longer fail an otherwise successful release run (as it did
+  for 2.43.13). The installer is the same app as 2.43.13.
+
+## [2.43.13] - 2026-12-08
+
+### Fixed
+- **The real cause of the "black corners"**: Chromium/WebView2 paints a
+  `#121212` canvas behind a document whose colour scheme is still dark, even
+  when every element on the sheet is white. Print and the native PDF capture
+  now force `color-scheme: light` on the root, so the saved page is white paper
+  with the statement's original design, selectable text and one page per
+  preview sheet. 2.43.12 whitened elements but missed this canvas.
+
+## [2.43.12] - 2026-12-08
+
+### Fixed
+- **Print Invoices keeps its original print design.** A 2.43.11 attempt to
+  rebuild the statement as a generated PDF changed the layout and made the
+  Print button close the app. That path is removed: the familiar statement
+  design is back, and Print uses the native capture again.
+- **Save PDF / Print no longer put the dark app mat on the paper** ("black
+  corners"): the capture applies the real print layout for its duration, pins
+  every ancestor of the sheet (app frame, glass card, main column) to white
+  while WebView2 paints, and uses the live margin/paper settings for the page
+  box. The sheet's own design is untouched.
+- **The old individual Account Summary options are back** in the section
+  picker: Simple / Standard / Detailed remain as shortcuts, and every row
+  (opening balance, invoices, receipts, advance received, adjustments, net
+  movement, closing balance) can be ticked on its own again.
+
+### Note
+- 2.43.11 is superseded by this release; do not use its installer.
+
+## [2.43.11] - 2026-12-08
+
+### Added
+- **Expenses module** (sidebar → Management): a register for every lab cost -
+  rent, salaries, materials, courier, commission payouts - with editable
+  categories, optional clinic tagging, receipt attachments, monthly repeats,
+  an Excel export and a by-month / profit report. Commission payouts write a
+  linked expense automatically, so paid commission is in the books once.
+- **Ownership history**: every clinic reassignment or rate change is dated and
+  audited, and commission for a period uses the owner and rate in force at its
+  end instead of rewriting earlier months.
+
+### Fixed
+- **Commission controls and arithmetic**: payout writes now require
+  `payment:record` and ownership edits `clinic:edit`; payout amounts are capped
+  at the earned commission with a balance top-up on the same record; advance
+  deposits count as collected once, voided/draft invoices no longer bill, and
+  rounding happens once per partner-period.
+- **Save PDF / Print rendered the dark app mat around the sheet** ("black
+  corners"): the native capture now gets the real print layout applied for its
+  duration, with the page box taken from the live margin/paper settings. The
+  statement's original print design is unchanged.
+- **Session hardening**: expiry and revocation are enforced on focus and every
+  five minutes, activity slides the 30-day window, "Remember me" decides
+  whether the session survives closing the app, the lock screen has the login
+  backoff and survives a reload, Settings → Account lists and revokes active
+  sessions, and a restored backup starts signed out.
+- **A partner's clinic links survived restore/restart**: the boot sync keeps
+  `person_id`/`commission_rate` from the database rather than the UI mirror.
+
+### Changed
+- Removed unreferenced exports left behind by earlier print and voice
+  refactors (no behaviour change).
+
 ## [2.43.1] - 2026-12-05
 
 ### Fixed

@@ -32,10 +32,10 @@ const LEVEL_HINT: Record<AccountDetail, string> = {
  * print dialog and by Settings → Print, both writing to the same stored list
  * (services/printSettings) so the paper output never disagrees with the setting.
  *
- * The account-summary rows are shown as ONE entry with a detail level, not as
- * seven checkboxes: a clinic reading its statement does not want to assemble
- * a ledger row by row. The rows stay the stored source of truth - choosing a
- * level rewrites them (services/printSections).
+ * The account summary offers both controls: Simple/Standard/Detailed as
+ * one-click levels, and the individual row options underneath for an operator
+ * who wants a hand-picked set. The rows stay the stored source of truth -
+ * choosing a level rewrites them (services/printSections).
  */
 export const PrintSectionPicker: React.FC<PrintSectionPickerProps> = ({
   kind,
@@ -43,7 +43,8 @@ export const PrintSectionPicker: React.FC<PrintSectionPickerProps> = ({
   onChange,
 }) => {
   const sections = PRINT_SECTIONS[kind];
-  const accountRowIds = sections.filter((s) => isAccountBalanceRow(s.id)).map((s) => s.id);
+  const accountRows = sections.filter((s) => isAccountBalanceRow(s.id));
+  const accountRowIds = accountRows.map((s) => s.id);
   const detail = accountDetailOf(value);
 
   /** Persist in the document's natural order, never in click order. */
@@ -132,6 +133,47 @@ export const PrintSectionPicker: React.FC<PrintSectionPickerProps> = ({
               <p className="mt-1 pl-7 text-[10px] text-slate-500">{LEVEL_HINT[detail]}</p>
             </>
           )}
+
+          {/* The old individual options stay available: Simple/Standard/Detailed
+              are shortcuts, but an operator who wants only, say, the opening
+              balance and the closing figure can still tick them directly.
+              The rows remain the stored source of truth, so a hand-picked set
+              survives a reload exactly as a level does. */}
+          <div
+            className="mt-2 grid grid-cols-1 gap-1 border-t border-slate-200 pt-2 sm:grid-cols-2"
+            role="group"
+            aria-label="Account summary options"
+          >
+            {accountRows.map((row) => {
+              const isOn = value.includes(row.id);
+              return (
+                <button
+                  key={row.id}
+                  type="button"
+                  onClick={() => toggle(row.id)}
+                  aria-pressed={isOn}
+                  title={row.hint}
+                  className={`flex items-start gap-2 rounded-lg border px-2 py-1.5 text-left transition-colors cursor-pointer ${
+                    isOn
+                      ? 'bg-indigo-50/70 border-indigo-200'
+                      : 'bg-white border-slate-200 hover:bg-slate-50'
+                  }`}
+                >
+                  <span
+                    className={`mt-0.5 flex h-3.5 w-3.5 shrink-0 items-center justify-center rounded border ${
+                      isOn ? 'bg-indigo-600 border-indigo-600 text-white' : 'bg-white border-slate-300'
+                    }`}
+                  >
+                    {isOn && <Check className="h-2.5 w-2.5" />}
+                  </span>
+                  <span className="min-w-0">
+                    <span className="block text-[11px] font-bold text-slate-800">{row.label}</span>
+                    <span className="block text-[10px] leading-tight text-slate-500">{row.hint}</span>
+                  </span>
+                </button>
+              );
+            })}
+          </div>
         </div>
       )}
     </div>

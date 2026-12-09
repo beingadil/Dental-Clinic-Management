@@ -7,6 +7,7 @@ import {
   loadInvoiceSectionsAdoptingSummary,
   saveDocumentSections,
   setInvoiceSummaryExcluded,
+  setAccountRowExcluded,
   isAccountBalanceRow,
   PrintSettings,
 } from '../../services/printSettings';
@@ -49,6 +50,15 @@ export const PrintTab: React.FC = () => {
       const has = next.some(isAccountBalanceRow);
       if (had && !has) setInvoiceSummaryExcluded(true);
       else if (has) setInvoiceSummaryExcluded(false);
+    }
+    /* Same deliberate-off marker the Print Invoices page writes: a user who
+       unticks the advance row here must not get it adopted back on the paper
+       just because a bank name exists. */
+    if (sectionKind === 'statement') {
+      const had = (docSections.statement || []).includes('advanceReceived');
+      const has = next.includes('advanceReceived');
+      if (had && !has) setAccountRowExcluded('statement', 'advanceReceived', true);
+      else if (has) setAccountRowExcluded('statement', 'advanceReceived', false);
     }
     setDocSections((prev) => ({ ...prev, [sectionKind]: next }));
     saveDocumentSections(sectionKind, next);
