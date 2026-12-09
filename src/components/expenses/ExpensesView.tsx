@@ -85,6 +85,11 @@ export const ExpensesView: React.FC = () => {
 
   const [tab, setTab] = useState<ExpenseTab>('entry');
   const [reportTab, setReportTab] = useState<ReportTab>('expense');
+  /* The report's own search window (dates + text), independent of the
+     register's filters above. */
+  const [reportFrom, setReportFrom] = useState('');
+  const [reportTo, setReportTo] = useState('');
+  const [reportSearch, setReportSearch] = useState('');
   const [expenses, setExpenses] = useState<Expense[]>(() => loadExpenses());
   const [categories, setCategories] = useState<ExpenseCategory[]>(() => loadExpenseCategories());
   const [from, setFrom] = useState('');
@@ -131,15 +136,24 @@ export const ExpensesView: React.FC = () => {
   }, [expenses, from, to, categoryFilter, clinicFilter, search]);
 
   const filteredTotal = filtered.reduce((sum, e) => sum + e.amount, 0);
-  const monthKey = todayISO().slice(0, 7);
-  const thisMonthTotal = expenses
-    .filter((e) => (e.date || '').startsWith(monthKey))
-    .reduce((sum, e) => sum + e.amount, 0);
 
-  /* The report reads the WHOLE register, not the register tab's filters: a
-     report that silently follows filters hidden on another tab is how two
-     people read two different numbers from the same screen. */
-  const summary = useMemo(() => expenseSummaryByMonth(expenses), [expenses]);
+  /* The report has its OWN window - a date range and a search - instead of
+     following filters hidden on the register tab. It defaults to the whole
+     register, so the report is the same document until someone narrows it. */
+  const reportExpenses = useMemo(() => {
+    const q = reportSearch.trim().toLowerCase();
+    return expenses.filter((e) => {
+      const day = (e.date || '').slice(0, 10);
+      if (reportFrom && day < reportFrom) return false;
+      if (reportTo && day > reportTo) return false;
+      if (!q) return true;
+      return [e.description, e.categoryName, e.clinicName, e.notes, e.receiptName, e.paymentMethod]
+        .filter(Boolean)
+        .some((v) => String(v).toLowerCase().includes(q));
+    });
+  }, [expenses, reportFrom, reportTo, reportSearch]);
+
+  const summary = useMemo(() => expenseSummaryByMonth(reportExpenses), [reportExpenses]);
 
   const collected = useMemo(() => {
     const payments = collectAllPayments(invoices);
@@ -150,7 +164,10 @@ export const ExpensesView: React.FC = () => {
     });
   }, [invoices, advancePayments, accountAdjustments]);
 
-  const profitRows = useMemo(() => profitByMonth(expenses, collected).slice(0, 12), [expenses, collected]);
+  const profitRows = useMemo(
+    () => profitByMonth(reportExpenses, collected).slice(0, 12),
+    [reportExpenses, collected],
+  );
 
   const openCreate = () => {
     if (!canEdit) return;
@@ -470,25 +487,6 @@ export const ExpensesView: React.FC = () => {
 
       {tab === 'entry' && (
         <>
-      <dl className="ds-daystrip grid grid-cols-2 sm:grid-cols-4">
-        <div className="ds-daystrip-cell">
-          <dt>Expenses in view</dt>
-          <dd className="ds-num">{formatPKR(filteredTotal)}</dd>
-        </div>
-        <div className="ds-daystrip-cell">
-          <dt>This month</dt>
-          <dd className="ds-num">{formatPKR(thisMonthTotal)}</dd>
-        </div>
-        <div className="ds-daystrip-cell">
-          <dt>Entries in view</dt>
-          <dd className="ds-num">{filtered.length}</dd>
-        </div>
-        <div className="ds-daystrip-cell">
-          <dt>Recurring</dt>
-          <dd className="ds-num">{expenses.filter((e) => e.recurring === 'monthly').length}</dd>
-        </div>
-      </dl>
-
       <div className="ds-glass-card rounded-2xl overflow-hidden">
         <div className="flex flex-wrap items-center gap-2 border-b border-ds-line px-4 py-3">
           <DatePickerRange from={from} to={to} onChange={(f, t) => { setFrom(f); setTo(t); }} />
@@ -564,8 +562,14 @@ export const ExpensesView: React.FC = () => {
               {reportTab === 'expense' ? 'Expense Report' : 'Profit Report'}
             </div>
           </div>
-          <div className="text-[11px] text-ds-muted">
-            All recorded expenses · generated {new Date().toLocaleString()}
+          <div className="text-right text-[11px] text-ds-muted">
+            <div>
+              {reportFrom || reportTo
+                ? `${reportFrom || 'beginning'} → ${reportTo || 'today'}`
+                : 'All recorded expenses'}
+              {reportSearch.trim() ? ` · matching "${reportSearch.trim()}"` : ''}
+            </div>
+            <div>generated {new Date().toLocaleString()}</div>
           </div>
         </div>
 
@@ -592,6 +596,37 @@ export const ExpensesView: React.FC = () => {
               className="ds-glass-pill text-xs"
             />
           </div>
+        </div>
+
+        {/* The report's window: search any expense, or narrow by date. It
+            drives the tables AND the printed/PDF report, so the paper always
+            says what it covers (the masthead repeats the window). */}
+        <div className="no-print flex flex-wrap items-center gap-2">
+          <DatePickerRange
+            from={reportFrom}
+            to={reportTo}
+            onChange={(f, t) => { setReportFrom(f); setReportTo(t); }}
+          />
+          <label className="relative min-w-[220px] flex-1">
+            <Search className="pointer-events-none absolute left-2.5 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-ds-muted" aria-hidden />
+            <input
+              type="search"
+              value={reportSearch}
+              onChange={(event) => setReportSearch(event.target.value)}
+              placeholder="Search any expense - description, category, clinic, note, method"
+              aria-label="Search the expense report"
+              className="ds-input w-full pl-8 text-xs"
+            />
+          </label>
+          {(reportFrom || reportTo || reportSearch) && (
+            <button
+              type="button"
+              onClick={() => { setReportFrom(''); setReportTo(''); setReportSearch(''); }}
+              className="ds-glass-pill text-xs"
+            >
+              Clear
+            </button>
+          )}
         </div>
 
         {reportTab === 'expense' && (
@@ -628,7 +663,7 @@ export const ExpensesView: React.FC = () => {
                   </React.Fragment>
                 ))}
                 {summary.length === 0 && (
-                  <tr><td colSpan={3} className="px-3 py-6 text-center text-ds-muted">Nothing to summarise yet.</td></tr>
+                  <tr><td colSpan={3} className="px-3 py-6 text-center text-ds-muted">No expenses match this window.</td></tr>
                 )}
               </tbody>
             </table>
@@ -666,7 +701,7 @@ export const ExpensesView: React.FC = () => {
                   </tr>
                 ))}
                 {profitRows.length === 0 && (
-                  <tr><td colSpan={4} className="px-3 py-6 text-center text-ds-muted">No money in or out yet.</td></tr>
+                  <tr><td colSpan={4} className="px-3 py-6 text-center text-ds-muted">No money in or out in this window.</td></tr>
                 )}
               </tbody>
             </table>
