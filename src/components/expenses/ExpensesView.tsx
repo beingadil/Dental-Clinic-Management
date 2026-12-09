@@ -90,6 +90,7 @@ export const ExpensesView: React.FC = () => {
   const [reportFrom, setReportFrom] = useState('');
   const [reportTo, setReportTo] = useState('');
   const [reportSearch, setReportSearch] = useState('');
+  const [reportCategory, setReportCategory] = useState('all');
   const [expenses, setExpenses] = useState<Expense[]>(() => loadExpenses());
   const [categories, setCategories] = useState<ExpenseCategory[]>(() => loadExpenseCategories());
   const [from, setFrom] = useState('');
@@ -146,12 +147,28 @@ export const ExpensesView: React.FC = () => {
       const day = (e.date || '').slice(0, 10);
       if (reportFrom && day < reportFrom) return false;
       if (reportTo && day > reportTo) return false;
+      if (reportCategory !== 'all' && (e.categoryId ?? 'none') !== reportCategory) return false;
       if (!q) return true;
       return [e.description, e.categoryName, e.clinicName, e.notes, e.receiptName, e.paymentMethod]
         .filter(Boolean)
         .some((v) => String(v).toLowerCase().includes(q));
     });
-  }, [expenses, reportFrom, reportTo, reportSearch]);
+  }, [expenses, reportFrom, reportTo, reportSearch, reportCategory]);
+
+  /* The General Ledger shape: one row per posting, oldest first, with the
+     balance running down the column. It is what makes a ledger readable by
+     hand - a total at the bottom that the rows actually add up to. */
+  const ledgerRows = useMemo(() => {
+    const sorted = [...reportExpenses].sort(
+      (a, b) => (a.date || '').localeCompare(b.date || '') || a.id.localeCompare(b.id),
+    );
+    let running = 0;
+    return sorted.map((expense) => {
+      running += expense.amount;
+      return { expense, running };
+    });
+  }, [reportExpenses]);
+  const reportTotal = ledgerRows.length ? ledgerRows[ledgerRows.length - 1].running : 0;
 
   const summary = useMemo(() => expenseSummaryByMonth(reportExpenses), [reportExpenses]);
 
@@ -607,6 +624,17 @@ export const ExpensesView: React.FC = () => {
             to={reportTo}
             onChange={(f, t) => { setReportFrom(f); setReportTo(t); }}
           />
+          <GlassSelect
+            value={reportCategory}
+            onChange={setReportCategory}
+            ariaLabel="Filter the report by expense head"
+            className="h-8 px-3 text-xs font-semibold text-ds-ink"
+            options={[
+              { value: 'all', label: 'All heads' },
+              { value: 'none', label: 'Uncategorised' },
+              ...categories.map((c) => ({ value: c.id, label: c.name })),
+            ]}
+          />
           <label className="relative min-w-[220px] flex-1">
             <Search className="pointer-events-none absolute left-2.5 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-ds-muted" aria-hidden />
             <input
@@ -618,10 +646,10 @@ export const ExpensesView: React.FC = () => {
               className="ds-input w-full pl-8 text-xs"
             />
           </label>
-          {(reportFrom || reportTo || reportSearch) && (
+          {(reportFrom || reportTo || reportSearch || reportCategory !== 'all') && (
             <button
               type="button"
-              onClick={() => { setReportFrom(''); setReportTo(''); setReportSearch(''); }}
+              onClick={() => { setReportFrom(''); setReportTo(''); setReportSearch(''); setReportCategory('all'); }}
               className="ds-glass-pill text-xs"
             >
               Clear
@@ -631,9 +659,14 @@ export const ExpensesView: React.FC = () => {
 
         {reportTab === 'expense' && (
         <div className="ds-glass-card rounded-2xl overflow-hidden">
-          <div className="border-b border-ds-line px-4 py-2.5">
-            <h3 className="text-[13px] font-bold text-ds-ink">Expenses by month</h3>
-            <p className="text-[11px] text-ds-muted">Every recorded expense, grouped by month and category.</p>
+          <div className="flex flex-wrap items-center justify-between gap-2 border-b border-ds-line px-4 py-2.5">
+            <div>
+              <h3 className="text-[13px] font-bold text-ds-ink">Expense Ledger</h3>
+              <p className="text-[11px] text-ds-muted">One row per expense, oldest first, with the balance running down the column.</p>
+            </div>
+            <span className="text-[11px] font-semibold text-ds-body">
+              {ledgerRows.length} {ledgerRows.length === 1 ? 'entry' : 'entries'} · {formatPKR(reportTotal)}
+            </span>
           </div>
           {/* No inner scroller: the page scrolls, and on paper a capped box
               would clip the report to its first screenful. */}
@@ -641,31 +674,47 @@ export const ExpensesView: React.FC = () => {
             <table className="w-full border-collapse text-left text-xs">
               <thead className="ds-th sticky top-0 z-10">
                 <tr>
-                  <th scope="col" className="px-3 py-2">Month</th>
-                  <th scope="col" className="px-3 py-2">Category</th>
+                  <th scope="col" className="px-3 py-2">Date</th>
+                  <th scope="col" className="px-3 py-2">Head</th>
+                  <th scope="col" className="px-3 py-2">Expense</th>
+                  <th scope="col" className="px-3 py-2">Method</th>
                   <th scope="col" className="px-3 py-2 text-right">Amount</th>
+                  <th scope="col" className="px-3 py-2 text-right">Running</th>
                 </tr>
               </thead>
               <tbody className="divide-y divide-ds-line">
-                {summary.map((m) => (
-                  <React.Fragment key={m.month}>
-                    {m.byCategory.map((c, i) => (
-                      <tr key={c.category} className="hover:bg-ds-sunken/60">
-                        <td className="px-3 py-1.5 font-bold text-ds-ink whitespace-nowrap">{i === 0 ? monthLabel(m.month) : ''}</td>
-                        <td className="px-3 py-1.5 text-ds-body">{c.category}</td>
-                        <td className="px-3 py-1.5 text-right font-mono tabular-nums">{formatPKR(c.amount)}</td>
-                      </tr>
-                    ))}
-                    <tr className="bg-ds-sunken/60 font-bold">
-                      <td className="px-3 py-1.5" colSpan={2}>{monthLabel(m.month)} total</td>
-                      <td className="px-3 py-1.5 text-right font-mono tabular-nums">{formatPKR(m.total)}</td>
-                    </tr>
-                  </React.Fragment>
+                {ledgerRows.map(({ expense: e, running }) => (
+                  <tr key={e.id} className="hover:bg-ds-sunken/60">
+                    <td className="px-3 py-1.5 whitespace-nowrap text-ds-muted tabular-nums">{e.date}</td>
+                    <td className="px-3 py-1.5 whitespace-nowrap">
+                      <StatusChip tone="neutral">{e.categoryName || 'Uncategorised'}</StatusChip>
+                    </td>
+                    <td className="px-3 py-1.5">
+                      <div className="min-w-0">
+                        <div className="truncate font-semibold text-ds-ink">{e.description}</div>
+                        <div className="truncate text-[10.5px] text-ds-muted">
+                          {e.clinicName || 'Lab-wide'}
+                          {e.notes ? ` · ${e.notes}` : ''}
+                          {e.commissionPayoutId ? ' · from commission payout' : ''}
+                        </div>
+                      </div>
+                    </td>
+                    <td className="px-3 py-1.5 whitespace-nowrap capitalize text-ds-body">{e.paymentMethod || '—'}</td>
+                    <td className="px-3 py-1.5 text-right font-mono font-semibold tabular-nums text-ds-ink">{formatPKR(e.amount)}</td>
+                    <td className="px-3 py-1.5 text-right font-mono tabular-nums text-ds-muted">{formatPKR(running)}</td>
+                  </tr>
                 ))}
-                {summary.length === 0 && (
-                  <tr><td colSpan={3} className="px-3 py-6 text-center text-ds-muted">No expenses match this window.</td></tr>
+                {ledgerRows.length === 0 && (
+                  <tr><td colSpan={6} className="px-3 py-8 text-center text-ds-muted">No expenses match this window.</td></tr>
                 )}
               </tbody>
+              <tfoot>
+                <tr className="border-t-2 border-ds-line bg-ds-sunken/60 font-bold">
+                  <td className="px-3 py-2" colSpan={4}>TOTAL ({ledgerRows.length} {ledgerRows.length === 1 ? 'entry' : 'entries'})</td>
+                  <td className="px-3 py-2 text-right font-mono tabular-nums">{formatPKR(reportTotal)}</td>
+                  <td className="px-3 py-2 text-right font-mono tabular-nums">{formatPKR(reportTotal)}</td>
+                </tr>
+              </tfoot>
             </table>
           </div>
         </div>
