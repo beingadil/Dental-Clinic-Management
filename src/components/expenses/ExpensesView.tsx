@@ -19,6 +19,8 @@ import {
 } from '../../services/expenseDomain';
 import { expenseCategoriesRepo } from '../../db/repos';
 import { buildXlsx, XL, type XlsxCell, type XlsxSheet } from '../../lib/xlsx';
+import { buildCashBookPdf } from '../../lib/cashBookPdf';
+import { downloadPdf } from '../../lib/pdf';
 import { saveFile } from '../../lib/saveFile';
 import { DataTable, Field, GlassSelect, Modal, ConfirmDialog, PageHeader, StatusChip, TabsNav, type DataTableColumn } from '../common/ui';
 import { DatePickerRange } from '../common/DatePickerRange';
@@ -460,6 +462,24 @@ export const ExpensesView: React.FC = () => {
     reload();
   };
 
+  /* The Cash Book writes its PDF with the app's own engine, like the General
+     Ledger - a captured page cannot number its pages. */
+  const downloadCashBookPdf = async () => {
+    const result = buildCashBookPdf(
+      cashRows.map(({ date, voucher, party, narration, inAmt, outAmt, balance }) => ({
+        date, voucher, party, narration, inAmt, outAmt, balance,
+      })),
+      {
+        labName: brandingSettings?.appName || brandingSettings?.lab_name || 'Dental Solutions',
+        from: reportFrom ? dayLabel(reportFrom) : '',
+        to: reportTo ? dayLabel(reportTo) : '',
+        generatedOn: new Date().toLocaleString(),
+        openingBalance,
+      },
+    );
+    await downloadPdf(`Cash-Book-${todayISO()}.pdf`, result.pdf, 'Cash Book');
+  };
+
   const columns: DataTableColumn<Expense>[] = [
     {
       header: 'Date',
@@ -702,12 +722,18 @@ export const ExpensesView: React.FC = () => {
             <button type="button" onClick={() => void printCurrentDocument()} className="ds-glass-pill text-xs">
               <Printer className="h-3.5 w-3.5" aria-hidden /> Print
             </button>
-            <SavePdfButton
-              suggestedName={`${reportTab === 'expense' ? 'Expense' : reportTab === 'profit' ? 'Profit' : 'Cash-Book'}-Report-${todayISO()}.pdf`}
-              marginMm={12}
-              paper="a4"
-              className="ds-glass-pill text-xs"
-            />
+            {reportTab === 'cash' ? (
+              <button type="button" onClick={() => void downloadCashBookPdf()} className="ds-glass-pill text-xs">
+                <Receipt className="h-3.5 w-3.5" aria-hidden /> Download PDF
+              </button>
+            ) : (
+              <SavePdfButton
+                suggestedName={`${reportTab === 'expense' ? 'Expense' : 'Profit'}-Report-${todayISO()}.pdf`}
+                marginMm={12}
+                paper="a4"
+                className="ds-glass-pill text-xs"
+              />
+            )}
           </div>
         </div>
 
