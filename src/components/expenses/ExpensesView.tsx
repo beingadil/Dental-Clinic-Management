@@ -29,8 +29,8 @@ import { BarChart3, Check, Pencil, Plus, Printer, Receipt, Repeat, Search, Trash
 
 /** The page's two jobs, kept apart: writing the register, and reading it. */
 type ExpenseTab = 'entry' | 'reports';
-/** The two reports are read for different reasons - kept apart too. */
-type ReportTab = 'expense' | 'profit';
+/** The reports are read for different reasons - kept apart too. */
+type ReportTab = 'expense' | 'profit' | 'cash';
 
 const todayISO = (): string => {
   const now = new Date();
@@ -169,6 +169,75 @@ export const ExpensesView: React.FC = () => {
     });
   }, [reportExpenses]);
   const reportTotal = ledgerRows.length ? ledgerRows[ledgerRows.length - 1].running : 0;
+
+  /* The Cash Book: both flows in one ledger - money in (payments, advance
+     deposits) and money out (expenses, refunds) - with one running net
+     balance. This is the honest version of "the General Ledger with expense
+     heads": the clinic receivable ledger stays about clinics, and this shows
+     what actually moved in and out. */
+  const cashRows = useMemo(() => {
+    const q = reportSearch.trim().toLowerCase();
+    const inWindow = (day: string) =>
+      !!day && (!reportFrom || day >= reportFrom) && (!reportTo || day <= reportTo);
+    const rows: { id: string; date: string; ref: string; description: string; inAmt: number; outAmt: number }[] = [];
+
+    for (const p of collectAllPayments(invoices)) {
+      const method = String((p as any).payment_method || '');
+      const kind = String((p as any).payment_type || '');
+      if (method === 'advance' || kind === 'advance_allocation') continue; // 0/0 memo
+      rows.push({
+        id: `pay-${p.id}`,
+        date: String((p as any).payment_date || '').slice(0, 10),
+        ref: (p as any).payment_number || 'PAY',
+        description: `Payment · ${(p as any).lab_name || ''}`.trim(),
+        inAmt: p.amount || 0,
+        outAmt: 0,
+      });
+    }
+    for (const a of advancePayments || []) {
+      rows.push({
+        id: `adv-${a.id}`,
+        date: String(a.payment_date || a.created_at || '').slice(0, 10),
+        ref: (a as any).reference_number || 'ADV',
+        description: `Advance deposit · ${a.lab_name || ''}`.trim(),
+        inAmt: a.amount || 0,
+        outAmt: 0,
+      });
+    }
+    for (const adj of accountAdjustments || []) {
+      if (adj.type !== 'refund') continue;
+      rows.push({
+        id: `adj-${adj.id}`,
+        date: String(adj.date || adj.created_at || '').slice(0, 10),
+        ref: adj.adjustment_number || 'REF',
+        description: `Refund · ${adj.lab_name || ''}`.trim(),
+        inAmt: 0,
+        outAmt: adj.amount || 0,
+      });
+    }
+    for (const e of reportExpenses) {
+      rows.push({
+        id: `exp-${e.id}`,
+        date: (e.date || '').slice(0, 10),
+        ref: e.categoryName || 'EXP',
+        description: e.description,
+        inAmt: 0,
+        outAmt: e.amount,
+      });
+    }
+
+    const kept = rows
+      .filter((r) => inWindow(r.date))
+      .filter((r) => !q || `${r.ref} ${r.description}`.toLowerCase().includes(q))
+      .sort((a, b) => a.date.localeCompare(b.date) || a.id.localeCompare(b.id));
+    let running = 0;
+    return kept.map((r) => {
+      running += r.inAmt - r.outAmt;
+      return { ...r, running };
+    });
+  }, [invoices, advancePayments, accountAdjustments, reportExpenses, reportFrom, reportTo, reportSearch]);
+  const cashIn = cashRows.reduce((s, r) => s + r.inAmt, 0);
+  const cashOut = cashRows.reduce((s, r) => s + r.outAmt, 0);
 
   const summary = useMemo(() => expenseSummaryByMonth(reportExpenses), [reportExpenses]);
 
@@ -576,7 +645,7 @@ export const ExpensesView: React.FC = () => {
               {brandingSettings?.appName || brandingSettings?.lab_name || 'Dental Solutions'}
             </div>
             <div className="text-[12px] font-bold uppercase tracking-[0.2em] text-ds-body">
-              {reportTab === 'expense' ? 'Expense Report' : 'Profit Report'}
+              {reportTab === 'expense' ? 'Expense Report' : reportTab === 'profit' ? 'Profit Report' : 'Cash Book'}
             </div>
           </div>
           <div className="text-right text-[11px] text-ds-muted">
@@ -597,6 +666,7 @@ export const ExpensesView: React.FC = () => {
             tabs={[
               { id: 'expense', label: 'Expense Report', icon: Receipt },
               { id: 'profit', label: 'Profit Report', icon: BarChart3 },
+              { id: 'cash', label: 'Cash Book', icon: Wallet },
             ]}
             activeTab={reportTab}
             onChange={setReportTab}
@@ -607,7 +677,7 @@ export const ExpensesView: React.FC = () => {
               <Printer className="h-3.5 w-3.5" aria-hidden /> Print
             </button>
             <SavePdfButton
-              suggestedName={`${reportTab === 'expense' ? 'Expense' : 'Profit'}-Report-${todayISO()}.pdf`}
+              suggestedName={`${reportTab === 'expense' ? 'Expense' : reportTab === 'profit' ? 'Profit' : 'Cash-Book'}-Report-${todayISO()}.pdf`}
               marginMm={12}
               paper="a4"
               className="ds-glass-pill text-xs"
@@ -753,6 +823,61 @@ export const ExpensesView: React.FC = () => {
                   <tr><td colSpan={4} className="px-3 py-6 text-center text-ds-muted">No money in or out in this window.</td></tr>
                 )}
               </tbody>
+            </table>
+          </div>
+        </div>
+        )}
+
+        {reportTab === 'cash' && (
+        <div className="ds-glass-card rounded-2xl overflow-hidden">
+          <div className="flex flex-wrap items-center justify-between gap-2 border-b border-ds-line px-4 py-2.5">
+            <div>
+              <h3 className="text-[13px] font-bold text-ds-ink">Cash Book</h3>
+              <p className="text-[11px] text-ds-muted">
+                Money in (payments, advance deposits) and money out (expenses, refunds), with the net running down the column.
+              </p>
+            </div>
+            <span className="text-[11px] font-semibold text-ds-body">
+              In {formatPKR(cashIn)} · Out {formatPKR(cashOut)} · Net {formatPKR(cashIn - cashOut)}
+            </span>
+          </div>
+          <div>
+            <table className="w-full border-collapse text-left text-xs">
+              <thead className="ds-th sticky top-0 z-10">
+                <tr>
+                  <th scope="col" className="px-3 py-2">Date</th>
+                  <th scope="col" className="px-3 py-2">Ref</th>
+                  <th scope="col" className="px-3 py-2">Description</th>
+                  <th scope="col" className="px-3 py-2 text-right">In</th>
+                  <th scope="col" className="px-3 py-2 text-right">Out</th>
+                  <th scope="col" className="px-3 py-2 text-right">Net running</th>
+                </tr>
+              </thead>
+              <tbody className="divide-y divide-ds-line">
+                {cashRows.map((r) => (
+                  <tr key={r.id} className="hover:bg-ds-sunken/60">
+                    <td className="px-3 py-1.5 whitespace-nowrap text-ds-muted tabular-nums">{r.date}</td>
+                    <td className="px-3 py-1.5 whitespace-nowrap font-semibold text-ds-ink">{r.ref}</td>
+                    <td className="max-w-[420px] truncate px-3 py-1.5 text-ds-body">{r.description}</td>
+                    <td className="px-3 py-1.5 text-right font-mono tabular-nums text-ds-pos-ink">{r.inAmt ? formatPKR(r.inAmt) : '—'}</td>
+                    <td className="px-3 py-1.5 text-right font-mono tabular-nums text-ds-risk-ink">{r.outAmt ? formatPKR(r.outAmt) : '—'}</td>
+                    <td className={`px-3 py-1.5 text-right font-mono tabular-nums ${r.running < 0 ? 'text-ds-risk-ink' : 'text-ds-ink'}`}>
+                      {formatPKR(r.running)}
+                    </td>
+                  </tr>
+                ))}
+                {cashRows.length === 0 && (
+                  <tr><td colSpan={6} className="px-3 py-8 text-center text-ds-muted">No money in or out in this window.</td></tr>
+                )}
+              </tbody>
+              <tfoot>
+                <tr className="border-t-2 border-ds-line bg-ds-sunken/60 font-bold">
+                  <td className="px-3 py-2" colSpan={3}>TOTAL ({cashRows.length} {cashRows.length === 1 ? 'entry' : 'entries'})</td>
+                  <td className="px-3 py-2 text-right font-mono tabular-nums">{formatPKR(cashIn)}</td>
+                  <td className="px-3 py-2 text-right font-mono tabular-nums">{formatPKR(cashOut)}</td>
+                  <td className="px-3 py-2 text-right font-mono tabular-nums">{formatPKR(cashIn - cashOut)}</td>
+                </tr>
+              </tfoot>
             </table>
           </div>
         </div>
