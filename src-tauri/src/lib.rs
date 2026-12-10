@@ -824,6 +824,15 @@ async fn update_install(
         .send()
         .await
         .map_err(|e| format!("Download failed: {e}"))?;
+    /* reqwest follows redirects, and the allowlist above only saw the FIRST
+       URL - a trusted host could redirect the download anywhere. Validate
+       where we actually landed before a byte is trusted. */
+    if !is_trusted_download_url(res.url().as_str()) {
+        return Err(format!(
+            "Update download redirected to an untrusted host ({}) - refusing.",
+            res.url().host_str().unwrap_or("unknown")
+        ));
+    }
     if !res.status().is_success() {
         return Err(format!("Download failed (HTTP {}) for a trusted host", res.status()));
     }
