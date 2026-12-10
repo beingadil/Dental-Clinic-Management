@@ -1,7 +1,8 @@
 import { describe, it, expect, beforeAll, beforeEach, vi } from 'vitest';
 import initSqlJs from 'sql.js';
 import { SqliteEngine } from '../../src/db/engine';
-import { decryptSnapshot, generateDek } from '../../src/db/atRest';
+import { decryptSnapshot, generateDek, wrapDekForUser } from '../../src/db/atRest';
+import { AUTH_INDEX_WEB_KEY } from '../../src/db/authIndexStore';
 import { setDatabase, getDatabase } from '../../src/db/core';
 import { labsRepo, appMetaRepo } from '../../src/db/repos';
 import { installAutoPersistence, persistEngineNow, flushNow, isSnapshotDirty } from '../../src/db/persistence';
@@ -26,11 +27,24 @@ let SQL: any;
 /* Snapshot writes are sealed with the session key now; restore is exercised
    here, not the lock, so the suite unlocks a throwaway key. */
 const atRestKey = vi.hoisted(() => ({ dek: null as CryptoKey | null }));
-vi.mock('../../src/db/atRestSession', () => ({ currentDek: () => atRestKey.dek }));
+vi.mock('../../src/db/atRestSession', () => ({
+  currentDek: () => atRestKey.dek,
+  adoptDek: (key: CryptoKey | null) => {
+    atRestKey.dek = key;
+  },
+}));
+
+/* The signed-in user's wrapped key: a package without one is not restorable. */
+let authIndexJson: string;
+const RESTORE_CREDENTIALS = { username: 'admin', password: 'pw' };
 
 beforeAll(async () => {
   SQL = await initSqlJs();
   atRestKey.dek = await generateDek();
+  authIndexJson = JSON.stringify({
+    version: 1,
+    entries: [await wrapDekForUser(atRestKey.dek!, 'u1', RESTORE_CREDENTIALS.username, RESTORE_CREDENTIALS.password)],
+  });
 });
 
 function makeMemoryShim() {
@@ -84,6 +98,7 @@ describe('backup restore writes through to persistence', () => {
   beforeEach(() => {
     shim = makeMemoryShim();
     (globalThis as any).localStorage = shim;
+    shim.setItem(AUTH_INDEX_WEB_KEY, authIndexJson);
   });
 
   it('persists the restored database, so the post-restore reload sees it', async () => {
@@ -99,7 +114,7 @@ describe('backup restore writes through to persistence', () => {
     installAutoPersistence(current);
     expect(labsRepo.all().map((l: any) => l.name)).not.toContain('Source Clinic');
 
-    await applyRestoredBytes(pkg, (bytes) => initEngineFromBytes(bytes));
+    await applyRestoredBytes(pkg, (bytes) => initEngineFromBytes(bytes), RESTORE_CREDENTIALS);
 
     // 1. In memory the swap happened.
     expect(labsRepo.all().map((l: any) => l.name)).toContain('Source Clinic');
@@ -126,7 +141,7 @@ describe('backup restore writes through to persistence', () => {
     setDatabase(current);
     installAutoPersistence(current);
 
-    await applyRestoredBytes(pkg, (bytes) => initEngineFromBytes(bytes));
+    await applyRestoredBytes(pkg, (bytes) => initEngineFromBytes(bytes), RESTORE_CREDENTIALS);
     await flushNow();
 
     // A write on the RESTORED engine must schedule a flush of that same engine.
@@ -154,9 +169,9 @@ describe('backup restore writes through to persistence', () => {
     const pkgB = await createBackup();
 
     // Restore A, write, then restore B on top — both must stick.
-    await applyRestoredBytes(pkgA, (bytes) => initEngineFromBytes(bytes));
+    await applyRestoredBytes(pkgA, (bytes) => initEngineFromBytes(bytes), RESTORE_CREDENTIALS);
     await persistEngineNow(getDatabase());
-    await applyRestoredBytes(pkgB, (bytes) => initEngineFromBytes(bytes));
+    await applyRestoredBytes(pkgB, (bytes) => initEngineFromBytes(bytes), RESTORE_CREDENTIALS);
     await persistEngineNow(getDatabase());
 
     const reopened = await SqliteEngine.create(SQL, await persistedBytes(shim));
@@ -187,12 +202,16 @@ describe('backup restore writes through to persistence', () => {
     setDatabase(current);
     installAutoPersistence(current);
 
-    // Simulate a full disk / quota: the persisted write throws.
-    shim.setItem = () => {
-      throw new Error('QuotaExceededError');
+    // Simulate a full disk / quota for the DATABASE snapshot only: the safety
+    // copy and the index must still land, so this exercises the persist
+    // rollback rather than the earlier safety-copy guard.
+    const realSetItem = shim.setItem.bind(shim);
+    shim.setItem = (key: string, value: string) => {
+      if (key === 'dsw_sqlite_snapshot') throw new Error('QuotaExceededError');
+      realSetItem(key, value);
     };
 
-    await expect(applyRestoredBytes(pkg, (bytes) => initEngineFromBytes(bytes))).rejects.toThrow(
+    await expect(applyRestoredBytes(pkg, (bytes) => initEngineFromBytes(bytes), RESTORE_CREDENTIALS)).rejects.toThrow(
       /could not be written to storage/i,
     );
 
@@ -210,7 +229,7 @@ describe('backup restore writes through to persistence', () => {
     setDatabase(current);
     installAutoPersistence(current);
 
-    const outcome = await applyRestoredBytes(pkg, (bytes) => initEngineFromBytes(bytes));
+    const outcome = await applyRestoredBytes(pkg, (bytes) => initEngineFromBytes(bytes), RESTORE_CREDENTIALS);
     expect(outcome.schemaVersion).toBeGreaterThan(0);
     expect(outcome.rowsRestored).toBeGreaterThanOrEqual(3);
     expect(typeof outcome.crossVersion).toBe('boolean');

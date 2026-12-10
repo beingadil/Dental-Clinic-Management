@@ -1,10 +1,30 @@
-import { describe, it, expect, beforeAll } from 'vitest';
+import { describe, it, expect, beforeAll, vi } from 'vitest';
 import initSqlJs from 'sql.js';
 import { SqliteEngine } from '../../src/db/engine';
 import { setDatabase } from '../../src/db/core';
 import { seedDatabase } from '../../src/db/seeds';
 import { runRestoreDrill } from '../../src/services/restoreDrill';
 import { createBackup, parseBackupFile, validateBackup } from '../../src/services/backupService';
+import { generateDek, wrapDekForUser } from '../../src/db/atRest';
+import { AUTH_INDEX_WEB_KEY } from '../../src/db/authIndexStore';
+
+/* The drill packs a real backup, and a backup is sealed with the session key
+   and carries the signed-in user's wrapped key. Unlock a throwaway pair. */
+const atRestKey = vi.hoisted(() => ({ dek: null as CryptoKey | null }));
+vi.mock('../../src/db/atRestSession', () => ({ currentDek: () => atRestKey.dek }));
+
+function memoryShim() {
+  const store = new Map<string, string>();
+  return {
+    getItem: (k: string) => store.get(k) ?? null,
+    setItem: (k: string, v: string) => void store.set(k, v),
+    removeItem: (k: string) => void store.delete(k),
+    key: (i: number) => Array.from(store.keys())[i] ?? null,
+    get length() {
+      return store.size;
+    },
+  };
+}
 
 /**
  * Integration: the restore drill must prove the restore pipeline end-to-end
@@ -21,6 +41,13 @@ describe('restore drill', () => {
     engine.migrate();
     setDatabase(engine);
     await seedDatabase();
+
+    atRestKey.dek = await generateDek();
+    (globalThis as any).localStorage = memoryShim();
+    localStorage.setItem(AUTH_INDEX_WEB_KEY, JSON.stringify({
+      version: 1,
+      entries: [await wrapDekForUser(atRestKey.dek, 'u1', 'admin', 'pw')],
+    }));
   });
 
   it('verifies a fresh backup restores into a temp engine with matching row counts', async () => {

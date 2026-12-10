@@ -8,7 +8,9 @@
  * right now, on this machine.
  */
 import { createTransientEngine } from '../db';
-import { createBackup, serializeBackup, parseBackupFile, validateBackup } from './backupService';
+import { decryptSnapshot, isEncryptedSnapshot } from '../db/atRest';
+import { currentDek } from '../db/atRestSession';
+import { createBackup, serializeBackup, parseBackupFile, validateBackup, type BackupPackage } from './backupService';
 
 export interface RestoreDrillResult {
   ok: boolean;
@@ -41,7 +43,7 @@ export async function runRestoreDrill(): Promise<RestoreDrillResult> {
     }
 
     // 3. Restore into a throwaway engine — the live one is untouched.
-    const bytes = base64ToBytes(pkg.database_b64);
+    const bytes = await payloadBytes(pkg);
     const temp = await createTransientEngine(bytes);
 
     // 4. Row-check every table against the manifest.
@@ -76,6 +78,21 @@ export async function runRestoreDrill(): Promise<RestoreDrillResult> {
       failures: [],
     };
   }
+}
+
+/**
+ * The drill runs inside an unlocked session, which is the same key that sealed
+ * the fresh backup - so it can open its own package without asking for a
+ * password. A legacy plaintext package is used as-is.
+ */
+async function payloadBytes(pkg: BackupPackage): Promise<Uint8Array> {
+  const bytes = base64ToBytes(pkg.database_b64);
+  if (!isEncryptedSnapshot(bytes)) return bytes;
+  const dek = currentDek();
+  if (!dek) throw new Error('the session is locked');
+  const opened = await decryptSnapshot(bytes, dek);
+  if (!opened) throw new Error('the backup payload did not decrypt with this session key');
+  return opened;
 }
 
 function base64ToBytes(b64: string): Uint8Array {

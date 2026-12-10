@@ -17,6 +17,19 @@ let dek: CryptoKey | null = null;
 export const currentDek = (): CryptoKey | null => dek;
 export const lockAtRest = (): void => { dek = null; };
 
+/**
+ * Replace the in-memory data key.
+ *
+ * Restore is the one flow that legitimately switches keys mid-session: the
+ * incoming database was sealed under the backup's own DEK, so the session
+ * must hold that key before the restored engine is written back. `null`
+ * restores the previous state when a restore fails and the old engine stays
+ * live - otherwise autosave would seal the old database with the new key.
+ */
+export function adoptDek(key: CryptoKey | null): void {
+  dek = key;
+}
+
 const indexOrEmpty = async (): Promise<AuthIndex> => (await loadAuthIndex()) ?? { version: 1, entries: [] };
 
 /** The same lookup the index uses: a username is case- and space-insensitive. */

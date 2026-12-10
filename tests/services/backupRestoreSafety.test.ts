@@ -1,7 +1,8 @@
 import { describe, it, expect, beforeAll, afterEach, vi } from 'vitest';
 import initSqlJs from 'sql.js';
 import { SqliteEngine } from '../../src/db/engine';
-import { generateDek } from '../../src/db/atRest';
+import { generateDek, wrapDekForUser } from '../../src/db/atRest';
+import { AUTH_INDEX_WEB_KEY } from '../../src/db/authIndexStore';
 import { setDatabase, getDatabase } from '../../src/db/core';
 import { labsRepo, casesRepo } from '../../src/db/repos';
 import {
@@ -25,11 +26,24 @@ let SQL: any;
 /* Snapshot writes are sealed with the session key now; restore is exercised
    here, not the lock, so the suite unlocks a throwaway key. */
 const atRestKey = vi.hoisted(() => ({ dek: null as CryptoKey | null }));
-vi.mock('../../src/db/atRestSession', () => ({ currentDek: () => atRestKey.dek }));
+vi.mock('../../src/db/atRestSession', () => ({
+  currentDek: () => atRestKey.dek,
+  adoptDek: (key: CryptoKey | null) => {
+    atRestKey.dek = key;
+  },
+}));
+
+/* The signed-in user's wrapped key: a package without one is not restorable. */
+let authIndexJson: string;
+const RESTORE_CREDENTIALS = { username: 'admin', password: 'pw' };
 
 beforeAll(async () => {
   SQL = await initSqlJs();
   atRestKey.dek = await generateDek();
+  authIndexJson = JSON.stringify({
+    version: 1,
+    entries: [await wrapDekForUser(atRestKey.dek!, 'u1', RESTORE_CREDENTIALS.username, RESTORE_CREDENTIALS.password)],
+  });
 });
 
 function memoryShim() {
@@ -69,6 +83,7 @@ describe('restore safety', () => {
   beforeAll(() => {
     localStorageShim = memoryShim();
     (globalThis as any).localStorage = localStorageShim;
+    localStorageShim.setItem(AUTH_INDEX_WEB_KEY, authIndexJson);
   });
 
   afterEach(() => {
@@ -76,6 +91,7 @@ describe('restore safety', () => {
     setDatabase(null);
     localStorageShim = memoryShim();
     (globalThis as any).localStorage = localStorageShim;
+    localStorageShim.setItem(AUTH_INDEX_WEB_KEY, authIndexJson);
   });
 
   // Phase 12 — a backup migrated further than this build understands must be
@@ -108,12 +124,15 @@ describe('restore safety', () => {
     setDatabase(current);
     labsRepo.insert({ id: 'lab-keep', name: 'Current Data', created_at: '2026-01-01' });
 
-    // Storage exhaustion on the next snapshot write.
-    (globalThis as any).localStorage.setItem = () => {
-      throw new Error('quota exceeded');
+    // Storage exhaustion on the next DATABASE snapshot write; the safety copy
+    // and the index must still land so this exercises the persist rollback.
+    const realSetItem = localStorageShim.setItem.bind(localStorageShim);
+    localStorageShim.setItem = (key: string, value: string) => {
+      if (key === 'dsw_sqlite_snapshot') throw new Error('quota exceeded');
+      realSetItem(key, value);
     };
 
-    await expect(applyRestoredBytes(pkg, factory(SQL))).rejects.toThrow(/could not be written|storage/i);
+    await expect(applyRestoredBytes(pkg, factory(SQL), RESTORE_CREDENTIALS)).rejects.toThrow(/could not be written|storage/i);
 
     expect(getDatabase()).toBe(current);
     const names = labsRepo.all().map((l: any) => l.name);
@@ -140,7 +159,7 @@ describe('restore safety', () => {
       applyRestoredBytes(pkg, async (bytes: Uint8Array) => {
         await buildAndSwap(bytes);
         throw new Error('factory exploded after swap');
-      }),
+      }, RESTORE_CREDENTIALS),
     ).rejects.toThrow(/factory exploded/);
 
     expect(getDatabase()).toBe(current);
@@ -170,7 +189,7 @@ describe('restore safety', () => {
     const fresh = await SqliteEngine.create(SQL, null);
     fresh.migrate();
     setDatabase(fresh);
-    await applyRestoredBytes(pkg, factory(SQL));
+    await applyRestoredBytes(pkg, factory(SQL), RESTORE_CREDENTIALS);
     const restored = getDatabase();
 
     expect(restored.rowCount('labs')).toBe(pkg.manifest.table_counts['labs']);

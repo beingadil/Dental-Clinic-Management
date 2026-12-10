@@ -3,7 +3,18 @@ import { createScratchEngine } from '../db';
 import { SqliteEngine } from '../db/engine';
 import { MIGRATIONS } from '../db/migrations';
 import { sha256Hex } from '../db/crypto';
+import {
+  AtRestLockedError,
+  decryptSnapshot,
+  encryptSnapshot,
+  isEncryptedSnapshot,
+  unwrapDek,
+  type AuthIndex,
+} from '../db/atRest';
+import { adoptDek, currentDek } from '../db/atRestSession';
+import { loadAuthIndex, saveAuthIndex } from '../db/authIndexStore';
 import { flushNow, installAutoPersistence, persistEngineNow, rearmAutoPersistence } from '../db/persistence';
+import { saveSafetySnapshot } from './safetySnapshotStore';
 import { canManageSystem } from './permissions';
 
 /**
@@ -40,6 +51,12 @@ export interface BackupManifest {
   table_counts: Record<string, number>;
   db_checksum: string;
   db_size_bytes: number;
+  /*
+   * The wrapped data keys that open this package's payload. Present on every
+   * backup this build writes; absent in legacy plaintext files, which restore
+   * without a password exactly as they always did.
+   */
+  auth_index?: AuthIndex;
   note?: string;
 }
 
@@ -53,6 +70,8 @@ export interface RestoreValidation {
   errors: string[];
   warnings: string[];
   manifest?: BackupManifest;
+  /** True when the package carries wrapped keys, so restore must ask for a password. */
+  hasAuthIndex: boolean;
 }
 
 function bytesToB64(bytes: Uint8Array): string {
@@ -111,7 +130,21 @@ async function withoutSessions(bytes: Uint8Array): Promise<Uint8Array> {
 }
 
 export async function createBackup(note?: string): Promise<BackupPackage> {
-  const bytes = await withoutSessions(exportDatabaseBytes());
+  /*
+   * A backup is a restore seed, not just a database copy: it must carry the
+   * SEALED payload and the wrapped keys that open it, or the restored file
+   * could never be opened by anyone.
+   *
+   * Refusing while locked is the only safe answer. Falling back to exporting
+   * plaintext "just this once" is exactly the leak the at-rest envelope
+   * exists to stop, and a package without a key is a backup nobody can use.
+   */
+  const dek = currentDek();
+  if (!dek) throw new AtRestLockedError();
+  // Sessions are stripped while the bytes are still a database the scratch
+  // engine can open; nothing readable leaves this function afterwards.
+  const plain = await withoutSessions(exportDatabaseBytes());
+  const bytes = await encryptSnapshot(plain, dek);
   const db = getDatabase();
   const b64 = bytesToB64(bytes);
   const counts: Record<string, number> = {};
@@ -129,6 +162,7 @@ export async function createBackup(note?: string): Promise<BackupPackage> {
     table_counts: counts,
     db_checksum: 'sha256:' + (await sha256Hex(bytes)),
     db_size_bytes: bytes.length,
+    auth_index: (await loadAuthIndex()) ?? { version: 1, entries: [] },
     note,
   };
   return { manifest, database_b64: b64 };
@@ -154,6 +188,7 @@ export async function validateBackup(pkg: BackupPackage): Promise<RestoreValidat
       ok: false,
       errors: ['Missing manifest or database payload — this is not a valid .dentalbackup package.'],
       warnings,
+      hasAuthIndex: false,
     };
   }
   const m = pkg.manifest;
@@ -173,23 +208,49 @@ export async function validateBackup(pkg: BackupPackage): Promise<RestoreValidat
       'Update the application before restoring this backup.',
     );
   }
+
+  const index = m.auth_index;
+  const hasAuthIndex = Boolean(index && Array.isArray(index.entries) && index.entries.length > 0);
+
+  let payload: Uint8Array | null = null;
   try {
-    const bytes = b64ToBytes(pkg.database_b64);
-    const expected = 'sha256:' + (await sha256Hex(bytes));
+    payload = b64ToBytes(pkg.database_b64);
+    const expected = 'sha256:' + (await sha256Hex(payload));
     if (m.db_checksum && m.db_checksum !== expected) {
       errors.push('Integrity checksum mismatch — the backup is corrupt or was modified.');
     }
-    if (m.db_size_bytes && m.db_size_bytes !== bytes.length) {
+    if (m.db_size_bytes && m.db_size_bytes !== payload.length) {
       warnings.push('Recorded size differs slightly from payload; continuing with checksum verdict.');
     }
   } catch {
     errors.push('Database payload could not be decoded.');
   }
+
+  if (payload && isEncryptedSnapshot(payload)) {
+    /*
+     * The payload is sealed, so a restore is impossible without a wrapped key.
+     * Letting this through would replace the live database with a file nobody
+     * - not even the person restoring it - could ever open again.
+     */
+    if (!hasAuthIndex) {
+      errors.push('This backup carries no user key - nobody could open it. Restore is blocked.');
+    } else if (!index!.entries.every((e) => e && typeof e.username === 'string' && typeof e.wrappedKey === 'string')) {
+      errors.push('The backup key index is malformed - restore is blocked.');
+    }
+  } else if (payload && !index) {
+    /*
+     * A file from before encryption at rest. It restores without a password
+     * and is encrypted by the migration afterwards; refusing it would strand
+     * every clinic's existing backups, which is a data-loss decision.
+     */
+    warnings.push('Legacy unencrypted backup: it restores without a password and is encrypted after your next sign-in.');
+  }
+
   if (m.app_version && m.app_version !== APP_VERSION) {
     warnings.push(`Backup created with app v${m.app_version}; running v${APP_VERSION}.`);
   }
 
-  return { ok: errors.length === 0, errors, warnings, manifest: m };
+  return { ok: errors.length === 0, errors, warnings, manifest: m, hasAuthIndex };
 }
 
 /** Safety snapshot of the CURRENT database — must be taken before restore. */
@@ -215,6 +276,10 @@ export function setBackupAuthorizationUser(user: { role: string } | null): void 
 }
 
 export interface RestoreOutcome {
+  /** False when the package was readable but could not be opened; nothing changed. */
+  ok: boolean;
+  /** Why an ok:false restore stopped - the caller turns it into a sentence. */
+  reason?: RestoreFailureReason;
   /** Rows now readable from the restored database (sum of manifest tables). */
   rowsRestored: number;
   /** Schema version after pending migrations were applied to the payload. */
@@ -222,6 +287,24 @@ export interface RestoreOutcome {
   /** True when the payload was built by a different app version. */
   crossVersion: boolean;
 }
+
+export type RestoreFailureReason = 'missing-credentials' | 'unknown-user' | 'wrong-password';
+
+/** Who is opening an encrypted backup - one of the usernames its index lists. */
+export interface RestoreCredentials {
+  username: string;
+  password: string;
+}
+
+const normalizeUser = (name: string): string => name.trim().toLowerCase();
+
+const restoreFailed = (reason: RestoreFailureReason): RestoreOutcome => ({
+  ok: false,
+  reason,
+  rowsRestored: 0,
+  schemaVersion: 0,
+  crossVersion: false,
+});
 
 /**
  * Swaps the live engine to the restored bytes, verifies the result is a real,
@@ -234,19 +317,56 @@ export interface RestoreOutcome {
  * the reload comes straight back up on the OLD database and the restore looks
  * like it silently did nothing.
  *
+ * An encrypted package carries its own data key, wrapped per user. The key is
+ * unwrapped (and the payload opened) BEFORE anything is touched, so a wrong
+ * password is a plain refusal, not a half-done restore. The session then
+ * switches to that key for the write-back and for the pre-restore copy, which
+ * is why Undo still opens after the swap.
+ *
  * If persistence fails (disk full, storage quota) we put the previous engine
- * back and throw, so a failed restore leaves the clinic's data untouched.
+ * and key back and throw, so a failed restore leaves the clinic's data
+ * untouched. The pre-restore copy is never deleted here: it is the way back.
  */
 export async function applyRestoredBytes(
   pkg: BackupPackage,
   engineFactory: (bytes: Uint8Array) => Promise<SqliteEngine>,
+  credentials?: RestoreCredentials,
 ): Promise<RestoreOutcome> {
-  const bytes = b64ToBytes(pkg.database_b64);
+  const payload = b64ToBytes(pkg.database_b64);
   // No registered user means no authority to destroy data (tests and the
   // restore drill pass an explicit value or exercise a different path).
   if (currentUser && !canManageSystem(currentUser as any, 'backup:restore')) {
     throw new Error('Your role is not permitted to restore a database.');
   }
+
+  /*
+   * Open the package first. This is pure crypto - no engine, no storage, no
+   * session change - so every refusal below leaves the live database exactly
+   * as it was.
+   */
+  const backupIndex = pkg.manifest?.auth_index;
+  let restoreDek: CryptoKey | null = null;
+  let bytes = payload;
+  if (isEncryptedSnapshot(payload)) {
+    if (!backupIndex || !Array.isArray(backupIndex.entries) || backupIndex.entries.length === 0) {
+      // validateBackup blocks this too; the service boundary must not rely on
+      // the UI having run it.
+      throw new Error('This backup carries no user key - nobody could open it.');
+    }
+    if (!credentials) return restoreFailed('missing-credentials');
+    const entry = backupIndex.entries.find((e) => normalizeUser(e.username) === normalizeUser(credentials.username));
+    if (!entry) return restoreFailed('unknown-user');
+    restoreDek = await unwrapDek(entry, credentials.password);
+    // A failed GCM tag check: wrong password, or an entry that was tampered
+    // with. Either way nothing is replaced.
+    if (!restoreDek) return restoreFailed('wrong-password');
+    const opened = await decryptSnapshot(payload, restoreDek);
+    // The key opened its index entry but not the payload: the package is
+    // inconsistent, not the password - so this is an error, not a refusal.
+    if (!opened) throw new Error('The backup key does not open its database payload - the file is corrupt.');
+    bytes = opened;
+  }
+
   if (!looksLikeSqlite(bytes)) {
     throw new Error(
       'The backup payload is not a SQLite database (bad file header). The file is truncated or was not produced by this application.',
@@ -261,6 +381,40 @@ export async function applyRestoredBytes(
 
   // Captured before the swap so a failed persist can be rolled back.
   const previous = isDatabaseReady() ? getDatabase() : null;
+  const previousDek = currentDek();
+
+  /*
+   * The pre-restore copy is sealed with the INCOMING key, not the outgoing
+   * one: once the restore succeeds the session holds the backup's key, and an
+   * Undo sealed under the old key would be unreadable exactly when it is
+   * needed. Taken before the swap, so a failure here aborts with nothing
+   * replaced.
+   */
+  if (previous && restoreDek) {
+    try {
+      await saveSafetySnapshot(
+        previous.export(),
+        {
+          takenAt: new Date().toISOString(),
+          schemaVersion: Number(previous.scalar('SELECT MAX(version) FROM schema_migrations') ?? 0),
+        },
+        restoreDek,
+      );
+    } catch (err: any) {
+      throw new Error(`the pre-restore safety copy could not be written (${err?.message || 'storage error'})`);
+    }
+  }
+
+  /*
+   * Write the incoming index BEFORE the database, so a failure at any later
+   * step can still roll back to a consistent pair. If the process dies in
+   * between, the backup file itself still holds both halves.
+   */
+  const previousIndex = restoreDek ? await loadAuthIndex() : null;
+  if (restoreDek && backupIndex) {
+    await saveAuthIndex(backupIndex);
+    adoptDek(restoreDek);
+  }
 
   // Everything between here and the persist step runs against a candidate
   // engine that the factory may ALREADY have installed globally
@@ -288,6 +442,7 @@ export async function applyRestoredBytes(
     // engine's pending writes are never written.
     if (previous) rearmAutoPersistence(previous);
     if (engine && engine !== previous) closeQuietly(engine);
+    await rollbackKey(restoreDek, previousDek, previousIndex);
     throw new Error(
       `The backup database could not be prepared (${err?.message || 'unknown error'}). ` +
       'Your current data is untouched.',
@@ -317,6 +472,7 @@ export async function applyRestoredBytes(
       rearmAutoPersistence(previous);
     }
     closeQuietly(engine);
+    await rollbackKey(restoreDek, previousDek, previousIndex);
     throw new Error(
       'The restored database could not be written to storage. It is usually out of disk or browser-storage space. ' +
       'Nothing was changed — free up space and try the restore again.',
@@ -334,10 +490,30 @@ export async function applyRestoredBytes(
   }
 
   return {
+    ok: true,
     rowsRestored,
     schemaVersion,
     crossVersion: pkg.manifest?.app_version ? pkg.manifest.app_version !== APP_VERSION : false,
   };
+}
+
+/**
+ * Undo the session-key switch after a failed restore.
+ *
+ * The index goes back first (best effort - the database file is the copy that
+ * matters), then the key, so autosave of the still-live previous engine seals
+ * with the key that actually opens it.
+ */
+async function rollbackKey(
+  restoreDek: CryptoKey | null,
+  previousDek: CryptoKey | null,
+  previousIndex: AuthIndex | null,
+): Promise<void> {
+  if (!restoreDek) return;
+  if (previousIndex) {
+    await saveAuthIndex(previousIndex).catch(() => { /* best effort */ });
+  }
+  adoptDek(previousDek);
 }
 
 function closeQuietly(engine: SqliteEngine): void {

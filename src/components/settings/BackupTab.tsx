@@ -109,7 +109,15 @@ export const BackupTab: React.FC<{
     app_version?: string;
     schema_version?: number;
     table_counts?: Record<string, number>;
+    /** The payload is sealed, so restore must open one of the wrapped keys. */
+    hasAuthIndex?: boolean;
+    /** Usernames the backup's index can unwrap the data key for. */
+    usernames?: string[];
   } | null>(null);
+  // The password is never part of pendingRestore: clearing it on cancel or
+  // success must not leave a copy in an object that outlives the dialog.
+  const [restoreUsername, setRestoreUsername] = useState('');
+  const [restorePassword, setRestorePassword] = useState('');
 
   // Database status — the facts a backup decision depends on: where the data
   // lives, which schema it is on, and whether the last snapshot save reached
@@ -197,6 +205,7 @@ export const BackupTab: React.FC<{
       const text = await file.text();
       const pkg = parseBackupFile(text);
       const verdict = await validateBackup(pkg);
+      const usernames = verdict.manifest?.auth_index?.entries.map((e) => e.username) ?? [];
       setPendingRestore({
         pkg,
         errors: verdict.errors,
@@ -205,12 +214,30 @@ export const BackupTab: React.FC<{
         app_version: verdict.manifest?.app_version,
         schema_version: verdict.manifest?.schema_version,
         table_counts: verdict.manifest?.table_counts,
+        hasAuthIndex: verdict.hasAuthIndex,
+        usernames,
       });
+      setRestoreUsername(usernames[0] ?? '');
+      setRestorePassword('');
     } catch (err: any) {
       setBackupMessage({ type: 'error', text: `Could not read backup: ${err?.message || 'invalid file'}` });
     } finally {
       setBusy(null);
       if (fileInputRef.current) fileInputRef.current.value = '';
+    }
+  };
+
+  /** A failed restore must say what to do next, not just that it failed. */
+  const restoreFailureText = (reason?: string): string => {
+    switch (reason) {
+      case 'wrong-password':
+        return 'Restore not applied: that password does not open this backup. Your current data is untouched.';
+      case 'unknown-user':
+        return 'Restore not applied: this backup has no key for that user. Your current data is untouched.';
+      case 'missing-credentials':
+        return 'Restore not applied: choose a user and enter their password for this encrypted backup.';
+      default:
+        return 'Restore not applied: the backup could not be opened. Your current data is untouched.';
     }
   };
 
@@ -220,6 +247,10 @@ export const BackupTab: React.FC<{
       return;
     }
     if (!pendingRestore || pendingRestore.errors.length > 0) return;
+    if (pendingRestore.hasAuthIndex && (!restoreUsername || !restorePassword)) {
+      setBackupMessage({ type: 'error', text: 'Enter the password of one of the users this backup knows.' });
+      return;
+    }
     setBusy('restore');
     try {
       // ENFORCED, not just promised: the outgoing database is copied somewhere
@@ -236,10 +267,21 @@ export const BackupTab: React.FC<{
         );
       });
 
-      const outcome = await applyRestoredBytes(pendingRestore.pkg, (bytes) =>
-        initEngineFromBytes(bytes)
+      // For an encrypted backup the service unwraps the backup's key first
+      // and re-seals the outgoing copy under it, so Undo survives the swap.
+      const outcome = await applyRestoredBytes(
+        pendingRestore.pkg,
+        (bytes) => initEngineFromBytes(bytes),
+        pendingRestore.hasAuthIndex
+          ? { username: restoreUsername, password: restorePassword }
+          : undefined,
       );
+      if (!outcome.ok) {
+        setBackupMessage({ type: 'error', text: restoreFailureText(outcome.reason) });
+        return;
+      }
       setPendingRestore(null);
+      setRestorePassword('');
       setUndoMeta(await readSafetySnapshotMeta());
       setBackupMessage({
         type: 'success',
@@ -571,21 +613,66 @@ export const BackupTab: React.FC<{
               {pendingRestore.warnings.map((w, i) => <p key={i} className="text-amber-700 font-semibold flex items-start gap-1"><AlertTriangle className="w-3.5 h-3.5 mt-0.5 shrink-0" /> {w}</p>)}
               {pendingRestore.errors.map((er, i) => <p key={i} className="font-semibold text-rose-700 flex items-start gap-1"><XCircle className="w-3.5 h-3.5 mt-0.5 shrink-0" /> {er}</p>)}
               {pendingRestore.errors.length === 0 && (
-                <div className="flex items-center justify-end gap-2 pt-1">
-                  <button
-                    onClick={() => setPendingRestore(null)}
-                    className="px-3 py-1.5 bg-white/70 hover:bg-white text-slate-700 font-bold rounded-lg cursor-pointer"
-                  >
-                    Cancel
-                  </button>
-                  <button
-                    onClick={handleConfirmRestore}
-                    disabled={busy === 'restore'}
-                    className="px-3 py-1.5 bg-rose-600 hover:bg-rose-700 disabled:opacity-50 text-white font-bold rounded-lg shadow cursor-pointer"
-                  >
-                    {busy === 'restore' ? 'Restoring…' : 'Restore & Reload (replaces all data)'}
-                  </button>
-                </div>
+                <>
+                  {/* An encrypted backup is opened with one of its own wrapped
+                      keys, so the operator must say WHO they are and prove it.
+                      A legacy plaintext package shows neither field. */}
+                  {pendingRestore.hasAuthIndex && (
+                    <div className="space-y-2 pt-2 border-t border-emerald-200">
+                      <p className="font-bold">
+                        This backup is encrypted. It can be opened by:{' '}
+                        {(pendingRestore.usernames ?? []).join(', ') || 'no listed user'}
+                      </p>
+                      <label className="block text-[10px] font-bold uppercase tracking-wide text-emerald-800">
+                        User
+                      </label>
+                      <select
+                        value={restoreUsername}
+                        onChange={(e) => setRestoreUsername(e.target.value)}
+                        className="w-full rounded-lg border border-emerald-300 bg-white px-2 py-1.5 text-[11px] font-semibold text-slate-800"
+                      >
+                        {(pendingRestore.usernames ?? []).map((u) => (
+                          <option key={u} value={u}>{u}</option>
+                        ))}
+                      </select>
+                      <label className="block text-[10px] font-bold uppercase tracking-wide text-emerald-800">
+                        Password
+                      </label>
+                      <input
+                        type="password"
+                        value={restorePassword}
+                        onChange={(e) => setRestorePassword(e.target.value)}
+                        placeholder="Password for the selected user"
+                        autoComplete="off"
+                        className="w-full rounded-lg border border-emerald-300 bg-white px-2 py-1.5 text-[11px] font-semibold text-slate-800"
+                      />
+                      <p className="text-[10px] text-emerald-800">
+                        Forgot it? The backup cannot be opened without one of these passwords.
+                      </p>
+                    </div>
+                  )}
+                  <div className="flex items-center justify-end gap-2 pt-1">
+                    <button
+                      onClick={() => {
+                        setPendingRestore(null);
+                        setRestorePassword('');
+                      }}
+                      className="px-3 py-1.5 bg-white/70 hover:bg-white text-slate-700 font-bold rounded-lg cursor-pointer"
+                    >
+                      Cancel
+                    </button>
+                    <button
+                      onClick={handleConfirmRestore}
+                      disabled={
+                        busy === 'restore' ||
+                        (pendingRestore.hasAuthIndex && (!restoreUsername || !restorePassword))
+                      }
+                      className="px-3 py-1.5 bg-rose-600 hover:bg-rose-700 disabled:opacity-50 text-white font-bold rounded-lg shadow cursor-pointer"
+                    >
+                      {busy === 'restore' ? 'Restoring…' : 'Restore & Reload (replaces all data)'}
+                    </button>
+                  </div>
+                </>
               )}
             </div>
           )}

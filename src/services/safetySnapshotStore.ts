@@ -35,8 +35,8 @@ const LS_KEY = 'dsw_pre_restore_snapshot';
  * locked session has no key to seal with, and a restore cannot meaningfully
  * run while locked, so that is an error rather than a plaintext fallback.
  */
-async function sealForStorage(bytes: Uint8Array): Promise<Uint8Array> {
-  const dek = currentDek();
+async function sealForStorage(bytes: Uint8Array, sealWith?: CryptoKey): Promise<Uint8Array> {
+  const dek = sealWith ?? currentDek();
   if (!dek) throw new AtRestLockedError();
   return encryptSnapshot(bytes, dek);
 }
@@ -146,10 +146,19 @@ async function idbDelete(key: string): Promise<void> {
 export async function saveSafetySnapshot(
   bytes: Uint8Array,
   meta: Omit<SafetySnapshotMeta, 'bytes'>,
+  /**
+   * Seal with this key instead of the session's.
+   *
+   * A restore switches the session to the backup's key BEFORE the restored
+   * database is written. The pre-restore copy is the only way back from a bad
+   * restore, so it must be sealed with the INCOMING key - the one the session
+   * will hold when someone clicks Undo afterwards.
+   */
+  sealWith?: CryptoKey,
 ): Promise<'indexeddb' | 'localstorage'> {
   // The sealed buffer is fresh, so sql.js reusing its WASM heap on the next
   // export() cannot mutate what we store.
-  const sealed = await sealForStorage(bytes);
+  const sealed = await sealForStorage(bytes, sealWith);
   const record: SafetySnapshot = {
     meta: { ...meta, bytes: bytes.length },
     data: sealed,

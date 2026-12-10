@@ -1,7 +1,8 @@
 import { describe, it, expect, beforeAll, beforeEach, vi } from 'vitest';
 import initSqlJs from 'sql.js';
 import { SqliteEngine } from '../../src/db/engine';
-import { generateDek } from '../../src/db/atRest';
+import { generateDek, wrapDekForUser } from '../../src/db/atRest';
+import { AUTH_INDEX_WEB_KEY } from '../../src/db/authIndexStore';
 import { setDatabase, getDatabase } from '../../src/db/core';
 import { labsRepo, casesRepo, appMetaRepo } from '../../src/db/repos';
 import { installAutoPersistence } from '../../src/db/persistence';
@@ -23,11 +24,24 @@ let SQL: any;
 /* Snapshot writes are sealed with the session key now; restore is exercised
    here, not the lock, so the suite unlocks a throwaway key. */
 const atRestKey = vi.hoisted(() => ({ dek: null as CryptoKey | null }));
-vi.mock('../../src/db/atRestSession', () => ({ currentDek: () => atRestKey.dek }));
+vi.mock('../../src/db/atRestSession', () => ({
+  currentDek: () => atRestKey.dek,
+  adoptDek: (key: CryptoKey | null) => {
+    atRestKey.dek = key;
+  },
+}));
+
+/* The signed-in user's wrapped key: a package without one is not restorable. */
+let authIndexJson: string;
+const RESTORE_CREDENTIALS = { username: 'admin', password: 'pw' };
 
 beforeAll(async () => {
   SQL = await initSqlJs();
   atRestKey.dek = await generateDek();
+  authIndexJson = JSON.stringify({
+    version: 1,
+    entries: [await wrapDekForUser(atRestKey.dek!, 'u1', RESTORE_CREDENTIALS.username, RESTORE_CREDENTIALS.password)],
+  });
 });
 
 function makeMemoryShim() {
@@ -57,6 +71,7 @@ describe('.dentalbackup package pipeline', () => {
   beforeEach(() => {
     shim = makeMemoryShim();
     (globalThis as any).localStorage = shim;
+    shim.setItem(AUTH_INDEX_WEB_KEY, authIndexJson);
   });
 
   it('creates a verifiable package with manifest + checksum + payload', async () => {
@@ -170,7 +185,7 @@ describe('.dentalbackup package pipeline', () => {
     expect(labsRepo.all().length).toBe(0);
 
     // Restore from the backup package
-    await applyRestoredBytes(pkg, (bytes) => initEngineFromBytes(bytes));
+    await applyRestoredBytes(pkg, (bytes) => initEngineFromBytes(bytes), RESTORE_CREDENTIALS);
 
     const restored = getDatabase();
     const labs = restored.all<any>('SELECT * FROM labs');
