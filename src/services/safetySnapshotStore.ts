@@ -18,11 +18,38 @@
  * neither can hold the copy — a guardrail we want to keep.
  */
 
+import { AtRestLockedError, decryptSnapshot, encryptSnapshot, isEncryptedSnapshot } from '../db/atRest';
+import { currentDek } from '../db/atRestSession';
+
 const DB_NAME = 'dsw_safety';
 const STORE = 'snapshots';
 const KEY = 'pre_restore';
 /** localStorage fallback key (metadata + base64 payload). */
 const LS_KEY = 'dsw_pre_restore_snapshot';
+
+/**
+ * Seals the outgoing database before it is stored anywhere.
+ *
+ * The safety copy is a full copy of the clinic's data - the same file the
+ * at-rest envelope protects - so it must never be written in the clear. A
+ * locked session has no key to seal with, and a restore cannot meaningfully
+ * run while locked, so that is an error rather than a plaintext fallback.
+ */
+async function sealForStorage(bytes: Uint8Array): Promise<Uint8Array> {
+  const dek = currentDek();
+  if (!dek) throw new AtRestLockedError();
+  return encryptSnapshot(bytes, dek);
+}
+
+/** Opens a stored safety copy; legacy plaintext copies stay readable. */
+async function openFromStorage(data: Uint8Array): Promise<Uint8Array> {
+  if (!isEncryptedSnapshot(data)) return data;
+  const dek = currentDek();
+  if (!dek) throw new AtRestLockedError();
+  const plain = await decryptSnapshot(data, dek);
+  if (!plain) throw new Error('The safety copy could not be decrypted with this account.');
+  return plain;
+}
 
 export interface SafetySnapshotMeta {
   takenAt: string;
@@ -120,11 +147,12 @@ export async function saveSafetySnapshot(
   bytes: Uint8Array,
   meta: Omit<SafetySnapshotMeta, 'bytes'>,
 ): Promise<'indexeddb' | 'localstorage'> {
+  // The sealed buffer is fresh, so sql.js reusing its WASM heap on the next
+  // export() cannot mutate what we store.
+  const sealed = await sealForStorage(bytes);
   const record: SafetySnapshot = {
     meta: { ...meta, bytes: bytes.length },
-    // Store a copy: sql.js reuses the underlying WASM heap on export(), so a
-    // retained view would be mutated out from under us.
-    data: new Uint8Array(bytes),
+    data: sealed,
   };
 
   try {
@@ -137,28 +165,31 @@ export async function saveSafetySnapshot(
 
   localStorage.setItem(LS_KEY, JSON.stringify({
     meta: record.meta,
-    b64: bytesToB64(bytes),
+    b64: bytesToB64(sealed),
   }));
   return 'localstorage';
 }
 
 /** Reads back the pre-restore copy, or null when there is none. */
 export async function loadSafetySnapshot(): Promise<SafetySnapshot | null> {
+  let stored: SafetySnapshot | null = null;
   try {
     const record = await idbGet<SafetySnapshot>(KEY);
-    if (record?.data?.length) return record;
+    if (record?.data?.length) stored = record;
   } catch {
     // fall through to localStorage
   }
-  try {
-    const raw = localStorage.getItem(LS_KEY);
-    if (!raw) return null;
-    const parsed = JSON.parse(raw);
-    if (!parsed?.b64) return null;
-    return { meta: parsed.meta, data: b64ToBytes(parsed.b64) };
-  } catch {
-    return null;
+  if (!stored) {
+    try {
+      const raw = localStorage.getItem(LS_KEY);
+      const parsed = raw ? JSON.parse(raw) : null;
+      if (parsed?.b64) stored = { meta: parsed.meta, data: b64ToBytes(parsed.b64) };
+    } catch {
+      return null;
+    }
   }
+  if (!stored) return null;
+  return { meta: stored.meta, data: await openFromStorage(stored.data) };
 }
 
 /** Metadata only — safe to call during render/bootstrap. */

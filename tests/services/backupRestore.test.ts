@@ -1,6 +1,7 @@
-import { describe, it, expect, beforeAll, beforeEach } from 'vitest';
+import { describe, it, expect, beforeAll, beforeEach, vi } from 'vitest';
 import initSqlJs from 'sql.js';
 import { SqliteEngine } from '../../src/db/engine';
+import { decryptSnapshot, generateDek } from '../../src/db/atRest';
 import { setDatabase, getDatabase } from '../../src/db/core';
 import { labsRepo, appMetaRepo } from '../../src/db/repos';
 import { installAutoPersistence, persistEngineNow, flushNow, isSnapshotDirty } from '../../src/db/persistence';
@@ -22,8 +23,14 @@ import { initEngineFromBytes } from '../../src/db';
 
 let SQL: any;
 
+/* Snapshot writes are sealed with the session key now; restore is exercised
+   here, not the lock, so the suite unlocks a throwaway key. */
+const atRestKey = vi.hoisted(() => ({ dek: null as CryptoKey | null }));
+vi.mock('../../src/db/atRestSession', () => ({ currentDek: () => atRestKey.dek }));
+
 beforeAll(async () => {
   SQL = await initSqlJs();
+  atRestKey.dek = await generateDek();
 });
 
 function makeMemoryShim() {
@@ -37,6 +44,17 @@ function makeMemoryShim() {
       return store.size;
     },
   };
+}
+
+/** The persisted snapshot as the engine would see it after a reload. */
+async function persistedBytes(shim: ReturnType<typeof makeMemoryShim>): Promise<Uint8Array> {
+  const persisted = shim.getItem('dsw_sqlite_snapshot')!;
+  const raw = atob(persisted.slice('DSDB1:'.length));
+  const stored = new Uint8Array(raw.length);
+  for (let i = 0; i < raw.length; i++) stored[i] = raw.charCodeAt(i);
+  const opened = await decryptSnapshot(stored, atRestKey.dek!);
+  if (!opened) throw new Error('the persisted snapshot did not decrypt');
+  return opened;
 }
 
 /**
@@ -90,9 +108,7 @@ describe('backup restore writes through to persistence', () => {
     //    purely from the persisted snapshot, exactly as boot does.
     const persisted = shim.getItem('dsw_sqlite_snapshot');
     expect(persisted).toBeTruthy();
-    const raw = atob(persisted!.slice('DSDB1:'.length));
-    const bytes = new Uint8Array(raw.length);
-    for (let i = 0; i < raw.length; i++) bytes[i] = raw.charCodeAt(i);
+    const bytes = await persistedBytes(shim);
 
     const afterReload = await SqliteEngine.create(SQL, bytes);
     afterReload.migrate();
@@ -120,11 +136,7 @@ describe('backup restore writes through to persistence', () => {
 
     await persistEngineNow(restored);
 
-    const persisted = shim.getItem('dsw_sqlite_snapshot')!;
-    const raw = atob(persisted.slice('DSDB1:'.length));
-    const bytes = new Uint8Array(raw.length);
-    for (let i = 0; i < raw.length; i++) bytes[i] = raw.charCodeAt(i);
-    const reopened = await SqliteEngine.create(SQL, bytes);
+    const reopened = await SqliteEngine.create(SQL, await persistedBytes(shim));
     expect(
       reopened.all<any>('SELECT name FROM labs').map((l) => l.name),
     ).toContain('Written After Restore');
@@ -147,11 +159,7 @@ describe('backup restore writes through to persistence', () => {
     await applyRestoredBytes(pkgB, (bytes) => initEngineFromBytes(bytes));
     await persistEngineNow(getDatabase());
 
-    const persisted = shim.getItem('dsw_sqlite_snapshot')!;
-    const raw = atob(persisted.slice('DSDB1:'.length));
-    const bytes = new Uint8Array(raw.length);
-    for (let i = 0; i < raw.length; i++) bytes[i] = raw.charCodeAt(i);
-    const reopened = await SqliteEngine.create(SQL, bytes);
+    const reopened = await SqliteEngine.create(SQL, await persistedBytes(shim));
     expect(reopened.all<any>('SELECT name FROM labs').map((l) => l.name)).toContain('Clinic B');
     expect(reopened.all<any>('SELECT name FROM labs').map((l) => l.name)).not.toContain('Clinic A');
   });

@@ -1,6 +1,7 @@
-import { describe, it, expect, beforeAll, beforeEach } from 'vitest';
+import { describe, it, expect, beforeAll, beforeEach, vi } from 'vitest';
 import initSqlJs from 'sql.js';
 import { SqliteEngine } from '../../src/db/engine';
+import { generateDek } from '../../src/db/atRest';
 import { setDatabase, getDatabase } from '../../src/db/core';
 import { labsRepo, casesRepo, appMetaRepo } from '../../src/db/repos';
 import { installAutoPersistence } from '../../src/db/persistence';
@@ -19,8 +20,14 @@ import { initEngineFromBytes } from '../../src/db';
 
 let SQL: any;
 
+/* Snapshot writes are sealed with the session key now; restore is exercised
+   here, not the lock, so the suite unlocks a throwaway key. */
+const atRestKey = vi.hoisted(() => ({ dek: null as CryptoKey | null }));
+vi.mock('../../src/db/atRestSession', () => ({ currentDek: () => atRestKey.dek }));
+
 beforeAll(async () => {
   SQL = await initSqlJs();
+  atRestKey.dek = await generateDek();
 });
 
 function makeMemoryShim() {

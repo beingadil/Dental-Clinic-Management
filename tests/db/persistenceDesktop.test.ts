@@ -1,7 +1,14 @@
 import { describe, it, expect, beforeAll, afterAll, vi } from 'vitest';
 import initSqlJs from 'sql.js';
 import { SqliteEngine } from '../../src/db/engine';
-import { b64encodeForTest } from './helpers';
+import { b64encodeForTest, b64decodeForTest } from './helpers';
+import { decryptSnapshot, generateDek } from '../../src/db/atRest';
+
+/* Snapshot writes are sealed with the session key now; the semantics pinned
+   here (fail-closed boot, serialized writes) are independent of the envelope,
+   so the suite unlocks a throwaway key. */
+const atRestKey = vi.hoisted(() => ({ dek: null as CryptoKey | null }));
+vi.mock('../../src/db/atRestSession', () => ({ currentDek: () => atRestKey.dek }));
 
 /**
  * Desktop persistence semantics.
@@ -24,6 +31,7 @@ let SQL: any;
 
 beforeAll(async () => {
   SQL = await initSqlJs();
+  atRestKey.dek = await generateDek();
 });
 
 afterAll(() => {
@@ -103,10 +111,11 @@ describe('desktop snapshot writes are serialized', () => {
       const n = ++call;
       return new Promise((resolve) => {
         // The FIRST write finishes LAST if the writes are allowed to overlap.
+        // Long enough that the in-flight check below cannot race it.
         setTimeout(() => {
           disk.content = args.bytesB64;
           resolve({ path: 'C:/data/db.sqlite', bytes: 0 });
-        }, n === 1 ? 25 : 0);
+        }, n === 1 ? 150 : 0);
       });
     });
 
@@ -119,14 +128,17 @@ describe('desktop snapshot writes are serialized', () => {
     const second = saveSnapshot(engine);
 
     // The second write waits for the first: only one IPC call is in flight.
-    await new Promise((r) => setTimeout(r, 5));
-    const writes = (invoke as unknown as { mock: { calls: unknown[][] } }).mock.calls.filter(
-      (c) => c[0] === 'db_save_bytes',
-    );
-    expect(writes).toHaveLength(1);
+    // Polled, because sealing the snapshot happens before the IPC call.
+    await vi.waitFor(() => {
+      const writes = (invoke as unknown as { mock: { calls: unknown[][] } }).mock.calls.filter(
+        (c) => c[0] === 'db_save_bytes',
+      );
+      expect(writes).toHaveLength(1);
+    });
 
     await Promise.all([first, second]);
-    // Final bytes on "disk" are the newest export, not the first one.
-    expect(disk.content).toBe(b64encodeForTest(engine.export()));
+    // Final bytes on "disk" are the newest export, not the first one - the
+    // stored file is sealed, so unwrap it before comparing.
+    expect(await decryptSnapshot(b64decodeForTest(disk.content), atRestKey.dek!)).toEqual(engine.export());
   });
 });

@@ -15,6 +15,13 @@
 import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
 import initSqlJs from 'sql.js';
 import { IDBFactory } from 'fake-indexeddb';
+import { generateDek } from '../../src/db/atRest';
+
+/* Snapshot writes are sealed with the session key now; these tests are about
+   what the journal records when a sealed write fails, so they unlock a
+   throwaway key. */
+const atRestKey = vi.hoisted(() => ({ dek: null as CryptoKey | null }));
+vi.mock('../../src/db/atRestSession', () => ({ currentDek: () => atRestKey.dek }));
 
 const REAL_IDB = new IDBFactory();
 
@@ -176,6 +183,7 @@ describe('persisted counters', () => {
 
 describe('save failures reach the journal', () => {
   it('records a full-storage save with its cause, and clears it on the next good save', async () => {
+    atRestKey.dek = await generateDek();
     // No IndexedDB and a localStorage far too small: the legacy ceiling.
     (globalThis as any).indexedDB = undefined;
     (globalThis as any).localStorage = memStorage(1000);

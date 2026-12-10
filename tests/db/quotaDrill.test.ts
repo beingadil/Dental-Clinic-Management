@@ -15,9 +15,20 @@
  * anyway — the IndexedDB snapshot saves, reloads intact, and is still writable
  * afterwards. If the ceiling ever moves back into the save path, this fails.
  */
-import { describe, it, expect, beforeEach, vi } from 'vitest';
+import { describe, it, expect, beforeAll, beforeEach, vi } from 'vitest';
 import initSqlJs from 'sql.js';
 import { IDBFactory } from 'fake-indexeddb';
+import { generateDek } from '../../src/db/atRest';
+
+/* Snapshot writes are sealed with the session key now; the drill is about
+   surviving a quota limit, not about the envelope, so it unlocks a throwaway
+   key. */
+const atRestKey = vi.hoisted(() => ({ dek: null as CryptoKey | null }));
+vi.mock('../../src/db/atRestSession', () => ({ currentDek: () => atRestKey.dek }));
+
+beforeAll(async () => {
+  atRestKey.dek = await generateDek();
+});
 
 const REAL_IDB = new IDBFactory();
 

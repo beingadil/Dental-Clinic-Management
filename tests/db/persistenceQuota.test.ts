@@ -12,10 +12,20 @@
  * message instead of a raw DOM exception, and repeated failures back off
  * instead of re-encoding on every tick.
  */
-import { describe, it, expect, beforeEach, vi, afterEach } from 'vitest';
+import { describe, it, expect, beforeAll, beforeEach, vi, afterEach } from 'vitest';
 import initSqlJs from 'sql.js';
 import { IDBFactory } from 'fake-indexeddb';
 import { SqliteEngine } from '../../src/db/engine';
+import { generateDek } from '../../src/db/atRest';
+
+/* Snapshot writes are sealed with the session key now; this suite is about
+   where those bytes land when storage is tight, so it unlocks a throwaway key. */
+const atRestKey = vi.hoisted(() => ({ dek: null as CryptoKey | null }));
+vi.mock('../../src/db/atRestSession', () => ({ currentDek: () => atRestKey.dek }));
+
+beforeAll(async () => {
+  atRestKey.dek = await generateDek();
+});
 
 const REAL_IDB = new IDBFactory();
 (globalThis as any).indexedDB ??= REAL_IDB;

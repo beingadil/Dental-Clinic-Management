@@ -1,4 +1,4 @@
-import { describe, it, expect, beforeEach, vi } from 'vitest';
+import { describe, it, expect, beforeAll, beforeEach, vi } from 'vitest';
 import {
   analyzeSqlDump,
   splitSqlStatements,
@@ -8,9 +8,19 @@ import {
 } from '../../src/services/sqlDumpImport';
 import { setDatabase, getDatabase, isDatabaseReady } from '../../src/db/core';
 import { SqliteEngine } from '../../src/db/engine';
+import { generateDek } from '../../src/db/atRest';
 import { generateSqliteExport } from '../../src/services/sqliteStorage';
 import * as snapshotStore from '../../src/services/safetySnapshotStore';
 import { MIGRATIONS } from '../../src/db/migrations';
+
+/* The import persists the restored engine, and snapshot writes are sealed with
+   the session key now - unlock a throwaway key for the file. */
+const atRestKey = vi.hoisted(() => ({ dek: null as CryptoKey | null }));
+vi.mock('../../src/db/atRestSession', () => ({ currentDek: () => atRestKey.dek }));
+
+beforeAll(async () => {
+  atRestKey.dek = await generateDek();
+});
 
 /** The migration ledger must be 1..N with no gaps, for whatever N is now. */
 const LATEST_VERSION = String(MIGRATIONS[MIGRATIONS.length - 1].version);

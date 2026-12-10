@@ -1,11 +1,18 @@
-import { describe, it, expect, beforeAll } from 'vitest';
+import { describe, it, expect, beforeAll, vi } from 'vitest';
 import initSqlJs from 'sql.js';
 import { SqliteEngine } from '../../src/db/engine';
+import { generateDek } from '../../src/db/atRest';
 import { saveSnapshot } from '../../src/db/persistence';
+
+/* Snapshot writes are sealed with the session key now; this suite is about the
+   SQLite pragma surviving a save, so it unlocks a throwaway key. */
+const atRestKey = vi.hoisted(() => ({ dek: null as CryptoKey | null }));
+vi.mock('../../src/db/atRestSession', () => ({ currentDek: () => atRestKey.dek }));
 
 let engine: SqliteEngine;
 
 beforeAll(async () => {
+  atRestKey.dek = await generateDek();
   const SQL = await initSqlJs();
   engine = await SqliteEngine.create(SQL, null);
   engine.migrate();

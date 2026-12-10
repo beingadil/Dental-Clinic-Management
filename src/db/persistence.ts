@@ -8,6 +8,8 @@ import { recordFailure, recordSuccess, type FailureCause } from './failureLog';
 // `window.__TAURI_INTERNALS__` when *called*, not at import time.
 import { invoke } from '@tauri-apps/api/core';
 import { getCurrentWindow } from '@tauri-apps/api/window';
+import { AtRestLockedError, decryptSnapshot, encryptSnapshot, isEncryptedSnapshot } from './atRest';
+import { currentDek } from './atRestSession';
 
 /**
  * Local persistence for the SQLite database.
@@ -148,6 +150,23 @@ function asSqliteBytes(bytes: Uint8Array | null): Uint8Array | null {
     return null;
   }
   return bytes;
+}
+
+/**
+ * Opens stored snapshot bytes: decrypts an at-rest envelope, returns legacy
+ * plaintext untouched.
+ *
+ * Throws - never returns null - when the bytes are ours but cannot be opened
+ * in this session. A null here would boot an empty engine, and the next
+ * autosave would write it over the only copy of the clinic's database.
+ */
+async function openSnapshotBytes(bytes: Uint8Array): Promise<Uint8Array> {
+  if (!isEncryptedSnapshot(bytes)) return bytes; // legacy plaintext until the migration runs
+  const dek = currentDek();
+  if (!dek) throw new AtRestLockedError();
+  const plain = await decryptSnapshot(bytes, dek);
+  if (!plain) throw new Error('The database could not be decrypted with this account.');
+  return plain;
 }
 
 /** True when running inside the Tauri desktop shell. */
@@ -388,6 +407,7 @@ export async function loadSnapshot(): Promise<Uint8Array | null> {
      * genuinely new install (no file) or an unreadable file that does not
      * exist yet.
      */
+    let stored: Uint8Array | null = null;
     try {
       const b64 = await tauri.db_read_bytes();
       /* An EMPTY file holds nothing to protect. SQLite leaves the file at 0
@@ -395,8 +415,7 @@ export async function loadSnapshot(): Promise<Uint8Array | null> {
          that failed before saving would otherwise make every later boot
          refuse - unbootable forever, with no restore UI reachable. */
       if (!b64) return null;
-      const bytes = asSqliteBytes(b64decode(b64));
-      if (bytes) return bytes;
+      stored = b64decode(b64);
     } catch (err) {
       if (!info.existed) return null;
       throw new Error(
@@ -406,6 +425,11 @@ export async function loadSnapshot(): Promise<Uint8Array | null> {
         { cause: err },
       );
     }
+    // Outside the catch: a locked or undecryptable file is not a read error,
+    // and folding it in would tell the user to restore a backup when all they
+    // need is to sign in.
+    const bytes = asSqliteBytes(await openSnapshotBytes(stored));
+    if (bytes) return bytes;
     if (!info.existed) return null;
     throw new Error(
       `The database at ${info.path} exists but is not a readable SQLite database. The app ` +
@@ -413,22 +437,34 @@ export async function loadSnapshot(): Promise<Uint8Array | null> {
         'restore a backup, then retry.',
     );
   }
+
+  let raw: string | null = null;
+  let fromIdb = false;
   try {
-    let raw = await readIdbSnapshot();
-    let fromIdb = raw !== null;
+    raw = await readIdbSnapshot();
+    fromIdb = raw !== null;
     if (raw === null) raw = ls()?.getItem(SNAPSHOT_KEY) ?? null;
-    if (!raw) return null;
-    if (!raw.startsWith(MAGIC + ':')) {
-      console.warn('[db] snapshot header mismatch — starting from empty database');
-      if (fromIdb) await idbRequest('readwrite', (s) => s.delete(IDB_KEY) as IDBRequest).catch(() => null);
-      else lsRemove(SNAPSHOT_KEY);
-      return null;
-    }
-    return asSqliteBytes(b64decode(raw.slice(MAGIC.length + 1)));
   } catch (err) {
     console.error('[db] failed to load snapshot — starting from empty database', err);
     return null;
   }
+  if (!raw) return null;
+  if (!raw.startsWith(MAGIC + ':')) {
+    console.warn('[db] snapshot header mismatch — starting from empty database');
+    if (fromIdb) await idbRequest('readwrite', (s) => s.delete(IDB_KEY) as IDBRequest).catch(() => null);
+    else lsRemove(SNAPSHOT_KEY);
+    return null;
+  }
+  let decoded: Uint8Array;
+  try {
+    decoded = b64decode(raw.slice(MAGIC.length + 1));
+  } catch (err) {
+    console.error('[db] failed to load snapshot — starting from empty database', err);
+    return null;
+  }
+  // Outside the catch, for the same reason as the desktop branch: locked is
+  // not "no snapshot", it is "cannot look yet".
+  return asSqliteBytes(await openSnapshotBytes(decoded));
 }
 
 /**
@@ -551,6 +587,11 @@ function withIpcTimeout<T>(promise: Promise<T>, label: string): Promise<T> {
 }
 
 async function saveSnapshotNow(engine: SqliteEngine, opts: { force?: boolean } = {}): Promise<boolean> {
+  /* Locked is not a storage failure: there is no key to seal with, so the only
+     thing this save could write is the plaintext database. Refuse loudly
+     instead of returning a `false` that reads like a quota problem. */
+  const dek = currentDek();
+  if (!dek) throw new AtRestLockedError();
   if (!opts.force) {
     const wait = backoffDelay(saveFailures) - (Date.now() - lastSaveAttemptAt);
     if (saveFailures > 0 && wait > 0) return false;
@@ -560,12 +601,14 @@ async function saveSnapshotNow(engine: SqliteEngine, opts: { force?: boolean } =
     // engine.export() re-asserts PRAGMA foreign_keys itself (see SqliteEngine.export)
     const bytes = engine.export();
     lastSnapshotBytes = bytes.length;
+    // At rest the file is always the envelope: magic ‖ IV ‖ ciphertext.
+    const sealed = await encryptSnapshot(bytes, dek);
     if (isDesktop()) {
       try {
         const tauri = await desktopDb();
         // A hung IPC would otherwise block every later save for good.
         const res = await withIpcTimeout(
-          tauri.db_save_bytes({ bytesB64: b64encode(bytes) }),
+          tauri.db_save_bytes({ bytesB64: b64encode(sealed) }),
           'Saving the database',
         );
         lastBackend = 'desktop';
@@ -581,7 +624,7 @@ async function saveSnapshotNow(engine: SqliteEngine, opts: { force?: boolean } =
       }
     }
 
-    const encoded = MAGIC + ':' + b64encode(bytes);
+    const encoded = MAGIC + ':' + b64encode(sealed);
     let stored = false;
     let idbError: unknown = null;
     try {
@@ -795,13 +838,25 @@ function installLifecycleHooks(): void {
           // IndexedDB first (it holds any realistic size); the localStorage
           // write stays as the synchronous fallback for engines that tear the
           // page down before an async store transaction settles.
-          void writeIdbSnapshot(MAGIC + ':' + b64encode(bytes)).catch(() => {
-            try {
-              localStorage.setItem(SNAPSHOT_KEY, MAGIC + ':' + b64encode(bytes));
-              localStorage.setItem(DIRTY_KEY, 'false');
-            } catch { /* best effort */ }
-          });
-          lsSet(DIRTY_KEY, 'false');
+          //
+          // Sealed like every other write: a locked page has no key, so there
+          // is nothing safe to write and the encrypted snapshot already on
+          // disk stays untouched.
+          const dek = currentDek();
+          if (dek) {
+            void encryptSnapshot(bytes, dek)
+              .then((sealed) => {
+                const encoded = MAGIC + ':' + b64encode(sealed);
+                return writeIdbSnapshot(encoded).catch(() => {
+                  try {
+                    localStorage.setItem(SNAPSHOT_KEY, encoded);
+                    localStorage.setItem(DIRTY_KEY, 'false');
+                  } catch { /* best effort */ }
+                });
+              })
+              .catch(() => { /* best effort */ });
+            lsSet(DIRTY_KEY, 'false');
+          }
         }
       } catch { /* best effort */ }
     }
