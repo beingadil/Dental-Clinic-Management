@@ -72,7 +72,11 @@ receipt / job slip.
    - migrate the existing plaintext file;
    - remove auto-login / session restore (a consequence the user accepted:
      a forgotten password means no data access).
-2. **App-data directory ACL** (Phase 4's last small item).
+2. ~~App-data directory ACL~~ - **DONE**: `src-tauri/src/dir_guard.rs` replaces
+   the inherited ACL of the app data directory (database, sealed keys, staged
+   installer) with one naming only the current user, SYSTEM and
+   Administrators; applied before anything is written there, with a unit test
+   that reads the result back with `icacls`.
 3. **CI wiring** - the `workflow` scope is now granted on the main developer
    machine and the manifest-verifier cache-buster fix is pushed (`ed6ca85`).
    The other prepared `ci.yml` change (golden print test, `audit:inline-bg`,

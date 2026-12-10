@@ -11,6 +11,7 @@ use tauri_plugin_opener::OpenerExt;
 #[cfg(windows)]
 pub mod pdf_save;
 pub mod file_export;
+pub mod dir_guard;
 mod app_patch;
 pub mod jarvis_ai;
 pub use app_patch::apply_app_patch;
@@ -128,6 +129,10 @@ fn resolve_db_path(app: &AppHandle) -> Result<PathBuf, String> {
         .app_data_dir()
         .map_err(|e| format!("cannot resolve app data dir: {e}"))?;
     fs::create_dir_all(&dir).map_err(|e| format!("cannot create app data dir: {e}"))?;
+    /* The database, the sealed provider keys and the staged installer live
+       here: replace the inherited ACL with one that names only this user
+       (plus SYSTEM and Administrators) before anything is written into it. */
+    dir_guard::harden_private_dir(&dir)?;
     Ok(dir.join("dental_solutions.sqlite"))
 }
 
