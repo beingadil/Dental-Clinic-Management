@@ -95,7 +95,10 @@ export const SettingsView: React.FC = () => {
     { id: 'account', label: 'My Account & Security', icon: User, group: 'Account & Access', allowed: true },
     { id: 'preferences', label: 'Application Defaults', icon: Sliders, group: 'Account & Access', allowed: true },
     { id: 'audit', label: 'Jarvis Audit', icon: Activity, group: 'Account & Access', allowed: true },
-    { id: 'jarvis', label: 'Jarvis AI', icon: Bot, group: 'Account & Access', allowed: true },
+    /* Not `true`: this tab edits the machine-wide AI provider keys and voice
+     settings, so it follows the preferences permission like every other
+     system-wide setting instead of being open to every role. */
+  { id: 'jarvis', label: 'Jarvis AI', icon: Bot, group: 'Account & Access', allowed: may('prefs:edit') },
     { id: 'security', label: 'Module Security', icon: ShieldCheck, group: 'Account & Access', allowed: may('users:manage') },
     { id: 'backup', label: 'Database & Backup', icon: Database, group: 'Data & System', allowed: may('backup:restore') },
     { id: 'testing', label: 'System Reset', icon: Trash2, group: 'Data & System', allowed: may('data:wipe') },
