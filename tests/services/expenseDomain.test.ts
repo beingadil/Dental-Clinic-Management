@@ -60,6 +60,7 @@ import {
   collectedByMonth,
   profitByMonth,
   materializeRecurring,
+  groupPaymentVouchers,
 } from '../../src/services/expenseDomain';
 
 beforeEach(() => {
@@ -115,6 +116,25 @@ describe('expense register', () => {
     expect(store.expenses.map((e) => e.id)).toContain(linked.id);
   });
 
+  it('keeps who was paid and carries it onto monthly repeats', () => {
+    const origin = saveExpense(
+      expense({ date: '2026-08-15', recurring: 'monthly', paidTo: '  Zirconia Traders  ' }),
+      'T',
+    );
+    expect(origin.paidTo).toBe('Zirconia Traders');
+    materializeRecurring(store.expenses, new Date(2026, 9, 20));
+    const repeats = store.expenses.filter((e: any) => e.recurringFromId === origin.id);
+    expect(repeats.length).toBeGreaterThan(0);
+    expect(repeats.every((e: any) => e.paidTo === 'Zirconia Traders')).toBe(true);
+  });
+
+  it('names the partner as the payee of a commission expense', () => {
+    const row = recordCommissionExpense({
+      payoutId: 'cp-2', amount: 500, date: '2026-10-31', partnerName: 'Imran', periodLabel: 'Oct 2026',
+    })!;
+    expect(row.paidTo).toBe('Imran');
+  });
+
   it('writes one commission expense per payout and updates it on a top-up', () => {
     const first = recordCommissionExpense({
       payoutId: 'cp-9', amount: 1000, date: '2026-10-31', partnerName: 'Imran', periodLabel: 'Oct 2026',
@@ -159,6 +179,30 @@ describe('expense reporting', () => {
     expect(profitByMonth(store.expenses, collected)).toEqual([
       { month: '2026-10', collected: 1000, expenses: 300, profit: 700 },
     ]);
+  });
+
+  it('groups a multi-invoice voucher into ONE cash-book line', () => {
+    const rows = groupPaymentVouchers([
+      { id: 'p1', amount: 4000, payment_number: 'PV-0007', payment_date: '2026-10-03', payment_method: 'bank', invoice_number: 'INV-0001', lab_id: 'lab-1', lab_name: 'Bright Smiles' },
+      { id: 'p2', amount: 6000, payment_number: 'PV-0007', payment_date: '2026-10-03', payment_method: 'bank', invoice_number: 'INV-0002', lab_id: 'lab-1', lab_name: 'Bright Smiles' },
+      /* A 0/0 memo is not cash and never gets a line. */
+      { id: 'p3', amount: 0, payment_number: 'PV-0008', payment_date: '2026-10-03', payment_method: 'advance', payment_type: 'advance_allocation', lab_id: 'lab-1' },
+    ]);
+    expect(rows).toHaveLength(1);
+    expect(rows[0].voucher).toBe('PV-0007');
+    expect(rows[0].inAmt).toBe(10000);
+    expect(rows[0].narration).toContain('2 invoices');
+    expect(rows[0].narration).toContain('INV-0001');
+  });
+
+  it('does not merge different vouchers or different clinics', () => {
+    const rows = groupPaymentVouchers([
+      { id: 'p1', amount: 100, payment_number: 'PV-1', payment_date: '2026-10-03', payment_method: 'cash', lab_id: 'lab-1' },
+      { id: 'p2', amount: 200, payment_number: 'PV-2', payment_date: '2026-10-03', payment_method: 'cash', lab_id: 'lab-1' },
+      { id: 'p3', amount: 300, payment_number: 'PV-1', payment_date: '2026-10-03', payment_method: 'cash', lab_id: 'lab-2' },
+    ]);
+    expect(rows).toHaveLength(3);
+    expect(rows.reduce((s, r) => s + r.inAmt, 0)).toBe(600);
   });
 
   it('materialises each monthly repeat exactly once', () => {

@@ -57,6 +57,12 @@ tmp/
 
 # Playwright E2E artifacts (HTML report + traces regenerated on each run)
 test-results/
+
+# Hercules run evidence (screenshots, run.json, junit.xml) - machine-specific
+# and large. Cases and config under .hercules/ stay tracked.
+.hercules/runs/
+.hercules/serve/
+hercules-report/
 playwright-report/
 
 # Local contrast-audit report (scripts/contrast-audit.mjs). CI writes its own

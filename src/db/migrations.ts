@@ -1997,6 +1997,25 @@ export const MIGRATION_037_OWNERSHIP_HISTORY: Migration = {
   ],
 };
 
+/**
+ * 038 - who an expense was paid to.
+ *
+ * The register knew what a cost was for (category, description) and never who
+ * received the money - so a cash book row said "Materials" where a cheque
+ * would say the supplier, and a salary row could not name the employee. One
+ * optional free-text column: every existing row stays valid with no value,
+ * and the voucher form, the reports, the PDFs and the Excel export all read
+ * it from here.
+ */
+export const MIGRATION_038_EXPENSE_PAID_TO: Migration = {
+  version: 38,
+  name: 'expense_paid_to',
+  statements: [
+    `ALTER TABLE expenses ADD COLUMN paid_to TEXT`,
+    `INSERT OR REPLACE INTO app_meta (key, value) VALUES ('schema_version', '38')`,
+  ],
+};
+
 export const MIGRATIONS: Migration[] = [  MIGRATION_001_INITIAL_SCHEMA,
   MIGRATION_002_PRAGMAS_AND_FTS,
   MIGRATION_003_DEMO_FIXTURES,
@@ -2034,6 +2053,7 @@ export const MIGRATIONS: Migration[] = [  MIGRATION_001_INITIAL_SCHEMA,
   MIGRATION_035_INVOICE_PROCEDURE,
   MIGRATION_036_EXPENSES,
   MIGRATION_037_OWNERSHIP_HISTORY,
+  MIGRATION_038_EXPENSE_PAID_TO,
 ];
 
 /**

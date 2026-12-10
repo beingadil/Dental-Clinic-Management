@@ -1,0 +1,18 @@
+{
+  "id": "sign-in",
+  "title": "Operator signs in to Dental Solutions",
+  "environment": { "base_url": "http://localhost:3000" },
+  "test_data": {
+    "user": "admin",
+    "password": { "secret": "APP_TEST_PASSWORD" }
+  },
+  "steps": [
+    { "action": "Open \"/\"" },
+    { "action": "Fill \"{{user}}\" in \"Username\"" },
+    { "action": "Fill \"{{password}}\" in \"Password\"" },
+    {
+      "action": "Click the \"Sign in\" button",
+      "expected": "I should see the dashboard with the main navigation"
+    }
+  ]
+}

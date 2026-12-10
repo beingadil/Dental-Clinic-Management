@@ -41,6 +41,8 @@ export interface ExpenseInput {
   notes?: string | null;
   receiptName?: string | null;
   receiptUrl?: string | null;
+  /** Who received the money: supplier, employee, partner, landlord. */
+  paidTo?: string | null;
   recurring?: 'none' | 'monthly';
   commissionPayoutId?: string | null;
 }
@@ -68,6 +70,7 @@ const snapshot = (e: Expense) => ({
   amount: e.amount,
   clinic_id: e.clinicId ?? null,
   payment_method: e.paymentMethod ?? null,
+  paid_to: e.paidTo ?? null,
   recurring: e.recurring,
 });
 
@@ -126,6 +129,7 @@ export const saveExpense = (input: ExpenseInput, actor = 'System'): Expense => {
       notes: input.notes?.trim() || null,
       receiptName: input.receiptName ?? null,
       receiptUrl: input.receiptUrl ?? null,
+      paidTo: input.paidTo?.trim() || null,
       recurring: input.recurring ?? before.recurring,
     });
     if (!after) throw new Error('The expense could not be updated.');
@@ -144,6 +148,7 @@ export const saveExpense = (input: ExpenseInput, actor = 'System'): Expense => {
           clinicId: after.clinicId,
           clinicName: after.clinicName,
           notes: after.notes,
+          paidTo: after.paidTo,
         });
       }
     }
@@ -163,6 +168,7 @@ export const saveExpense = (input: ExpenseInput, actor = 'System'): Expense => {
     notes: input.notes?.trim() || null,
     receiptName: input.receiptName ?? null,
     receiptUrl: input.receiptUrl ?? null,
+    paidTo: input.paidTo?.trim() || null,
     recurring: input.recurring ?? 'none',
     commissionPayoutId: input.commissionPayoutId ?? null,
     createdBy: actor,
@@ -222,6 +228,7 @@ export const recordCommissionExpense = (input: {
       description: `Commission payout · ${input.partnerName} · ${input.periodLabel}`,
       amount: input.amount,
       paymentMethod: 'cash',
+      paidTo: input.partnerName,
       commissionPayoutId: input.payoutId,
       createdBy: input.actor ?? 'System',
     });
@@ -242,6 +249,101 @@ export const removeCommissionExpense = (payoutId: string, actor = 'System'): voi
   } catch {
     /* see recordCommissionExpense */
   }
+};
+
+/** The payment fields the cash book groups vouchers by (a PaymentRecord fits). */
+export interface PaymentVoucherLike {
+  id: string;
+  amount?: number;
+  payment_number?: string | null;
+  payment_date?: string | null;
+  payment_method?: string | null;
+  payment_type?: string | null;
+  reference_number?: string | null;
+  notes?: string | null;
+  invoice_number?: string | null;
+  lab_id?: string | null;
+  lab_name?: string | null;
+}
+
+export interface CashVoucherRow {
+  id: string;
+  date: string;
+  voucher: string;
+  party: string;
+  narration: string;
+  inAmt: number;
+  outAmt: number;
+}
+
+/**
+ * One row per payment voucher.
+ *
+ * A receipt that settles several invoices is stored as one payment record PER
+ * invoice allocation, all sharing the voucher number - written straight out,
+ * the cash book showed the same cheque three times with a third of its amount
+ * each. This groups them back into the physical voucher: summed amount, the
+ * invoices it covered, and one narration.
+ *
+ * The group key is the voucher plus the fields that describe the same receipt
+ * (clinic, day, method, reference). Advance allocations are 0/0 memos and are
+ * skipped. Fallback numbers for records without a stored voucher could collide
+ * across two same-day payments of one clinic and one method; they then show as
+ * one line, but the total and the running balance stay exactly right.
+ */
+export const groupPaymentVouchers = (payments: PaymentVoucherLike[]): CashVoucherRow[] => {
+  const vouchers = new Map<string, {
+    id: string; date: string; voucher: string; party: string;
+    methods: Set<string>; refs: Set<string>; notes: Set<string>;
+    invoiceNumbers: Set<string>; inAmt: number;
+  }>();
+  for (const p of payments) {
+    const method = String(p.payment_method || '');
+    const kind = String(p.payment_type || '');
+    if (method === 'advance' || kind === 'advance_allocation') continue; // 0/0 memo
+    const voucher = p.payment_number || `PAY-${String(p.id).slice(-4).toUpperCase()}`;
+    const date = String(p.payment_date || '').slice(0, 10);
+    const reference = String(p.reference_number || '');
+    const key = [voucher, p.lab_id || '', date, method, reference].join('|');
+    const entry = vouchers.get(key) ?? {
+      id: `pay-${voucher}-${date}-${vouchers.size}`,
+      date,
+      voucher,
+      party: p.lab_name || 'Clinic',
+      methods: new Set<string>(),
+      refs: new Set<string>(),
+      notes: new Set<string>(),
+      invoiceNumbers: new Set<string>(),
+      inAmt: 0,
+    };
+    if (method) entry.methods.add(method.toUpperCase());
+    if (reference) entry.refs.add(reference);
+    if (p.notes) entry.notes.add(String(p.notes));
+    if (p.invoice_number) entry.invoiceNumbers.add(String(p.invoice_number));
+    entry.inAmt += p.amount || 0;
+    vouchers.set(key, entry);
+  }
+  return [...vouchers.values()].map((v) => {
+    const covered = [...v.invoiceNumbers];
+    const invoiceText =
+      covered.length > 1
+        ? `${covered.length} invoices${covered.length <= 4 ? ` (${covered.join(', ')})` : ''}`
+        : covered[0] || '';
+    return {
+      id: v.id,
+      date: v.date,
+      voucher: v.voucher,
+      party: v.party,
+      narration: [
+        [...v.methods].join('/'),
+        [...v.refs].join(', '),
+        [...v.notes].join(' | '),
+        invoiceText ? `for ${invoiceText}` : '',
+      ].filter(Boolean).join(' | ') || 'Payment received',
+      inAmt: v.inAmt,
+      outAmt: 0,
+    };
+  });
 };
 
 export interface ExpenseMonthSummary {
@@ -371,6 +473,7 @@ export const materializeRecurring = (expenses: Expense[], today = new Date()): E
           clinicId: origin.clinicId,
           clinicName: origin.clinicName,
           notes: origin.notes,
+          paidTo: origin.paidTo,
           recurring: 'none',
           recurringFromId: origin.id,
           createdBy: origin.createdBy || 'System',

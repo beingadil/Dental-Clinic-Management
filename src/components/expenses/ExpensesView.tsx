@@ -9,6 +9,7 @@ import {
   collectedByMonth,
   deleteExpense,
   expenseSummaryByMonth,
+  groupPaymentVouchers,
   loadExpenseCategories,
   loadExpenses,
   materializeRecurring,
@@ -58,6 +59,8 @@ interface ExpenseForm {
   amount: string;
   paymentMethod: string;
   clinicId: string;
+  /** Who received the money (migration 038). */
+  paidTo: string;
   notes: string;
   receiptName: string;
   receiptUrl: string;
@@ -71,6 +74,7 @@ const blankForm = (): ExpenseForm => ({
   amount: '',
   paymentMethod: 'cash',
   clinicId: '',
+  paidTo: '',
   notes: '',
   receiptName: '',
   receiptUrl: '',
@@ -187,20 +191,9 @@ export const ExpensesView: React.FC = () => {
      the "Previous Balance" line a cash book starts with. */
   const cashLedger = useMemo(() => {
     const rows: { id: string; date: string; voucher: string; party: string; narration: string; inAmt: number; outAmt: number }[] = [];
-    for (const p of collectAllPayments(invoices)) {
-      const method = String((p as any).payment_method || '');
-      const kind = String((p as any).payment_type || '');
-      if (method === 'advance' || kind === 'advance_allocation') continue; // 0/0 memo
-      rows.push({
-        id: `pay-${p.id}`,
-        date: String((p as any).payment_date || '').slice(0, 10),
-        voucher: (p as any).payment_number || `PAY-${String(p.id).slice(-4).toUpperCase()}`,
-        party: (p as any).lab_name || 'Clinic',
-        narration: [method.toUpperCase(), (p as any).reference_number, (p as any).notes].filter(Boolean).join(' | ') || 'Payment received',
-        inAmt: p.amount || 0,
-        outAmt: 0,
-      });
-    }
+    /* One voucher = one line: the grouping (and its reasoning) lives in
+       expenseDomain.groupPaymentVouchers, where it is tested. */
+    for (const voucherRow of groupPaymentVouchers(collectAllPayments(invoices))) rows.push(voucherRow);
     for (const a of advancePayments || []) {
       rows.push({
         id: `adv-${a.id}`,
@@ -229,7 +222,7 @@ export const ExpensesView: React.FC = () => {
         id: `exp-${e.id}`,
         date: (e.date || '').slice(0, 10),
         voucher: `EXP-${e.id.slice(-6).toUpperCase()}`,
-        party: e.categoryName || 'Expense',
+        party: e.paidTo || e.categoryName || 'Expense',
         narration: [e.description, e.clinicName, e.notes].filter(Boolean).join(' | '),
         inAmt: 0,
         outAmt: e.amount,
@@ -305,6 +298,7 @@ export const ExpensesView: React.FC = () => {
       amount: String(expense.amount),
       paymentMethod: expense.paymentMethod ?? 'cash',
       clinicId: expense.clinicId ?? '',
+      paidTo: expense.paidTo ?? '',
       notes: expense.notes ?? '',
       receiptName: expense.receiptName ?? '',
       receiptUrl: expense.receiptUrl ?? '',
@@ -329,6 +323,7 @@ export const ExpensesView: React.FC = () => {
           paymentMethod: form.paymentMethod,
           clinicId: clinic?.id ?? null,
           clinicName: clinic?.name ?? null,
+          paidTo: form.paidTo || null,
           notes: form.notes,
           receiptName: form.receiptName || null,
           receiptUrl: form.receiptUrl || null,
@@ -377,7 +372,7 @@ export const ExpensesView: React.FC = () => {
       [{ value: 'All amounts in PKR' }],
       [{ value: '' }],
     ];
-    const header = ['Date', 'Category', 'Expense', 'Clinic', 'Method', 'Amount', 'Note', 'Receipt'];
+    const header = ['Date', 'Category', 'Expense', 'Clinic', 'Paid to', 'Method', 'Amount', 'Note', 'Receipt'];
     const sheet: XlsxSheet = {
       name: 'Expenses',
       rows: [
@@ -388,6 +383,7 @@ export const ExpensesView: React.FC = () => {
           { value: e.categoryName || 'Uncategorised' },
           { value: e.description },
           { value: e.clinicName || 'Lab-wide' },
+          { value: e.paidTo || '' },
           { value: e.paymentMethod || '' },
           { value: e.amount, style: XL.money },
           { value: e.notes || '' },
@@ -395,12 +391,12 @@ export const ExpensesView: React.FC = () => {
         ]),
         [
           { value: 'TOTAL', style: XL.totalLabel },
-          { value: '' }, { value: '' }, { value: '' }, { value: '' },
+          { value: '' }, { value: '' }, { value: '' }, { value: '' }, { value: '' },
           { value: filteredTotal, style: XL.totalMoney },
           { value: '' }, { value: '' },
         ],
       ],
-      widths: [12, 16, 40, 24, 10, 14, 30, 20],
+      widths: [12, 16, 40, 24, 22, 10, 14, 30, 20],
       freezeRows: titleRows.length + 1,
     };
     const summarySheet: XlsxSheet = {
@@ -484,7 +480,7 @@ export const ExpensesView: React.FC = () => {
                 date: e.date,
                 voucher: e.id.slice(-6).toUpperCase(),
                 head: e.categoryName || 'Uncategorised',
-                description: e.description,
+                description: e.paidTo ? `${e.description} (paid to ${e.paidTo})` : e.description,
                 method: e.paymentMethod || '',
                 amount: e.amount,
                 running,
@@ -502,6 +498,106 @@ export const ExpensesView: React.FC = () => {
             );
     const name = reportTab === 'cash' ? 'Cash-Book' : reportTab === 'expense' ? 'Expense-Report' : 'Profit-Report';
     await downloadPdf(`${name}-${todayISO()}.pdf`, result.pdf, name.replace('-', ' '));
+  };
+
+  /* Each report exports ITSELF, not the register: the workbook of the tab the
+     operator is reading, with the same window the table and the PDF use.
+     The register's own export stays on the Record Entry tab. */
+  const exportReportExcel = async () => {
+    const name = reportTab === 'cash' ? 'Cash-Book' : reportTab === 'expense' ? 'Expense-Report' : 'Profit-Report';
+    const titleRows: XlsxCell[][] = [
+      [{ value: name.replace('-', ' '), style: XL.totalLabel }],
+      [{ value: `Window: ${reportFrom || 'beginning'} → ${reportTo || 'today'}` }],
+      [{ value: 'All amounts in PKR' }],
+      [{ value: '' }],
+    ];
+    let sheet: XlsxSheet;
+    if (reportTab === 'cash') {
+      sheet = {
+        name: 'Cash Book',
+        rows: [
+          ...titleRows,
+          ['Date', 'Voucher ID', 'Party', 'Narration', 'IN', 'OUT', 'Balance'].map((value) => ({ value, style: XL.header })),
+          [
+            { value: 'Previous Balance', style: XL.totalLabel },
+            { value: '' }, { value: '' }, { value: '' }, { value: '' }, { value: '' },
+            { value: openingBalance, style: XL.money },
+          ],
+          ...cashRows.map((r) => [
+            { value: dayLabel(r.date) },
+            { value: r.voucher },
+            { value: r.party },
+            { value: r.narration },
+            { value: r.inAmt, style: XL.money },
+            { value: r.outAmt, style: XL.money },
+            { value: r.balance, style: XL.money },
+          ]),
+          [
+            { value: `TOTAL (${cashRows.length})`, style: XL.totalLabel },
+            { value: '' }, { value: '' }, { value: '' },
+            { value: cashIn, style: XL.totalMoney },
+            { value: cashOut, style: XL.totalMoney },
+            { value: '' },
+          ],
+        ],
+        widths: [12, 18, 26, 50, 14, 14, 14],
+        freezeRows: titleRows.length + 1,
+      };
+    } else if (reportTab === 'expense') {
+      sheet = {
+        name: 'Expense Report',
+        rows: [
+          ...titleRows,
+          ['Date', 'Voucher', 'Head', 'Expense', 'Paid to', 'Method', 'Amount', 'Running'].map((value) => ({ value, style: XL.header })),
+          ...ledgerRows.map(({ expense: e, running }) => [
+            { value: e.date },
+            { value: e.id.slice(-6).toUpperCase() },
+            { value: e.categoryName || 'Uncategorised' },
+            { value: e.description },
+            { value: e.paidTo || '' },
+            { value: e.paymentMethod || '' },
+            { value: e.amount, style: XL.money },
+            { value: running, style: XL.money },
+          ]),
+          [
+            { value: `TOTAL (${ledgerRows.length})`, style: XL.totalLabel },
+            { value: '' }, { value: '' }, { value: '' }, { value: '' }, { value: '' },
+            { value: reportTotal, style: XL.totalMoney },
+            { value: reportTotal, style: XL.totalMoney },
+          ],
+        ],
+        widths: [12, 12, 18, 40, 22, 10, 14, 14],
+        freezeRows: titleRows.length + 1,
+      };
+    } else {
+      sheet = {
+        name: 'Profit Report',
+        rows: [
+          ...titleRows,
+          ['Month', 'Collected', 'Expenses', 'Profit'].map((value) => ({ value, style: XL.header })),
+          ...profitRows.map((r) => [
+            { value: monthLabel(r.month) },
+            { value: r.collected, style: XL.money },
+            { value: r.expenses, style: XL.money },
+            { value: r.profit, style: XL.money },
+          ]),
+          [
+            { value: 'TOTAL', style: XL.totalLabel },
+            { value: profitRows.reduce((s, r) => s + r.collected, 0), style: XL.totalMoney },
+            { value: profitRows.reduce((s, r) => s + r.expenses, 0), style: XL.totalMoney },
+            { value: profitRows.reduce((s, r) => s + r.profit, 0), style: XL.totalMoney },
+          ],
+        ],
+        widths: [16, 16, 16, 16],
+        freezeRows: titleRows.length + 1,
+      };
+    }
+    const bytes = buildXlsx([sheet]);
+    await saveFile(`${name}-${todayISO()}.xlsx`, bytes, {
+      extension: 'xlsx',
+      mimeType: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
+      dialogTitle: `Save ${name.replace('-', ' ')}`,
+    });
   };
 
   const columns: DataTableColumn<Expense>[] = [
@@ -530,7 +626,8 @@ export const ExpensesView: React.FC = () => {
         <div className="min-w-0">
           <div className="truncate text-[12px] font-semibold text-ds-ink">{e.description}</div>
           <div className="truncate text-[10.5px] text-ds-muted">
-            {e.clinicName ? e.clinicName : 'Lab-wide'}
+            {e.paidTo ? `Paid to ${e.paidTo}` : e.clinicName ? e.clinicName : 'Lab-wide'}
+            {e.paidTo && e.clinicName ? ` · ${e.clinicName}` : ''}
             {e.notes ? ` · ${e.notes}` : ''}
             {e.commissionPayoutId ? ' · from commission payout' : ''}
           </div>
@@ -618,8 +715,8 @@ export const ExpensesView: React.FC = () => {
               </button>
             </>
           ) : (
-            <button type="button" onClick={exportExcel} className="ds-glass-pill text-xs">
-              Export to Excel
+            <button type="button" onClick={() => void exportReportExcel()} className="ds-glass-pill text-xs">
+              Export report to Excel
             </button>
           )
         }
@@ -830,7 +927,8 @@ export const ExpensesView: React.FC = () => {
                       <div className="min-w-0">
                         <div className="truncate font-semibold text-ds-ink">{e.description}</div>
                         <div className="truncate text-[10.5px] text-ds-muted">
-                          {e.clinicName || 'Lab-wide'}
+                          {e.paidTo ? `Paid to ${e.paidTo}` : e.clinicName || 'Lab-wide'}
+                          {e.paidTo && e.clinicName ? ` · ${e.clinicName}` : ''}
                           {e.notes ? ` · ${e.notes}` : ''}
                           {e.commissionPayoutId ? ' · from commission payout' : ''}
                         </div>
@@ -1044,19 +1142,31 @@ export const ExpensesView: React.FC = () => {
               )}
             </Field>
           </div>
-          <Field label="Clinic" hint="Optional. Tagging a clinic posts the cost to that clinic's ledger; leave it empty for a lab-wide cost.">
-            {(control) => (
-              <GlassSelect
-                triggerId={control.id}
-                value={form.clinicId}
-                onChange={(clinicId) => setForm({ ...form, clinicId })}
-                ariaLabel="Clinic"
-                searchable
-                className="h-9 w-full px-3 text-xs font-semibold text-ds-ink"
-                options={[{ value: '', label: 'Lab-wide (no clinic)' }, ...labs.map((l) => ({ value: l.id, label: l.name }))]}
-              />
-            )}
-          </Field>
+          <div className="grid gap-3 sm:grid-cols-2">
+            <Field label="Paid to" hint="Optional. Who received the money: supplier, employee, partner, landlord.">
+              {(control) => (
+                <input
+                  {...control}
+                  value={form.paidTo}
+                  onChange={(event) => setForm({ ...form, paidTo: event.target.value })}
+                  placeholder="e.g. Zirconia Traders, Ali Raza (tech)"
+                />
+              )}
+            </Field>
+            <Field label="Clinic" hint="Optional. Tagging a clinic posts the cost to that clinic's ledger; leave it empty for a lab-wide cost.">
+              {(control) => (
+                <GlassSelect
+                  triggerId={control.id}
+                  value={form.clinicId}
+                  onChange={(clinicId) => setForm({ ...form, clinicId })}
+                  ariaLabel="Clinic"
+                  searchable
+                  className="h-9 w-full px-3 text-xs font-semibold text-ds-ink"
+                  options={[{ value: '', label: 'Lab-wide (no clinic)' }, ...labs.map((l) => ({ value: l.id, label: l.name }))]}
+                />
+              )}
+            </Field>
+          </div>
           <Field label="Note">
             {(control) => (
               <input

@@ -73,17 +73,21 @@ receipt / job slip.
    - remove auto-login / session restore (a consequence the user accepted:
      a forgotten password means no data access).
 2. **App-data directory ACL** (Phase 4's last small item).
-3. **CI wiring** - blocked: needs `gh auth refresh -s workflow`. The prepared
-   `ci.yml` change (golden print test, `audit:inline-bg`, full Playwright) is
-   uncommitted on the developer machine; once the token has the scope, commit
-   and push it.
-4. **Backup → restore → undo E2E spec** (the plan exists in the audit).
-5. **Expenses leftovers** - a "Paid to" party field on the voucher (needs a
-   migration), voucher-number grouping in the Cash Book, per-report Excel
-   export.
-6. **Hercules (testzeus-hercules)** - the repo is a QA agent, NOT an agent
-   skill (no SKILL.md). Decision needed: install as a tool, wrap it in a real
-   skill, or the user meant a different repo.
+3. **CI wiring** - the `workflow` scope is now granted on the main developer
+   machine and the manifest-verifier cache-buster fix is pushed (`ed6ca85`).
+   The other prepared `ci.yml` change (golden print test, `audit:inline-bg`,
+   full Playwright) still lives on the other laptop; bring it over and push it.
+4. ~~Backup → restore → undo E2E spec~~ - **DONE**: `e2e/backup-restore-undo.spec.ts`
+   exports a real backup, creates divergent data, restores, and undoes back.
+5. ~~Expenses leftovers~~ - **DONE**: `paid_to` on the voucher (migration 038;
+   form, register, reports, Cash Book party, PDFs, Excel; commission payouts
+   name the partner), one Cash Book line per voucher
+   (`groupPaymentVouchers`), and per-report Excel export.
+6. ~~Hercules~~ - **DECIDED & INSTALLED**: `testzeus-hercules` 2.0.3 as a `uv`
+   tool with Chromium, wrapped in the `hercules` agent skill
+   (`~/.agents/skills/hercules/SKILL.md`) and a smoke case in
+   `.hercules/cases/sign-in.json`. It still needs a model endpoint
+   (`hercules setup`: Ollama or an API key) before a run can execute.
 
 ## Decisions already made
 
@@ -97,9 +101,10 @@ receipt / job slip.
 
 ## Local-only (not on origin)
 
-- `.github/workflows/ci.yml` - the prepared CI change, uncommitted because the
-  GitHub token lacks the `workflow` scope.
-- `scripts/print_probe.mjs` - untracked helper, not yet decided.
+- Nothing on the main developer machine as of 2026-12-10: the manifest-verifier
+  `ci.yml` fix is pushed (`ed6ca85`), `scripts/print_probe.mjs` does not exist
+  here, and the backup/undo spec, the expenses work and the Hercules case are
+  committed.
 
 ## Gotchas for the next session
 

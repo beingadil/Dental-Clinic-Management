@@ -2129,6 +2129,8 @@ export interface ExpenseRow {
   notes?: string | null;
   receipt_name?: string | null;
   receipt_url?: string | null;
+  /** Who received the money (migration 038); null on older rows. */
+  paid_to?: string | null;
   recurring: string;
   recurring_from_id?: string | null;
   commission_payout_id?: string | null;
@@ -2150,6 +2152,7 @@ const expenseToDomain = (row: ExpenseRow) => ({
   notes: row.notes ?? null,
   receiptName: row.receipt_name ?? null,
   receiptUrl: row.receipt_url ?? null,
+  paidTo: row.paid_to ?? null,
   recurring: (row.recurring as 'none' | 'monthly') ?? 'none',
   recurringFromId: row.recurring_from_id ?? null,
   commissionPayoutId: row.commission_payout_id ?? null,
@@ -2256,12 +2259,12 @@ export const expensesRepo = {
     const id = e.id || genId('exp');
     requireEngine().run(
       `INSERT INTO expenses (id, expense_date, category_id, category_name, description, amount, payment_method,
-                             clinic_id, clinic_name, notes, receipt_name, receipt_url, recurring, recurring_from_id,
+                             clinic_id, clinic_name, notes, receipt_name, receipt_url, paid_to, recurring, recurring_from_id,
                              commission_payout_id, created_by, created_at, updated_at)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
       [id, e.date, e.categoryId ?? null, e.categoryName ?? null, e.description, e.amount,
        e.paymentMethod ?? null, e.clinicId ?? null, e.clinicName ?? null, e.notes ?? null,
-       e.receiptName ?? null, e.receiptUrl ?? null, e.recurring ?? 'none', e.recurringFromId ?? null,
+       e.receiptName ?? null, e.receiptUrl ?? null, e.paidTo ?? null, e.recurring ?? 'none', e.recurringFromId ?? null,
        e.commissionPayoutId ?? null, e.createdBy ?? null, e.createdAt ?? now(), now()],
     );
     return this.byId(id)!;
@@ -2271,7 +2274,7 @@ export const expensesRepo = {
       date: 'expense_date', categoryId: 'category_id', categoryName: 'category_name',
       description: 'description', amount: 'amount', paymentMethod: 'payment_method',
       clinicId: 'clinic_id', clinicName: 'clinic_name', notes: 'notes',
-      receiptName: 'receipt_name', receiptUrl: 'receipt_url', recurring: 'recurring',
+      receiptName: 'receipt_name', receiptUrl: 'receipt_url', paidTo: 'paid_to', recurring: 'recurring',
     };
     const sets: string[] = [];
     const values: any[] = [];
