@@ -197,6 +197,19 @@ export const hasLivePayment = (invoice: { payments?: unknown[] }): boolean =>
 /**
  * Validate that journal lines strictly balance (Sum of Debits === Sum of Credits)
  */
+/**
+ * The same check, ENFORCED. A journal that does not balance is a bug in the
+ * caller, and persisting it corrupts every balance computed from it later.
+ * The five journal builders call this; the editor UI keeps the boolean form
+ * because a journal is legitimately unbalanced while it is being edited.
+ */
+export const assertBalancedOrThrow = (lines: JournalLine[]): void => {
+  if (assertJournalBalanced(lines)) return;
+  const debit = lines.reduce((sum, l) => sum + (l.debit || 0), 0);
+  const credit = lines.reduce((sum, l) => sum + (l.credit || 0), 0);
+  throw new Error(`Unbalanced journal: debits ${debit} ≠ credits ${credit}`);
+};
+
 export const assertJournalBalanced = (lines: JournalLine[]): boolean => {
   const totalDebits = lines.reduce((sum, l) => sum + (l.debit || 0), 0);
   const totalCredits = lines.reduce((sum, l) => sum + (l.credit || 0), 0);
@@ -286,7 +299,7 @@ export const buildInvoiceJournal = (
     }
   ];
 
-  assertJournalBalanced(lines);
+  assertBalancedOrThrow(lines);
 
   return {
     id: generateId('jrn'),
@@ -346,18 +359,24 @@ export const buildPaymentJournal = (
   }
 
   // 3. Credit Customer Advances for unapplied excess remainder
-  if (unappliedAmount > 0) {
+  /* The money must land somewhere: whatever was received and not allocated to
+     an invoice is clinic advance credit, whether or not the caller remembered
+     to state the remainder. Passing 0 here with nothing allocated used to post
+     a cash debit with no credit at all (the imbalance the builder now refuses). */
+  const advanceCredit =
+    unappliedAmount > 0 ? unappliedAmount : Math.max(0, payment.amount - totalAllocated);
+  if (advanceCredit > 0) {
     lines.push({
       id: generateId('jline'),
       account_code: ACCOUNT_CODES.CUSTOMER_ADVANCES.code,
       account_name: ACCOUNT_CODES.CUSTOMER_ADVANCES.name,
       account_type: ACCOUNT_CODES.CUSTOMER_ADVANCES.type,
       debit: 0,
-      credit: unappliedAmount
+      credit: advanceCredit
     });
   }
 
-  assertJournalBalanced(lines);
+  assertBalancedOrThrow(lines);
 
   return {
     id: generateId('jrn'),
@@ -405,7 +424,7 @@ export const buildAdvanceDepositJournal = (
     }
   ];
 
-  assertJournalBalanced(lines);
+  assertBalancedOrThrow(lines);
 
   return {
     id: generateId('jrn'),
@@ -453,7 +472,7 @@ export const buildApplyAdvanceJournal = (
     }
   ];
 
-  assertJournalBalanced(lines);
+  assertBalancedOrThrow(lines);
 
   return {
     id: generateId('jrn'),
@@ -547,7 +566,7 @@ export const buildAdjustmentJournal = (
     ];
   }
 
-  assertJournalBalanced(lines);
+  assertBalancedOrThrow(lines);
 
   return {
     id: generateId('jrn'),
