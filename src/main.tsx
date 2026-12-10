@@ -7,6 +7,7 @@ import './components/print/printStyles.css';
 import { initializeDatabase } from './db';
 import { flushNow } from './db/persistence';
 import { initBackupScheduler } from './services/backupScheduler';
+import { loadExpenses, materializeRecurring } from './services/expenseDomain';
 import { applyStoredTheme } from './theme/theme';
 
 // Re-apply from the mirror at module scope, before createRoot paints. The
@@ -56,6 +57,17 @@ const Boot: React.FC = () => {
            that never opened it had no automatic backup at all. Idempotent -
            Settings calls it too. */
         initBackupScheduler();
+        /* Monthly expenses are due with the month, not with the first visit
+           to the Expenses screen - a rent row that only exists after someone
+           looks at it is missing from every report until then. Idempotent:
+           each generated row points at its origin and a month fills once. */
+        try {
+          materializeRecurring(loadExpenses());
+        } catch (e) {
+          // A failed repeat must never block the app from starting.
+          // eslint-disable-next-line no-console
+          console.warn('[expenses] recurring materialisation failed', e);
+        }
         if (!cancelled) setStatus('ready');
       })
       .catch((err) => {

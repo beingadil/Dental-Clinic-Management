@@ -18,6 +18,12 @@ describe('production boot guards', () => {
     expect(read('src/main.tsx')).toContain('initBackupScheduler()');
   });
 
+  it('materialises recurring expenses at boot, not on first visit', () => {
+    // A monthly rent row that only exists after someone opens the Expenses
+    // screen is missing from every report until then.
+    expect(read('src/main.tsx')).toContain('materializeRecurring(loadExpenses())');
+  });
+
   it('keeps hot patches off in production', async () => {
     const { HOT_PATCH_ENABLED } = await import('../../src/services/updateService');
     expect(HOT_PATCH_ENABLED).toBe(false);
