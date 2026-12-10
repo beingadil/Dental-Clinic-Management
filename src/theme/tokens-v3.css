@@ -974,11 +974,14 @@ html .app-atmos::after {
   margin-left: auto;
 }
 
-/* The accent rule on an Insight card: one 18px mark, not a glow. */
+/* The accent rule on an Insight card: one 18px mark, not a glow.
+   The series colour arrives as --insight-accent on the card, so this rule
+   owns the paint and the component keeps no inline surface. */
 .insight-accent-bar {
   display: block;
   width: 18px;
   height: 2px;
   margin-bottom: 6px;
   border-radius: 2px;
+  background-color: var(--insight-accent);
 }

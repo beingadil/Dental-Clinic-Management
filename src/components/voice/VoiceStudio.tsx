@@ -129,13 +129,21 @@ export const VoiceStudio: React.FC<Props> = ({
         @keyframes jarvis-scan { 0% { transform: translateY(-100%); opacity: 0 } 12% { opacity: .5 } 100% { transform: translateY(100%); opacity: 0 } }
         @keyframes jarvis-bar { 0%,100% { transform: scaleY(.25) } 50% { transform: scaleY(1) } }
         @keyframes jarvis-drift { 0% { transform: translate3d(-4%, -2%, 0) scale(1) } 50% { transform: translate3d(4%, 3%, 0) scale(1.08) } 100% { transform: translate3d(-4%, -2%, 0) scale(1) } }
+        /* The hairline grid of the command centre. Owned by a rule instead of
+           an inline style so the surface has one owner. */
+        .jarvis-grid {
+          background-image:
+            linear-gradient(to right, rgba(255,255,255,.14) 1px, transparent 1px),
+            linear-gradient(to bottom, rgba(255,255,255,.14) 1px, transparent 1px);
+          background-size: 56px 56px;
+        }
       `}</style>
 
       {/* Atmosphere: two slow drifting lights and a hairline grid. Purely depth. */}
       <div aria-hidden className="pointer-events-none absolute inset-0 overflow-hidden">
         <div className="absolute -left-40 -top-40 h-[36rem] w-[36rem] rounded-full bg-emerald-500/10 blur-[120px]" style={{ animation: 'jarvis-drift 26s ease-in-out infinite' }} />
         <div className="absolute -bottom-52 right-0 h-[32rem] w-[32rem] rounded-full bg-indigo-500/10 blur-[130px]" style={{ animation: 'jarvis-drift 34s ease-in-out infinite reverse' }} />
-        <div className="absolute inset-0 opacity-[0.16]" style={{ backgroundImage: 'linear-gradient(to right, rgba(255,255,255,.14) 1px, transparent 1px), linear-gradient(to bottom, rgba(255,255,255,.14) 1px, transparent 1px)', backgroundSize: '56px 56px', maskImage: 'radial-gradient(ellipse at 50% 0%, black, transparent 72%)' }} />
+        <div className="jarvis-grid absolute inset-0 opacity-[0.16]" style={{ maskImage: 'radial-gradient(ellipse at 50% 0%, black, transparent 72%)' }} />
       </div>
 
       {/* Top rail */}

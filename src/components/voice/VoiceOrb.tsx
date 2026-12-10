@@ -33,12 +33,16 @@ export const VoiceOrb: React.FC<{ state: VoiceOrbState; locked?: boolean; onClic
         @keyframes voice-ring-soft { 0% { transform: scale(0.95); opacity: 0.5; } 50% { transform: scale(1.35); opacity: 0.9; } 100% { transform: scale(0.95); opacity: 0.5; } }
         @keyframes voice-breathe { 0%, 100% { transform: scale(1); } 50% { transform: scale(1.12); } }
         @keyframes voice-spin { to { transform: rotate(360deg); } }
+        /* The listening rings sit on the dark orb in every theme, so their
+           colour is owned here rather than in an inline style. */
+        .voice-ring-a { border: 2px solid #22c55e; }
+        .voice-ring-b { border: 2px solid #4ade80; }
       `}</style>
 
       {(state === 'listening' || state === 'always_on') && !locked && (
         <>
-          <span aria-hidden className="absolute inline-flex h-full w-full rounded-full" style={{ animation: state === 'always_on' ? 'voice-ring-soft 2.4s ease-out infinite' : 'voice-ring 1.6s ease-out infinite', border: '2px solid #22c55e' }} />
-          <span aria-hidden className="absolute inline-flex h-full w-full rounded-full" style={{ animation: state === 'always_on' ? 'voice-ring-soft 2.4s ease-out infinite 0.6s' : 'voice-ring 1.6s ease-out infinite 0.5s', border: '2px solid #4ade80' }} />
+          <span aria-hidden className="voice-ring-a absolute inline-flex h-full w-full rounded-full" style={{ animation: state === 'always_on' ? 'voice-ring-soft 2.4s ease-out infinite' : 'voice-ring 1.6s ease-out infinite' }} />
+          <span aria-hidden className="voice-ring-b absolute inline-flex h-full w-full rounded-full" style={{ animation: state === 'always_on' ? 'voice-ring-soft 2.4s ease-out infinite 0.6s' : 'voice-ring 1.6s ease-out infinite 0.5s' }} />
         </>
       )}
 

@@ -62,11 +62,7 @@ export const InsightsCard: React.FC<Props> = ({
     >
       <header className="flex items-start justify-between gap-3 px-5 pb-2 pt-4">
         <div className="min-w-0">
-          <span
-            aria-hidden
-            className="insight-accent-bar"
-            style={{ backgroundColor: 'var(--insight-accent)' }}
-          />
+          <span aria-hidden className="insight-accent-bar" />
           <h3 className="text-[13px] font-bold leading-tight tracking-[-0.01em] text-ds-ink">
             {title}
           </h3>
