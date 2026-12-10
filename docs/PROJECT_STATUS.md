@@ -63,7 +63,11 @@ receipt / job slip.
 ## Next, in priority order
 
 1. **Database encryption at rest - login-derived key (DECIDED).**
-   Not started. It is a project, not a tweak:
+   **IN PROGRESS** - plan at
+   `docs/superpowers/plans/2026-12-10-database-encryption-at-rest.md`, progress
+   and restart instructions in `docs/HANDOFF_2026-12-11.md`. Tasks 1-5 are
+   committed; Task 6 (migration + locked boot + no silent restore) is next.
+   It is a project, not a tweak:
    - one random database key, sealed per user with a key derived from their
      password (re-wrap on password change);
    - a small plaintext auth index so the login screen can verify a password
