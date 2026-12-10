@@ -1,0 +1,18 @@
+#!/bin/sh
+# Pre-commit gate: the static checks CI runs first - version guard, role CSS,
+# covering sheets, strict typecheck. The full test suite stays in CI: a long
+# hook trains people to commit with --no-verify, which guards nothing.
+#
+# Installed by `npm install` (prepare -> scripts/install-hooks.mjs, which sets
+# core.hooksPath=.githooks).
+#
+# Deliberately non-blocking when the toolchain is absent (a tarball checkout,
+# a machine without node): the commit proceeds, exactly like a missing hook.
+set -e
+
+root=$(git rev-parse --show-toplevel 2>/dev/null) || exit 0
+cd "$root" || exit 0
+
+command -v npm >/dev/null 2>&1 || exit 0
+
+npm run lint
