@@ -3,6 +3,7 @@ import { useApp } from '../../context/AppContext';
 import { verifyPassword } from '../../db/crypto';
 import { usersRepo, auditRepo } from '../../db/repos';
 import { backoffStore, backoffWaitMs, recordAttempt } from '../../context/hooks/loginBackoff';
+import { ensureUserKey, lockAtRest, unlockAtRest } from '../../db/atRestSession';
 
 /** Idle window before the lock screen appears. */
 const IDLE_MS = 15 * 60 * 1000;
@@ -64,6 +65,9 @@ export const LockScreen: React.FC = () => {
       if (timerRef.current) clearTimeout(timerRef.current);
       if (locked) return;
       timerRef.current = setTimeout(() => {
+        // A lock is a key boundary, not just an overlay: drop the data key so
+        // the database is unreadable until this user's password returns it.
+        lockAtRest();
         setLocked(true);
         writeLockFlag(true);
       }, IDLE_MS);
@@ -134,6 +138,22 @@ export const LockScreen: React.FC = () => {
             reason: 'invalid_password',
           });
         } catch { /* audit is best-effort */ }
+        return;
+      }
+      /* The account password is right, but the database also needs its data
+         key back. 'no-key' is a legacy install with no index yet - let it in.
+         A wrapper that does not open is a stale index, not a bad guess, so it
+         gets its own message and no backoff penalty. */
+      const atRest = await unlockAtRest(user.username, password);
+      if (atRest === 'wrong-password') {
+        setError('This password cannot open the database. Ask an administrator to reset it.');
+        return;
+      }
+      /* 'no-key': a legacy install can create its entry from this password,
+         but a user with no entry beside another account's key must not get a
+         second data key - the encrypted database would be orphaned. */
+      if (atRest === 'no-key' && !(await ensureUserKey(user.id, user.username, password))) {
+        setError('This account has no key for the database. Ask an administrator to reset it.');
         return;
       }
       try {

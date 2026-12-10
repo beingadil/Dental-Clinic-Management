@@ -1,6 +1,7 @@
 import React, { createContext, useContext, useState, useEffect, useMemo, useRef, useCallback } from 'react';
 import { backoffStore } from './hooks/loginBackoff';
 import { sha256Hex } from '../db/crypto';
+import { lockAtRest } from '../db/atRestSession';
 import { setBackupAuthorizationUser } from '../services/backupService';
 import { canPost, can, deniedTooltip, ROLE_BASELINE, roleBaselineFor, setCustomRoleBaseline } from '../services/permissions';
 import {
@@ -984,6 +985,8 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     const enforce = () => {
       const token = tokenOf();
       if (!token) {
+        // A forced sign-out drops the data key with the session.
+        lockAtRest();
         setUser(null);
         return;
       }
@@ -997,6 +1000,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
           }
           if (!sess || sess.user_id !== user.id) {
             clearSessionToken();
+            lockAtRest();
             setUser(null);
           }
         })

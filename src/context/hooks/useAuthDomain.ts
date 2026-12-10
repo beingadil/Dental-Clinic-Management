@@ -16,6 +16,7 @@ import { INITIAL_USER_PREFERENCES, INITIAL_CASE_TYPES } from '../../data/initial
 import { getClinicalSpecs } from '../../services/clinicalSpecsService';
 import { backoffWaitMs, passwordProblem, recordAttempt } from './loginBackoff';
 import { DEFAULT_BRANDING_SETTINGS } from '../../db/defaults';
+import { currentDek, ensureUserKey, lockAtRest, rewrapAtRest, unlockAtRest } from '../../db/atRestSession';
 
 /**
  * D3 — the tables a full wipe has to delete explicitly, because the collection
@@ -189,6 +190,10 @@ export function useAuthDomain(deps: {
       ...prev,
       { id, username, email, name, role: 'Super Admin' as const, isSuperAdmin: true, created_at: getTodayStr() },
     ]);
+    /* The password just typed is the only plaintext copy that will ever
+       exist: wrap the data key for this administrator NOW, or the database
+       they are about to create could never be opened again. */
+    await ensureUserKey(id, username, password);
   };
 
   // Authentication & User Management Methods (async — PBKDF2 verification)
@@ -248,6 +253,19 @@ export function useAuthDomain(deps: {
             });
           } catch { /* audit is best-effort */ }
         } else if (await verifyPassword(passwordAttempt, row.password_hash)) {
+          /* The hash proved who they are; the index proves they can open the
+             database. A legacy install has no entry yet - this password is
+             exactly what is needed to create one - but an entry that does not
+             open means the session must stay locked. */
+          const atRest = await unlockAtRest(row.username, passwordAttempt);
+          if (atRest === 'wrong-password') return false;
+          /* 'no-key' succeeds only when the index is empty (a new install) or
+             a key is already in memory; otherwise this account has no way to
+             open the database and the sign-in is refused rather than opening
+             a second, orphaned data key. */
+          if (atRest === 'no-key' && !(await ensureUserKey(row.id, row.username, passwordAttempt))) {
+            return false;
+          }
           /* Upgrade a hash made with an older (cheaper) cost now that the
              password proved correct - the only moment it can be replaced
              without asking the user for anything. A failed upgrade must never
@@ -348,6 +366,9 @@ export function useAuthDomain(deps: {
   };
 
   const logout = () => {
+    // The data key dies with the session: a signed-out window must not keep
+    // the database readable in memory.
+    lockAtRest();
     setUser(null);
     localStorage.removeItem('dsw_auth_user');
     localStorage.removeItem('dsw_user');
@@ -378,6 +399,10 @@ export function useAuthDomain(deps: {
         created_at,
       }),
     );
+
+    /* Same data key as the administrator creating them: the new account has
+       to open the database on its first sign-in. */
+    await ensureUserKey(id, newUser.username, newUser.password!);
 
     // RBAC v3: the add-user form (or API caller) supplies the ticked set
     // explicitly. Destructive actions can never be seeded onto a non-Super
@@ -468,6 +493,15 @@ export function useAuthDomain(deps: {
     if (Object.keys(persisted).length === 0) return;
 
     dbWrite(() => usersRepo.update(id, persisted));
+
+    /* An admin reset is the recovery path for a forgotten password: rewrap
+       the key under the new one, or the account signs in but can never open
+       the database again. The resetting admin's in-memory key is the key. */
+    if (updates.password) {
+      const entryUsername = persisted.username ?? users.find((u) => u.id === id)?.username;
+      if (entryUsername) await ensureUserKey(id, entryUsername, updates.password);
+    }
+
     setUsers((prev) => prev.map((u) => (u.id === id ? { ...u, password: undefined } : u)));
 
     try {
@@ -631,6 +665,12 @@ export function useAuthDomain(deps: {
     }
 
     dbWrite(() => usersRepo.update(userId, { password_hash: hash, password_salt: hash.split('$')[2] ?? '' }));
+    /* Keep the wrapper in step with the hash. Normally this rewraps the SAME
+       key; a Super Admin may have changed the password without retyping the
+       old one, and then the key in memory is rewrapped directly - a stale
+       wrapper would lock the account out with no recovery. */
+    const rewrapped = await rewrapAtRest(targetUser.username, currentPasswordAttempt || '', newPassword);
+    if (!rewrapped && currentDek()) await ensureUserKey(userId, targetUser.username, newPassword);
     // A new password invalidates sessions minted with the old one (S5).
     revokeSessions(userId);
     setUsers((prev) => prev.map((u) => (u.id === userId ? { ...u, password: undefined } : u)));
