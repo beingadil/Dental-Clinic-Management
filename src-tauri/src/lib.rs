@@ -326,6 +326,40 @@ fn db_save_bytes(state: State<DbState>, bytes_b64: String) -> Result<SaveResult,
     })
 }
 
+/// The plaintext auth index beside the database: per-user WRAPPED data keys
+/// and salts. It is not secret - it is useless without a password - but it
+/// must live with the database so a restore carries both.
+#[tauri::command]
+fn auth_index_load(app: AppHandle) -> Result<Option<String>, String> {
+    let dir = app
+        .path()
+        .app_data_dir()
+        .map_err(|e| format!("cannot resolve app data dir: {e}"))?;
+    let path = dir.join("auth-index.json");
+    if !path.is_file() {
+        return Ok(None);
+    }
+    fs::read_to_string(&path)
+        .map(Some)
+        .map_err(|e| format!("cannot read the auth index: {e}"))
+}
+
+/// Replaces the auth index atomically: a crash mid-write must never leave a
+/// half-written index that no password could parse.
+#[tauri::command]
+fn auth_index_save(app: AppHandle, text: String) -> Result<(), String> {
+    let dir = app
+        .path()
+        .app_data_dir()
+        .map_err(|e| format!("cannot resolve app data dir: {e}"))?;
+    fs::create_dir_all(&dir).map_err(|e| format!("cannot create app data dir: {e}"))?;
+    dir_guard::harden_private_dir(&dir)?;
+    let path = dir.join("auth-index.json");
+    let tmp = path.with_extension("json.tmp");
+    fs::write(&tmp, text.as_bytes()).map_err(|e| format!("cannot write the auth index: {e}"))?;
+    fs::rename(&tmp, &path).map_err(|e| format!("cannot replace the auth index: {e}"))
+}
+
 /// Copies the live database file to a timestamped backup next to it.
 #[tauri::command]
 fn db_backup_file(state: State<DbState>) -> Result<String, String> {
@@ -1543,6 +1577,8 @@ pub fn run() {
             db_load,
             db_read_bytes,
             db_save_bytes,
+            auth_index_load,
+            auth_index_save,
             db_backup_file,
             backup_list,
             backup_delete,

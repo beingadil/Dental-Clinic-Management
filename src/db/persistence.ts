@@ -179,13 +179,40 @@ async function desktopDb(): Promise<{
   // save_file_bytes + the native save dialog instead, which is where a
   // user-chosen destination actually belongs.
   db_backup_file: () => Promise<string>;
+  // The auth index (per-user wrapped data keys) must live beside the database
+  // so a restore carries both halves. Rust owns the path; the webview only
+  // sends text.
+  auth_index_load: () => Promise<string | null>;
+  auth_index_save: (args: { text: string }) => Promise<void>;
 }> {
   return {
     db_load: () => invoke('db_load'),
     db_read_bytes: () => invoke('db_read_bytes'),
     db_save_bytes: (args) => invoke('db_save_bytes', args),
     db_backup_file: () => invoke('db_backup_file'),
+    auth_index_load: () => invoke('auth_index_load'),
+    auth_index_save: (args) => invoke('auth_index_save', args),
   };
+}
+
+/**
+ * The auth index as raw text, or null when none was written yet.
+ *
+ * Kept here rather than in authIndexStore so the store never touches IPC
+ * directly: browser builds have no bridge, and a null there means "no index",
+ * not "an empty index" - the caller decides whether to rebuild one.
+ */
+export async function loadAuthIndexText(): Promise<string | null> {
+  if (!isDesktop()) return null;
+  const tauri = await desktopDb();
+  return tauri.auth_index_load();
+}
+
+/** Persist the auth index beside the database (desktop only; no-op on web). */
+export async function saveAuthIndexText(text: string): Promise<void> {
+  if (!isDesktop()) return;
+  const tauri = await desktopDb();
+  await tauri.auth_index_save({ text });
 }
 
 /**
