@@ -16,6 +16,43 @@ export interface BootOptions {
 }
 
 /**
+ * Browser build only: one tab owns the database.
+ *
+ * Two tabs are two writers over one IndexedDB snapshot with last-writer-wins,
+ * which is a real way to lose a day's entries. The Web Locks API is the
+ * standard cross-tab mutex; the lock is held for the lifetime of the page, and
+ * a second tab is told to close the first instead of writing over it.
+ *
+ * Desktop needs no guard: the single-instance plugin stops a second process
+ * before it can open the database. Browsers without Web Locks (very old) fall
+ * through unguarded rather than refusing to start.
+ */
+export async function acquireBrowserWriterLock(): Promise<void> {
+  const locks = (globalThis as { navigator?: { locks?: LockManager } }).navigator?.locks;
+  if (!locks?.request) return;
+  await new Promise<void>((resolve, reject) => {
+    void locks
+      .request('dsw-sqlite-writer', { ifAvailable: true }, (lock) => {
+        if (!lock) {
+          reject(
+            new DbError(
+              'Dental Solutions is already open in another tab or window. Close it there, then reload this page.',
+              'DB_OPEN',
+            ),
+          );
+          return;
+        }
+        resolve();
+        // Hold the lock for the lifetime of the page.
+        return new Promise<void>(() => {});
+      })
+      .catch(() => {
+        /* The held request never settles; its rejection is already handled. */
+      });
+  });
+}
+
+/**
  * Boots the local SQLite database:
  * 1. loads the sql.js WASM engine,
  * 2. restores the last persisted snapshot (if any),
@@ -28,6 +65,9 @@ export function initializeDatabase(options: BootOptions = {}): Promise<SqliteEng
   if (!bootPromise) {
     if (options.locateFile) wasmLocator = options.locateFile;
     bootPromise = (async () => {
+      // One writer per browser origin: a second tab must not overwrite the
+      // first one's snapshot (desktop is guarded by the single-instance mutex).
+      if (!isDesktop()) await acquireBrowserWriterLock();
       const engine = await initEngineFromBytes(await loadSnapshot() ?? undefined, {
         backupBeforeMigration: true,
       });
