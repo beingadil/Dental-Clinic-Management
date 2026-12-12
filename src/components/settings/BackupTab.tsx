@@ -614,9 +614,7 @@ export const BackupTab: React.FC<{
         </span>
         <div className="min-w-0">
           <h2 className="set-tab-title">Database &amp; Backup</h2>
-          <p className="set-tab-sub">
-            Export a portable copy of the local database, restore one, and check that saves are landing.
-          </p>
+          <p className="set-tab-sub">Back up, restore and check the local database.</p>
         </div>
       </header>
 
@@ -687,11 +685,11 @@ export const BackupTab: React.FC<{
             </div>
 
             <h3 className="font-bold text-slate-900 text-base">Export Portable Backup</h3>
-            <p className="text-xs text-slate-600 leading-relaxed">
-              Downloads a single <code>.dentalbackup</code> file holding the complete SQLite database with a SHA-256
-              integrity manifest. Copy it to any machine — another clinic PC, a laptop, a USB stick — and restore it
-              from this app's Database &amp; Backup tab there. Backups taken by an older app version are upgraded
-              automatically on restore.
+            <p
+              className="text-xs text-slate-600"
+              title="A single .dentalbackup file with the complete SQLite database and a SHA-256 integrity manifest. Restore it on any machine; backups from older app versions are upgraded automatically."
+            >
+              One file with the whole database and its checksum.
             </p>
 
             <div className="p-3 bg-white border border-slate-200 rounded-xl space-y-1 text-[11px] text-slate-600">
@@ -749,11 +747,11 @@ export const BackupTab: React.FC<{
             </div>
 
             <h3 className="font-bold text-slate-900 text-base">Restore From Backup</h3>
-            <p className="text-xs text-slate-600 leading-relaxed">
-              Import a <code>.dentalbackup</code> package from this or any other machine. The file is validated
-              (header, schema version, SHA-256 checksum) before anything is touched, a full copy of the current data is
-              kept for recovery, and only then is the database swapped and written to disk. The app reloads into the
-              restored data.
+            <p
+              className="text-xs text-slate-600"
+              title="The file is validated (header, schema version, SHA-256 checksum) before anything is touched, a full copy of the current data is kept for recovery, and only then is the database swapped. The app reloads into the restored data."
+            >
+              Checked first, with your current data kept for recovery.
             </p>
           </div>
 
@@ -920,13 +918,11 @@ export const BackupTab: React.FC<{
               for clinics handed a raw `sqlite3 .dump` script. */}
           <div className="pt-3 mt-1 border-t border-slate-200 space-y-3">
             <h3 className="font-bold text-slate-900 text-sm">Restore From a SQL Dump (.sql)</h3>
-            <p className="text-[11px] text-slate-600 leading-relaxed">
-              For a plain <code>.sql</code> dump — the file you get from{' '}
-              <code>sqlite3 clinic.sqlite .dump</code> or from this app's SQLite export button. The file is replayed
-              into a throwaway database first and you get a full report of what it contains before anything is
-              replaced. Statements that would reach outside the sandbox (<code>ATTACH</code>, <code>VACUUM INTO</code>,{' '}
-              <code>load_extension</code>) are refused rather than run. A copy of your current data is kept for
-              recovery before the swap.
+            <p
+              className="text-[11px] text-slate-600"
+              title="Replayed into a throwaway database first: you get a full report before anything is replaced. ATTACH, VACUUM INTO and load_extension are refused, and a copy of your current data is kept for recovery."
+            >
+              A plain <code>.sql</code> dump is checked in a throwaway database first, then reported before it replaces anything.
             </p>
 
             <input
@@ -1065,10 +1061,11 @@ export const BackupTab: React.FC<{
           </span>
         </div>
 
-        <p className="text-xs text-slate-600 leading-relaxed">
-          Uploads the same sealed <code>.dentalbackup</code> to your own private bucket, so another laptop signed
-          into the same Google account can restore it. Only the encrypted package is uploaded; the Google tokens
-          stay in the desktop backend.
+        <p
+          className="text-xs text-slate-600"
+          title="Another laptop signed into the same Google account can restore it. Only the encrypted package is uploaded; the Google tokens stay in the desktop backend."
+        >
+          Uploads the sealed backup to your own bucket. Only the encrypted package leaves this machine.
         </p>
 
         <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
