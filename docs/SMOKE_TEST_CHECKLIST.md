@@ -65,6 +65,30 @@ own credentials on this machine.
 - [ ] Try a corrupted file (rename a `.txt` to `.dentalbackup`) — it must be
       rejected safely with a clear message
 
+## 6b. Cloud Backup (Google Cloud Storage, optional)
+
+One-time Google setup (repeat on each machine that uploads):
+
+- [ ] In Google Cloud Console: create a project, enable **Cloud Storage**, and
+      create a **private** bucket (no public objects)
+- [ ] Create an OAuth client of type **TV and limited input device**
+- [ ] Settings → Backup → Cloud backup: enter the bucket, the OAuth client id
+      (and the client secret only if that client has one), then **Connect Google**
+- [ ] Enter the code shown in the app at `google.com/device`; the card flips to
+      **Connected** by itself
+
+Upload / restore:
+
+- [ ] **Upload now** succeeds and the object appears in the bucket under
+      `dental-backups/<device>/`
+- [ ] Close and reopen the app: the connection is still there (the token is
+      sealed on disk, not in the page)
+- [ ] On a second laptop signed into the same Google account: **Restore from
+      cloud** lists the backup (device, date, size), choosing it asks for the
+      backup password, and the restore completes
+- [ ] Disconnect Google: the card returns to **Not connected** and a further
+      upload fails with a readable message rather than a crash
+
 ## 7. Printing (if a printer is available)
 
 - [ ] Invoice prints with correct clinic branding, patient, items, totals

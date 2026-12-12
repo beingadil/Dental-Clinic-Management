@@ -313,6 +313,7 @@ async function pollForConnection(
   deadline: number,
   intervalMs: number,
   clientId: string,
+  clientSecret: string | undefined,
   deviceCode: string,
 ): Promise<void> {
   while (generation === pollGeneration && Date.now() < deadline) {
@@ -321,7 +322,7 @@ async function pollForConnection(
     try {
       const answer = await invoke<{ status?: string }>('gcs_connect_poll', {
         clientId,
-        clientSecret: null,
+        clientSecret: clientSecret ?? null,
         deviceCode,
       });
       if (answer?.status === 'connected') return;
@@ -336,11 +337,16 @@ async function pollForConnection(
 /**
  * Starts Google's device flow and returns the code to show the operator.
  *
+ * `clientSecret` is transient: some OAuth client types require one, so it is
+ * handed to the poll request where Rust seals it with the refresh token. It is
+ * NEVER written to the settings store - only the bucket, client id, device
+ * label and auto-upload flag are.
+ *
  * Polling runs in the background (the UI must show the code WHILE it waits),
  * every `interval` seconds until Google reports the connection, the code
  * expires, or disconnect/another connect stops this generation.
  */
-export async function connectGoogle(): Promise<CloudConnectPrompt> {
+export async function connectGoogle(clientSecret?: string): Promise<CloudConnectPrompt> {
   const config = loadCloudBackupConfig();
   const clientId = config.clientId.trim();
   const started = await invoke<DeviceCodeAnswer>('gcs_connect_start', { clientId });
@@ -349,7 +355,7 @@ export async function connectGoogle(): Promise<CloudConnectPrompt> {
   if (deviceCode) {
     const deadline = Date.now() + Math.max(1, started?.expires_in ?? 1800) * 1000;
     const intervalMs = Math.max(1, started?.interval ?? 5) * 1000;
-    void pollForConnection(generation, deadline, intervalMs, clientId, deviceCode);
+    void pollForConnection(generation, deadline, intervalMs, clientId, clientSecret, deviceCode);
   }
   return {
     userCode: started?.user_code ?? '',
