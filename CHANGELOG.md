@@ -1,3 +1,22 @@
+## [2.45.0] - 2026-12-12
+
+### Added
+- **Cloud backup over Google Cloud Storage.** Connect a Google account with
+  the device sign-in (a code at google.com/device), name a private bucket, and
+  the sealed `.dentalbackup` uploads there; any laptop signed into the same
+  account can list and restore it. The Google tokens are sealed on disk with
+  DPAPI and never reach the page.
+- **Automatic cloud upload** when the app closes (bounded, never blocks the
+  close past 20 s) and after the daily backup, with the newest 30 backups kept
+  in the bucket and older ones pruned.
+
+### Notes
+- Restore from cloud goes through the normal restore: the backup's user and
+  password are required, a safety copy is taken first, and Undo works.
+- The one-time Google setup (project, Cloud Storage API, OAuth client of type
+  "TV and limited input device", private bucket) is documented in
+  `docs/SMOKE_TEST_CHECKLIST.md` and `docs/DATABASE.md`.
+
 ## [2.44.0] - 2026-12-12
 
 ### Added

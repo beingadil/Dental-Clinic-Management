@@ -60,6 +60,12 @@ recurring expenses materialise at boot.
 pre-commit lint hook, golden print fixture covering statement / invoice /
 receipt / job slip.
 
+**Cloud backup** - Google Cloud Storage over the device sign-in flow
+(2.45.0): sealed `.dentalbackup` uploads, restore from any laptop on the same
+account, automatic upload on close and after the daily backup, 30-object
+retention. Google tokens are DPAPI-sealed in Rust. Manual Google setup is in
+the smoke checklist.
+
 ## Next, in priority order
 
 1. ~~Database encryption at rest - login-derived key~~ - **DONE** (2.44.0,

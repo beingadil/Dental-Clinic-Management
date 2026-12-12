@@ -101,3 +101,24 @@ first-run setup flow (`src/components/auth/LoginPage.tsx`), so the operator choo
 credential rather than inheriting a documented default. What it does seed is the 8-item catalog,
 clinical specs, branding, notification config, and email templates. Synthetic demo data only;
 no real patient data ships with the repo.
+
+## Cloud backup (Google Cloud Storage)
+
+`src/services/cloudBackup.ts` uploads the sealed `.dentalbackup` package; `src-tauri/src/gcs_backup.rs`
+owns every network call and credential.
+
+- **Objects:** `dental-backups/<device-label>/<ISO timestamp, ':' -> '-'>.dentalbackup` in the
+  operator's private bucket. Every laptop writes under its own device label, so one prefix
+  holds the whole lab's backups and the list sorts by time.
+- **What leaves the machine:** the encrypted package only (ciphertext plus the public auth
+  index of wrapped keys). No plaintext database bytes are ever uploaded.
+- **Retention:** the newest 30 objects are kept; older ones are pruned after each upload
+  (best effort - a failed prune never fails the upload, and the just-uploaded object is never
+  deleted).
+- **Credentials:** Google refresh/access tokens and the optional OAuth client secret live
+  DPAPI-sealed in `gcs-credentials.bin` in the (ACL-restricted) app data directory. The
+  webview only learns whether an account is connected.
+- **One-time Google setup:** create a project, enable the Cloud Storage API, create an OAuth
+  client of type "TV and limited input device", create a private bucket, then enter the
+  client id (and secret, if the client has one) and the bucket name in Settings ->
+  Database & Backup. The full checklist is in `docs/SMOKE_TEST_CHECKLIST.md`.
