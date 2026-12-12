@@ -160,6 +160,19 @@ function fromBase64(b64: string): Uint8Array {
 
 // ---- errors ----
 
+/**
+ * The cloud commands live in the desktop shell's Rust side.
+ *
+ * In a browser tab `invoke` is undefined at the transport level, and the raw
+ * TypeError it raises ("reading 'invoke'") reaches the operator. Every cloud
+ * entry point checks this first and says the plain truth instead.
+ */
+const DESKTOP_ONLY = 'Cloud backup is available in the desktop app.';
+
+function isDesktopShell(): boolean {
+  return typeof window !== 'undefined' && '__TAURI_INTERNALS__' in window;
+}
+
 function isLocked(err: unknown): boolean {
   return (
     typeof err === 'object' &&
@@ -178,6 +191,7 @@ function errorDetail(err: unknown): string {
 // ---- upload ----
 
 export async function uploadBackupNow(reason: CloudUploadReason): Promise<CloudUploadResult> {
+  if (!isDesktopShell()) return { ok: false, detail: DESKTOP_ONLY };
   const config = loadCloudBackupConfig();
   const bucket = config.bucket.trim();
   if (!bucket) return { ok: false, detail: 'Set the bucket name in Settings first.' };
@@ -212,6 +226,7 @@ export async function uploadBackupNow(reason: CloudUploadReason): Promise<CloudU
 // ---- listing / download ----
 
 async function listObjects(): Promise<CloudBackupObject[]> {
+  if (!isDesktopShell()) throw new Error(DESKTOP_ONLY);
   const bucket = loadCloudBackupConfig().bucket.trim();
   if (!bucket) return [];
   const listed = await invoke<{ objects?: CloudBackupObject[] }>('gcs_list', {
@@ -229,6 +244,7 @@ export async function listCloudBackups(): Promise<CloudBackupObject[]> {
 
 /** Downloads one object and returns the `.dentalbackup` JSON text. */
 export async function downloadCloudBackup(name: string): Promise<string> {
+  if (!isDesktopShell()) throw new Error(DESKTOP_ONLY);
   const bucket = loadCloudBackupConfig().bucket.trim();
   if (!bucket) throw new Error('Set the bucket name in Settings first.');
   const file = await invoke<{ bytes_b64?: string }>('gcs_download', { bucket, object: name });
@@ -347,6 +363,7 @@ async function pollForConnection(
  * expires, or disconnect/another connect stops this generation.
  */
 export async function connectGoogle(clientSecret?: string): Promise<CloudConnectPrompt> {
+  if (!isDesktopShell()) throw new Error(DESKTOP_ONLY);
   const config = loadCloudBackupConfig();
   const clientId = config.clientId.trim();
   const started = await invoke<DeviceCodeAnswer>('gcs_connect_start', { clientId });
@@ -365,11 +382,13 @@ export async function connectGoogle(clientSecret?: string): Promise<CloudConnect
 
 export async function disconnectGoogle(): Promise<void> {
   pollGeneration++;
+  if (!isDesktopShell()) return;
   await invoke('gcs_disconnect');
 }
 
 /** Presence only - the token never reaches the webview. */
 export async function isCloudConnected(): Promise<boolean> {
+  if (!isDesktopShell()) return false;
   try {
     const status = await invoke<{ connected?: boolean }>('gcs_status');
     return status?.connected === true;

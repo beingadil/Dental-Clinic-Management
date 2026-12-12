@@ -1,3 +1,4 @@
+// @vitest-environment jsdom
 import { describe, it, expect, vi, beforeEach } from 'vitest';
 
 /**
@@ -70,7 +71,9 @@ vi.mock('@tauri-apps/api/core', () => ({
 
 import {
   CLOUD_RETENTION,
+  connectGoogle,
   downloadCloudBackup,
+  isCloudConnected,
   pruneCloudBackups,
   uploadBackupNow,
 } from '../../src/services/cloudBackup';
@@ -80,6 +83,9 @@ const isoStamp = (dayOffset: number): string =>
 
 describe('cloud backup', () => {
   beforeEach(() => {
+    // The cloud commands live in the desktop shell; jsdom has no Tauri
+    // transport, so the tests declare the shell they exercise.
+    (window as unknown as Record<string, unknown>).__TAURI_INTERNALS__ = {};
     state.connected = true;
     state.config = {
       bucket: 'test-bucket',
@@ -94,6 +100,20 @@ describe('cloud backup', () => {
     state.failUpload = false;
     state.failList = false;
     state.backupError = null;
+  });
+
+  it('says the cloud backup is desktop-only instead of leaking an invoke TypeError', async () => {
+    /* In a browser tab the Tauri transport does not exist: the raw failure is
+       "Cannot read properties of undefined (reading 'invoke')", which tells an
+       operator nothing. Every entry point must answer plainly instead. */
+    delete (window as unknown as Record<string, unknown>).__TAURI_INTERNALS__;
+
+    const result = await uploadBackupNow('manual');
+    expect(result.ok).toBe(false);
+    expect(result.detail).toMatch(/desktop app/i);
+    await expect(connectGoogle()).rejects.toThrow(/desktop app/i);
+    await expect(downloadCloudBackup('x.dentalbackup')).rejects.toThrow(/desktop app/i);
+    expect(await isCloudConnected()).toBe(false);
   });
 
   it('uploads the sealed package under dental-backups/<device>/<timestamp>.dentalbackup', async () => {
