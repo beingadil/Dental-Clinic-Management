@@ -13,6 +13,7 @@
  */
 import { settingsRepo } from '../db/repos';
 import { createBackup, serializeBackup } from './backupService';
+import { loadCloudBackupConfig, uploadBackupNow } from './cloudBackup';
 
 export type BackupFrequency = 'off' | 'daily' | 'weekly';
 
@@ -142,6 +143,17 @@ export async function runScheduledBackup(reason: 'boot' | 'interval' | 'manual',
   recordRun(run);
   if (run.ok) saveBackupSchedule({ lastRun: run.at, lastResult: run });
   else saveBackupSchedule({ lastResult: run });
+
+  // Feed the cloud after a successful DESKTOP backup, when the operator
+  // enabled it. Never awaited: the local backup already succeeded, and a
+  // network failure must neither fail this run nor delay the scheduler.
+  if (run.ok && api) {
+    try {
+      if (loadCloudBackupConfig().autoUpload) {
+        void uploadBackupNow('scheduled').catch(() => { /* best effort */ });
+      }
+    } catch { /* a config read must never fail the backup run */ }
+  }
   return run;
 }
 

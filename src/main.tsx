@@ -5,8 +5,9 @@ import App from './App';
 import './index.css';
 import './components/print/printStyles.css';
 import { initializeDatabase } from './db';
-import { flushNow } from './db/persistence';
+import { flushNow, registerCloseTask } from './db/persistence';
 import { initBackupScheduler } from './services/backupScheduler';
+import { loadCloudBackupConfig, uploadBackupNow } from './services/cloudBackup';
 import { loadExpenses, materializeRecurring } from './services/expenseDomain';
 import { applyStoredTheme } from './theme/theme';
 import { LockedSignIn, type LockedUnlockResult } from './components/auth/LockedSignIn';
@@ -44,6 +45,15 @@ function snapshotSafe(event: any): void {
   console.warn('Global error captured:', event?.message || event?.reason);
   if (event?.preventDefault) event.preventDefault?.();
 }
+
+// Desktop close path: after the final database flush, upload the sealed
+// backup when the operator enabled cloud auto-upload. Runs bounded and
+// failure-tolerant inside the close handler - it can never block closing.
+registerCloseTask(async () => {
+  if (loadCloudBackupConfig().autoUpload) {
+    await uploadBackupNow('close');
+  }
+});
 
 const Boot: React.FC = () => {
   /**

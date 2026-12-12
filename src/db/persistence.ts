@@ -832,6 +832,62 @@ let dirtyGeneration = 0;
 const hookedEngines = new WeakSet<SqliteEngine>();
 let lifecycleInstalled = false;
 
+/** One close task may run this long before the close path abandons it. */
+const CLOSE_TASK_TIMEOUT_MS = 5_000;
+/** Budget for the whole close path (flush + every task): past it, close anyway. */
+const CLOSE_PATH_BUDGET_MS = 20_000;
+
+/** Work to run on the desktop close path, after the last flush. */
+const closeTasks: Array<() => Promise<void>> = [];
+
+/**
+ * Registers work to run when the desktop window closes (for example the
+ * cloud backup upload). Tasks run in registration order after the final
+ * flush, each bounded, and a failing task never blocks the close.
+ */
+export function registerCloseTask(task: () => Promise<void>): void {
+  closeTasks.push(task);
+}
+
+/** Settles when `promise` settles or `ms` elapses, whichever comes first. */
+function boundedWait(promise: Promise<unknown>, ms: number): Promise<void> {
+  return new Promise<void>((resolve, reject) => {
+    const timer = setTimeout(resolve, ms);
+    promise.then(
+      () => {
+        clearTimeout(timer);
+        resolve();
+      },
+      (err) => {
+        clearTimeout(timer);
+        reject(err);
+      },
+    );
+  });
+}
+
+/**
+ * Drains the registered close tasks sequentially. Each task is bounded to
+ * 5 s (or what is left of the total budget) and its failure is logged and
+ * skipped. The list is drained so a re-fired close event cannot re-run it.
+ */
+export async function runCloseTasks(budgetMs: number = CLOSE_PATH_BUDGET_MS): Promise<void> {
+  const deadline = Date.now() + budgetMs;
+  while (closeTasks.length > 0) {
+    const remaining = deadline - Date.now();
+    if (remaining <= 0) {
+      closeTasks.length = 0;
+      break;
+    }
+    const task = closeTasks.shift()!;
+    try {
+      await boundedWait(task(), Math.min(CLOSE_TASK_TIMEOUT_MS, remaining));
+    } catch (err) {
+      console.warn('[db] close task failed - closing anyway', err);
+    }
+  }
+}
+
 /** Arm the 400 ms debounce unless a flush is already scheduled. */
 function armFlush(): void {
   if (!flushTimer) {
@@ -1001,8 +1057,10 @@ function installLifecycleHooks(): void {
       try {
         const win = getCurrentWindow();
         await win.onCloseRequested(async (event) => {
-          if (!dirty) return; // nothing pending — close proceeds normally
+          // Nothing pending and no close work (cloud upload) - close now.
+          if (!dirty && closeTasks.length === 0) return;
           event.preventDefault();
+          const startedAt = Date.now();
           try {
             // Bound the wait: a hung IPC must never make the app
             // unclosable. 3 s covers the largest realistic snapshot.
@@ -1012,6 +1070,10 @@ function installLifecycleHooks(): void {
             ]);
           } catch { /* still close — an unclosable app is worse than a
                         bounded loss, and periodic flushes cap it */ }
+          // Close tasks run after the flush and before the window goes
+          // away (destroy kills the webview). They share the 20 s budget
+          // with the flush that already elapsed.
+          await runCloseTasks(Math.max(0, CLOSE_PATH_BUDGET_MS - (Date.now() - startedAt)));
           win.destroy();
         });
       } catch { /* not a Tauri context — beforeunload fallback applies */ }
