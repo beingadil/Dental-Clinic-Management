@@ -619,72 +619,26 @@ export const BackupTab: React.FC<{
       </header>
 
       <div className="set-stack space-y-4">
-      {/* DIAGNOSTICS — collapsed by default so the primary actions (export,
-          import, restore) stay in view. Three separate cards stacked here made
-          the page look like a dashboard of warnings; a single toggle keeps the
-          diagnostics one click away without crowding the actions. */}
-      <details className="group set-inset-flush">
-        <summary className="flex items-center justify-between gap-3 px-4 py-3 cursor-pointer select-none list-none [&::-webkit-details-marker]:hidden">
-          <div className="flex items-center gap-2.5">
-            <Database className="w-4 h-4 text-indigo-600 shrink-0" />
-            <span className="text-xs font-bold text-slate-800 uppercase tracking-wider">Diagnostics</span>
-            <span className="text-[11px] text-slate-500">
-              {dbStatus?.saveError ? 'Last save failed' : 'Database status, save health, integrity check'}
-            </span>
-          </div>
-          <ChevronDown className="w-4 h-4 text-slate-400 transition-transform group-open:rotate-180" />
-        </summary>
-        <div className="px-4 pb-4 pt-1 space-y-3">
-          {/* DATABASE STATUS — location, schema version, last-save verdict. */}
-          {dbStatus && (
-            <div className={`p-4 rounded-2xl border text-xs flex flex-wrap items-center justify-between gap-2 ${
-              dbStatus.saveError
-                ? 'bg-rose-50 border-rose-300 text-rose-900'
-                : 'bg-slate-50 border-slate-200 text-slate-700'
-            }`}>
-              <div className="flex items-center gap-2 min-w-0">
-                <Database className="w-4 h-4 text-indigo-600 shrink-0" />
-                <div className="min-w-0">
-                  <span className="font-bold block">Database status{dbStatus.saveError ? ' — LAST SAVE FAILED' : ''}</span>
-                  <span className="text-[11px] font-mono break-all">
-                    {dbStatus.path ?? 'Browser local storage (no file on this device)'} · schema v{dbStatus.schemaVersion}
-                  </span>
-                </div>
-              </div>
-              {dbStatus.saveError ? (
-                <span className="font-semibold">{dbStatus.saveError} — data is live in memory only; export a backup now.</span>
-              ) : (
-                <span className="text-[11px] font-semibold text-emerald-700 bg-emerald-50 border border-emerald-200 px-2.5 py-1 rounded-full whitespace-nowrap">
-                  Last save OK
-                </span>
-              )}
-            </div>
-          )}
-
-          {/* SAVE & SYNC HEALTH — the persisted failure journal. */}
-          <PersistenceHealthPanel />
-
-          {/* BOOT INTEGRITY SELF-CHECK */}
-          <IntegrityPanel />
-        </div>
-      </details>
-
       <TransientBanner message={backupMessage} className="p-4 rounded-2xl text-xs font-semibold shadow-xs" />
 
-      <div className="grid grid-cols-1 md:grid-cols-2 gap-6">
+      <div className="space-y-6">
         {/* Export */}
-        <div className="set-inset space-y-4 flex flex-col justify-between">
-          <div className="space-y-3">
-            <div className="flex items-center justify-between">
-              <div className="flex items-center gap-2 text-indigo-600 font-bold text-xs uppercase tracking-wider">
-                <Database className="w-4 h-4" /> SQLite & Offline Database Export
-              </div>
-              <span className="text-[10px] font-bold bg-indigo-50 text-indigo-700 px-2 py-0.5 rounded-md border border-indigo-100">
-                Offline Engine
-              </span>
+        <section className="border-t border-ds-line pt-5" aria-labelledby="backup-heading">
+          <div className="flex flex-wrap items-end justify-between gap-x-6 gap-y-2">
+            <h3 id="backup-heading" className="text-xl font-black tracking-tight text-ds-ink">
+              Backup
+            </h3>
+            <div className="flex flex-wrap items-center gap-x-3 gap-y-1 font-mono text-[11px] tabular-nums text-ds-body">
+              <span><strong className="text-ds-ink">{storageMetrics.casesCount}</strong> cases</span>
+              <span aria-hidden className="text-ds-line">/</span>
+              <span><strong className="text-ds-ink">{storageMetrics.invoicesCount}</strong> invoices</span>
+              <span aria-hidden className="text-ds-line">/</span>
+              <span><strong className="text-ds-ink">{storageMetrics.vouchersCount}</strong> vouchers</span>
+              <span aria-hidden className="text-ds-line">/</span>
+              <span><strong className="text-ds-ink">{storageMetrics.labsCount}</strong> clinics</span>
             </div>
-
-            <h3 className="font-bold text-slate-900 text-base">Export Portable Backup</h3>
+          </div>
+          <div className="space-y-3">
             <p
               className="text-xs text-slate-600"
               title="A single .dentalbackup file with the complete SQLite database and a SHA-256 integrity manifest. Restore it on any machine; backups from older app versions are upgraded automatically."
@@ -692,27 +646,13 @@ export const BackupTab: React.FC<{
               One file with the whole database and its checksum.
             </p>
 
-            <div className="p-3 bg-white border border-slate-200 rounded-xl space-y-1 text-[11px] text-slate-600">
-              <div className="flex justify-between font-semibold">
-                <span>Dental Cases & Notes:</span>
-                <strong className="text-slate-900">{storageMetrics.casesCount} cases ({storageMetrics.notesCount} notes)</strong>
-              </div>
-              <div className="flex justify-between font-semibold">
-                <span>Billing & Vouchers:</span>
-                <strong className="text-slate-900">{storageMetrics.invoicesCount} invoices, {storageMetrics.vouchersCount} vouchers</strong>
-              </div>
-              <div className="flex justify-between font-semibold">
-                <span>Partner Labs & Catalog:</span>
-                <strong className="text-slate-900">{storageMetrics.labsCount} labs, {storageMetrics.catalogCount} items</strong>
-              </div>
-            </div>
           </div>
 
-          <div className="grid grid-cols-1 sm:grid-cols-2 gap-2 pt-2">
+          <div className="flex flex-wrap items-center gap-2 pt-1">
             <button
               onClick={handleExportDentalBackup}
               disabled={busy === 'backup'}
-              className="w-full py-2.5 bg-fill-success hover:bg-emerald-700 disabled:opacity-50 text-white font-bold rounded-xl text-xs transition-all flex items-center justify-center gap-1.5 shadow-xs cursor-pointer"
+              className="h-10 px-5 bg-fill-success hover:bg-emerald-700 disabled:opacity-50 text-white font-black rounded-lg text-sm transition-colors flex items-center justify-center gap-2 cursor-pointer"
             >
               {/* No `text-emerald-200` here. The dark remap paints the 200
                   step as a dark SURFACE tint (emerald-200 -> #14532d), so a
@@ -724,7 +664,7 @@ export const BackupTab: React.FC<{
             </button>
             <button
               onClick={handleExportSqliteDump}
-              className="w-full py-2.5 ds-glass-pill font-bold text-xs transition-all flex items-center justify-center gap-1.5 cursor-pointer"
+              className="h-10 px-4 ds-glass-pill font-bold text-xs transition-colors flex items-center justify-center gap-1.5 cursor-pointer"
             >
               {/* Same reason as the .dentalbackup button above; blue-200
                   remaps to #1c3f66, which was 1.58:1 on this blue fill. */}
@@ -732,21 +672,12 @@ export const BackupTab: React.FC<{
               <span>Export SQLite (.SQL)</span>
             </button>
           </div>
-        </div>
+        </section>
 
-        {/* Import / Restore */}
-        <div className="set-inset space-y-4 flex flex-col justify-between">
+        {/* Restore */}
+        <div className="space-y-4 border-t border-ds-line pt-5">
           <div className="space-y-3">
-            <div className="flex items-center justify-between">
-              <div className="flex items-center gap-2 text-ink-success font-bold text-xs uppercase tracking-wider">
-                <Upload className="w-4 h-4" /> Restore Database State
-              </div>
-              <span className="text-[10px] font-bold bg-emerald-50 text-emerald-700 px-2 py-0.5 rounded-md border border-emerald-100">
-                Offline Sync
-              </span>
-            </div>
-
-            <h3 className="font-bold text-slate-900 text-base">Restore From Backup</h3>
+            <h3 id="restore-heading" className="text-xl font-black tracking-tight text-ds-ink">Restore</h3>
             <p
               className="text-xs text-slate-600"
               title="The file is validated (header, schema version, SHA-256 checksum) before anything is touched, a full copy of the current data is kept for recovery, and only then is the database swapped. The app reloads into the restored data."
@@ -1045,10 +976,11 @@ export const BackupTab: React.FC<{
       {/* CLOUD BACKUP - the sealed package leaves for the operator's own bucket.
           Credentials never reach this page: Rust seals them, and the card only
           shows whether a connection exists. */}
-      <div className="set-inset space-y-4">
+      <div className="space-y-4 border-t border-ds-line pt-5">
         <div className="flex items-center justify-between gap-2 flex-wrap">
-          <div className="flex items-center gap-2 text-indigo-600 font-bold text-xs uppercase tracking-wider">
-            <Cloud className="w-4 h-4" /> Cloud backup (Google Cloud Storage)
+          <div className="flex items-center gap-2">
+            <Cloud className="w-4 h-4 text-indigo-600" />
+            <h3 className="text-xl font-black tracking-tight text-ds-ink">Google Cloud Storage</h3>
           </div>
           <span
             className={`text-[10px] font-bold px-2 py-0.5 rounded-md border ${
@@ -1222,35 +1154,80 @@ export const BackupTab: React.FC<{
         </div>
       </div>
 
-        {backupRuns.length > 0 && (
-          <div className="max-h-40 overflow-y-auto rounded-xl border border-slate-100">
-            {/* DELIBERATELY NOT ON DataTable.
-
-                This is a header-less run log, not a labelled grid — it has no
-                <thead> at all. DataTable always renders a `ds-th` header row,
-                so adopting it would either bolt on an empty grey bar above the
-                log or require inventing four column labels the view never had.
-                Both are visible changes to a diagnostics panel, so it stays
-                hand-rolled. See common/ui/DataTable for what the primitive owns. */}
-            <table className="w-full text-[11px]">
-              <tbody>
-                {backupRuns.slice(0, 8).map((r, i) => (
-                  <tr key={i} className="border-b border-slate-50 last:border-0">
-                    <td className="px-3 py-1.5 text-slate-500 font-mono whitespace-nowrap">{new Date(r.at).toLocaleString()}</td>
-                    <td className="px-2 py-1.5">
-                      <span className={`px-1.5 py-0.5 rounded font-bold ${r.ok ? 'bg-emerald-50 text-emerald-700' : 'bg-rose-50 text-rose-700'}`}>
-                        {r.ok ? 'OK' : 'FAILED'}
-                      </span>
-                    </td>
-                    <td className="px-2 py-1.5 text-slate-600">{r.reason}</td>
-                    <td className="px-3 py-1.5 text-slate-500 truncate max-w-[220px]" title={r.detail || ''}>{r.detail || ''}</td>
-                  </tr>
-                ))}
-              </tbody>
-            </table>
-          </div>
-        )}
       </div>
+
+      {/* Diagnostics last: it is reference material, not the task. Collapsed,
+          so the page ends where the work does. */}
+      <details className="group border-t border-ds-line pt-4">
+        <summary className="flex items-center justify-between gap-3 cursor-pointer select-none list-none [&::-webkit-details-marker]:hidden">
+          <div className="flex items-center gap-2.5">
+            <Database className="w-4 h-4 text-indigo-600 shrink-0" />
+            <span className="text-[11px] font-black uppercase tracking-[0.14em] text-ds-body">Diagnostics</span>
+            <span className="text-[11px] font-semibold text-ds-muted">
+              {dbStatus?.saveError ? 'Last save failed' : 'Database status, save health, integrity check'}
+            </span>
+          </div>
+          <ChevronDown className="w-4 h-4 text-ds-muted transition-transform group-open:rotate-180" />
+        </summary>
+        <div className="pt-3 space-y-3">
+          {/* DATABASE STATUS — location, schema version, last-save verdict. */}
+          {dbStatus && (
+            <div className={`p-4 rounded-2xl border text-xs flex flex-wrap items-center justify-between gap-2 ${
+              dbStatus.saveError
+                ? 'bg-rose-50 border-rose-300 text-rose-900'
+                : 'bg-slate-50 border-slate-200 text-slate-700'
+            }`}>
+              <div className="flex items-center gap-2 min-w-0">
+                <Database className="w-4 h-4 text-indigo-600 shrink-0" />
+                <div className="min-w-0">
+                  <span className="font-bold block">Database status{dbStatus.saveError ? ' — LAST SAVE FAILED' : ''}</span>
+                  <span className="text-[11px] font-mono break-all">
+                    {dbStatus.path ?? 'Browser local storage (no file on this device)'} · schema v{dbStatus.schemaVersion}
+                  </span>
+                </div>
+              </div>
+              {dbStatus.saveError ? (
+                <span className="font-semibold">{dbStatus.saveError} — data is live in memory only; export a backup now.</span>
+              ) : (
+                <span className="text-[11px] font-semibold text-emerald-700 bg-emerald-50 border border-emerald-200 px-2.5 py-1 rounded-full whitespace-nowrap">
+                  Last save OK
+                </span>
+              )}
+            </div>
+          )}
+
+          {/* SAVE & SYNC HEALTH — the persisted failure journal. */}
+          <PersistenceHealthPanel />
+
+          {/* BOOT INTEGRITY SELF-CHECK */}
+          <IntegrityPanel />
+
+          {backupRuns.length > 0 && (
+            <div className="max-h-40 overflow-y-auto rounded-xl border border-slate-100">
+              {/* DELIBERATELY NOT ON DataTable: a header-less run log, not a
+                  labelled grid. DataTable always renders a `ds-th` header row,
+                  which would mean inventing four column labels this log never
+                  had. */}
+              <table className="w-full text-[11px]">
+                <tbody>
+                  {backupRuns.slice(0, 8).map((r, i) => (
+                    <tr key={i} className="border-b border-slate-50 last:border-0">
+                      <td className="px-3 py-1.5 text-slate-500 font-mono whitespace-nowrap">{new Date(r.at).toLocaleString()}</td>
+                      <td className="px-2 py-1.5">
+                        <span className={`px-1.5 py-0.5 rounded font-bold ${r.ok ? 'bg-emerald-50 text-emerald-700' : 'bg-rose-50 text-rose-700'}`}>
+                          {r.ok ? 'OK' : 'FAILED'}
+                        </span>
+                      </td>
+                      <td className="px-2 py-1.5 text-slate-600">{r.reason}</td>
+                      <td className="px-3 py-1.5 text-slate-500 truncate max-w-[220px]" title={r.detail || ''}>{r.detail || ''}</td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+          )}
+        </div>
+      </details>
       </div>
   );
 };
