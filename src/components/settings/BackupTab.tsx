@@ -19,12 +19,6 @@ import {
   clearSafetySnapshot,
   SafetySnapshotMeta,
 } from '../../services/safetySnapshotStore';
-import { exportSqliteFile } from '../../services/sqliteStorage';
-import {
-  analyzeSqlDumpFile,
-  importSqlDump,
-  SqlDumpAnalysis,
-} from '../../services/sqlDumpImport';
 import {
   getBackupRuns,
   BackupRun,
@@ -58,7 +52,6 @@ import {
   AlertTriangle,
   XCircle,
   RotateCcw,
-  FileCode,
   Check,
   ChevronDown,
   Cloud,
@@ -104,20 +97,12 @@ export const BackupTab: React.FC<{
     savedVouchers,
     caseNotes,
     caseAttachments,
-    getBackupData,
     user,
   } = useApp();
 
   const [backupRuns] = useState<BackupRun[]>(() => getBackupRuns());
 
   const fileInputRef = React.useRef<HTMLInputElement>(null);
-  // The .sql dump importer has its own input and its own pending state: a
-  // half-validated SQL dump and a half-validated .dentalbackup must never be
-  // confusable, because the two buttons do the same destructive thing.
-  const sqlInputRef = React.useRef<HTMLInputElement>(null);
-  const [sqlBusy, setSqlBusy] = useState(false);
-  const [pendingSql, setPendingSql] = useState<SqlDumpAnalysis | null>(null);
-  const [sqlFileName, setSqlFileName] = useState<string | null>(null);
 
   // Pre-restore copy, surfaced as an explicit escape hatch after any restore.
   const [undoMeta, setUndoMeta] = React.useState<SafetySnapshotMeta | null>(null);
@@ -161,6 +146,14 @@ export const BackupTab: React.FC<{
   // cleared - it is never written to the settings store.
   const [cloudConfig, setCloudConfig] = useState<CloudBackupConfig>(() => loadCloudBackupConfig());
   const [cloudConnected, setCloudConnected] = useState(false);
+  /* The Google settings are a disclosure, closed by default: the page's job
+     is backup and restore, and the connection fields are setup, not daily
+     work. The state is local - nothing about it needs to survive a reload. */
+  const [cloudOpen, setCloudOpen] = useState(false);
+  /* Backup and Restore are the page's work, so they start open - but each is
+     a disclosure, so a long page can be folded down to the one being used. */
+  const [backupOpen, setBackupOpen] = useState(true);
+  const [restoreOpen, setRestoreOpen] = useState(true);
   const [connectPrompt, setConnectPrompt] = useState<CloudConnectPrompt | null>(null);
   const [clientSecret, setClientSecret] = useState('');
   const [cloudBusy, setCloudBusy] = useState<null | 'connect' | 'bucket' | 'upload' | 'list' | 'download'>(null);
@@ -531,82 +524,27 @@ export const BackupTab: React.FC<{
     }
   };
 
-  // SQLite .SQL Dump Export — dumps every table from the live database, so the
-  // script carries the same row data as a .dentalbackup. `data` is only used
-  // for the header's laboratory name; the rows are read from SQLite.
-  const handleExportSqliteDump = () => {
-    try {
-      // getBackupData() nests the collections under `tables`; the branding
-      // name is a default empty string until the clinic sets one.
-      const data = getBackupData();
-      const filename = exportSqliteFile({ labName: data?.tables?.brandingSettings?.appName });
-      setBackupMessage({
-        type: 'success',
-        text: `Successfully exported SQLite database script: ${filename}`
-      });
-    } catch (err) {
-      setBackupMessage({
-        type: 'error',
-        text: `Failed to generate SQLite SQL dump: ${err instanceof Error ? err.message : 'unknown error'}`
-      });
-    }
-  };
-
-  // ---- .SQL dump importer ----------------------------------------------------
-  // A `.sql` dump is what you get when someone opens the database with the
-  // sqlite3 CLI, so clinics receive them by email and USB with no `.dentalbackup`
-  // in sight. Reading the file is itself untrusted input, hence the validate →
-  // confirm → safety copy → swap sequence below, mirroring handleConfirmRestore.
-  const handleSelectSqlFile = async (file: File) => {
-    setSqlBusy(true);
-    setSqlFileName(file.name);
-    try {
-      // Analysis replays the whole script into a THROWAWAY database, so a
-      // malformed or hostile file never reaches the live engine.
-      setPendingSql(await analyzeSqlDumpFile(file));
-    } catch (err: any) {
-      setBackupMessage({ type: 'error', text: `Could not read SQL dump: ${err?.message || 'invalid file'}` });
-    } finally {
-      setSqlBusy(false);
-      if (sqlInputRef.current) sqlInputRef.current.value = '';
-    }
-  };
-
-  const handleConfirmSqlImport = async () => {
-    if (!pendingSql?.ok) return;
-    setSqlBusy(true);
-    try {
-      const outcome = await importSqlDump(pendingSql);
-      setPendingSql(null);
-      setSqlFileName(null);
-      setUndoMeta(await readSafetySnapshotMeta());
-      setBackupMessage({
-        type: 'success',
-        text:
-          `Imported ${outcome.rowsImported.toLocaleString()} rows from the SQL dump (schema v${outcome.schemaVersion}` +
-          `${outcome.upgraded ? ', upgraded to the current schema' : ''}). Reloading…`,
-      });
-      setTimeout(() => window.location.reload(), 1200);
-    } catch (err: any) {
-      setBackupMessage({
-        type: 'error',
-        text: `Import not applied: ${err?.message || 'unknown error'}`,
-      });
-    } finally {
-      setSqlBusy(false);
-    }
-  };
-
-  // Row counts only \u2014 the longest tables are the ones worth eyeballing.
-  const sqlTableSummary = pendingSql
-    ? Object.entries(pendingSql.tableCounts)
-        .filter(([, n]) => n > 0)
-        .slice(0, 12)
-        .map(([t, n]) => `${t}: ${n}`)
-        .join(' \u00b7 ')
-    : '';
-
   return (      <div className="ms-panel p-6">
+      {/* The page's motion vocabulary, kept local to this surface:
+          - .backup-reveal is a height-agnostic disclosure (grid 0fr -> 1fr), so the
+            Google settings can animate without measuring anything in JS;
+          - .backup-sweep is the "work is happening" hairline under a section while
+            an upload, backup or restore is in flight;
+          - both are switched off for anyone who asked for reduced motion. */}
+      <style>{`
+        .backup-reveal { display: grid; grid-template-rows: 0fr; transition: grid-template-rows 240ms cubic-bezier(.2,.7,.2,1); }
+        .backup-reveal[data-open='true'] { grid-template-rows: 1fr; }
+        .backup-reveal > .backup-reveal-inner { overflow: hidden; min-height: 0; }
+        .backup-reveal > .backup-reveal-inner > * { opacity: 0; transform: translateY(-4px); transition: opacity 180ms ease-out 40ms, transform 180ms ease-out 40ms; }
+        .backup-reveal[data-open='true'] > .backup-reveal-inner > * { opacity: 1; transform: none; }
+        .backup-sweep { position: relative; height: 2px; overflow: hidden; border-radius: 2px; background: color-mix(in srgb, currentColor 12%, transparent); }
+        .backup-sweep::after { content: ''; position: absolute; inset: 0; width: 40%; background: linear-gradient(90deg, transparent, currentColor, transparent); animation: backup-sweep 1.15s ease-in-out infinite; }
+        @keyframes backup-sweep { from { transform: translateX(-100%); } to { transform: translateX(350%); } }
+        @media (prefers-reduced-motion: reduce) {
+          .backup-reveal, .backup-reveal > .backup-reveal-inner > * { transition: none; }
+          .backup-sweep::after { animation: none; opacity: .5; }
+        }
+      `}</style>
       {/* Same header + section rhythm as Application Defaults. */}
       <header className="set-tab-head">
         <span className="set-tab-icon">
@@ -625,9 +563,21 @@ export const BackupTab: React.FC<{
         {/* Export */}
         <section className="border-t border-ds-line pt-5" aria-labelledby="backup-heading">
           <div className="flex flex-wrap items-end justify-between gap-x-6 gap-y-2">
-            <h3 id="backup-heading" className="text-xl font-black tracking-tight text-ds-ink">
-              Backup
-            </h3>
+            <button
+              type="button"
+              onClick={() => setBackupOpen((open) => !open)}
+              aria-expanded={backupOpen}
+              aria-controls="backup-body"
+              className="flex items-center gap-2 cursor-pointer"
+            >
+              <h3 id="backup-heading" className="text-xl font-black tracking-tight text-ds-ink">
+                Backup
+              </h3>
+              <ChevronDown
+                className={`w-4 h-4 text-ds-muted transition-transform duration-200 ${backupOpen ? 'rotate-180' : ''}`}
+                aria-hidden
+              />
+            </button>
             <div className="flex flex-wrap items-center gap-x-3 gap-y-1 font-mono text-[11px] tabular-nums text-ds-body">
               <span><strong className="text-ds-ink">{storageMetrics.casesCount}</strong> cases</span>
               <span aria-hidden className="text-ds-line">/</span>
@@ -638,7 +588,9 @@ export const BackupTab: React.FC<{
               <span><strong className="text-ds-ink">{storageMetrics.labsCount}</strong> clinics</span>
             </div>
           </div>
-          <div className="space-y-3">
+          <div id="backup-body" className="backup-reveal" data-open={backupOpen}>
+          <div className="backup-reveal-inner">
+          <div className="space-y-3 pt-1">
             <p
               className="text-xs text-slate-600"
               title="A single .dentalbackup file with the complete SQLite database and a SHA-256 integrity manifest. Restore it on any machine; backups from older app versions are upgraded automatically."
@@ -662,29 +614,36 @@ export const BackupTab: React.FC<{
               <Download className="w-4 h-4" />
               <span>{busy === 'backup' ? 'Verifying…' : 'Export .dentalbackup'}</span>
             </button>
-            <button
-              onClick={handleExportSqliteDump}
-              className="h-10 px-4 ds-glass-pill font-bold text-xs transition-colors flex items-center justify-center gap-1.5 cursor-pointer"
-            >
-              {/* Same reason as the .dentalbackup button above; blue-200
-                  remaps to #1c3f66, which was 1.58:1 on this blue fill. */}
-              <Download className="w-4 h-4" />
-              <span>Export SQLite (.SQL)</span>
-            </button>
+          </div>
+          </div>
           </div>
         </section>
 
         {/* Restore */}
         <div className="space-y-4 border-t border-ds-line pt-5">
-          <div className="space-y-3">
-            <h3 id="restore-heading" className="text-xl font-black tracking-tight text-ds-ink">Restore</h3>
+          <div className="flex items-center gap-2">
+            <button
+              type="button"
+              onClick={() => setRestoreOpen((open) => !open)}
+              aria-expanded={restoreOpen}
+              aria-controls="restore-body"
+              className="flex items-center gap-2 cursor-pointer"
+            >
+              <h3 id="restore-heading" className="text-xl font-black tracking-tight text-ds-ink">Restore</h3>
+              <ChevronDown
+                className={`w-4 h-4 text-ds-muted transition-transform duration-200 ${restoreOpen ? 'rotate-180' : ''}`}
+                aria-hidden
+              />
+            </button>
+          </div>
+          <div id="restore-body" className="backup-reveal" data-open={restoreOpen}>
+          <div className="backup-reveal-inner space-y-4">
             <p
               className="text-xs text-slate-600"
               title="The file is validated (header, schema version, SHA-256 checksum) before anything is touched, a full copy of the current data is kept for recovery, and only then is the database swapped. The app reloads into the restored data."
             >
               Checked first, with your current data kept for recovery.
             </p>
-          </div>
 
           <input
             ref={fileInputRef}
@@ -697,10 +656,12 @@ export const BackupTab: React.FC<{
             className="hidden"
           />
 
+          {/* The two sources are peers, so they get the same weight. */}
+          <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
           <button
             onClick={() => fileInputRef.current?.click()}
             disabled={busy === 'restore'}
-            className="w-full py-3 bg-fill-success hover:bg-emerald-700 disabled:opacity-50 text-white font-bold rounded-xl text-xs transition-all flex items-center justify-center gap-2 shadow-md cursor-pointer"
+            className="h-10 bg-fill-success hover:bg-emerald-700 disabled:opacity-50 text-white font-black rounded-lg text-sm transition-colors flex items-center justify-center gap-2 cursor-pointer"
           >
             <Upload className="w-4 h-4" />
             <span>{busy === 'restore' ? 'Processing…' : 'Select & Validate Backup File'}</span>
@@ -710,17 +671,16 @@ export const BackupTab: React.FC<{
               downloaded object. Nothing here validates or applies anything by
               itself: the text is wrapped in a File and handed to
               handleSelectRestoreFile above. */}
-          <div className="pt-3 mt-1 border-t border-slate-200 space-y-2">
-            <div className="flex items-center justify-between gap-2">
-              <h3 className="font-bold text-slate-900 text-sm">Restore From Cloud</h3>
-              <button
-                onClick={handleToggleCloudRestore}
-                disabled={cloudBusy === 'list'}
-                className="px-3 py-1.5 ds-glass-pill font-bold text-[11px] disabled:opacity-50 cursor-pointer"
-              >
-                {cloudRestoreOpen ? 'Hide cloud backups' : 'Restore from cloud'}
-              </button>
-            </div>
+          <button
+            onClick={handleToggleCloudRestore}
+            disabled={cloudBusy === 'list'}
+            aria-expanded={cloudRestoreOpen}
+            className="h-10 ds-glass-pill font-black text-sm disabled:opacity-50 transition-colors flex items-center justify-center gap-2 cursor-pointer"
+          >
+            <Cloud className="w-4 h-4 text-indigo-600" />
+            {cloudRestoreOpen ? 'Hide cloud backups' : 'Restore from cloud'}
+          </button>
+          </div>
 
             {cloudRestoreOpen && (
               <div className="space-y-2">
@@ -757,7 +717,6 @@ export const BackupTab: React.FC<{
                 ))}
               </div>
             )}
-          </div>
 
           {pendingRestore && (
             <div className={`p-3 rounded-xl border text-[11px] space-y-2 ${
@@ -844,109 +803,9 @@ export const BackupTab: React.FC<{
               )}
             </div>
           )}
-
-          {/* SQL DUMP IMPORTER — the sibling of the .dentalbackup restore above,
-              for clinics handed a raw `sqlite3 .dump` script. */}
-          <div className="pt-3 mt-1 border-t border-slate-200 space-y-3">
-            <h3 className="font-bold text-slate-900 text-sm">Restore From a SQL Dump (.sql)</h3>
-            <p
-              className="text-[11px] text-slate-600"
-              title="Replayed into a throwaway database first: you get a full report before anything is replaced. ATTACH, VACUUM INTO and load_extension are refused, and a copy of your current data is kept for recovery."
-            >
-              A plain <code>.sql</code> dump is checked in a throwaway database first, then reported before it replaces anything.
-            </p>
-
-            <input
-              ref={sqlInputRef}
-              type="file"
-              accept=".sql,.sqlite,.txt"
-              onChange={(e) => {
-                const f = e.target.files?.[0];
-                if (f) handleSelectSqlFile(f);
-              }}
-              className="hidden"
-            />
-
-            <button
-              onClick={() => sqlInputRef.current?.click()}
-              disabled={sqlBusy}
-              className="w-full py-2.5 ds-glass-pill disabled:opacity-50 font-bold text-xs transition-all flex items-center justify-center gap-2 cursor-pointer"
-            >
-              <FileCode className="w-4 h-4" />
-              <span>{sqlBusy ? 'Analysing…' : 'Select & Validate a .sql Dump'}</span>
-            </button>
-
-            {pendingSql && (
-              <div className={`p-3 rounded-xl border text-[11px] space-y-2 ${
-                pendingSql.ok ? 'bg-blue-50 border-blue-300 text-blue-950' : 'bg-rose-50 border-rose-300 text-rose-900'
-              }`}>
-                <p className="font-bold">
-                  {sqlFileName ? `${sqlFileName} — ` : ''}
-                  {pendingSql.ok ? 'Valid dump, ready to import.' : 'Validation failed — import blocked.'}
-                </p>
-                <p className="font-mono">
-                  {pendingSql.schemaVersion > 0 && `schema v${pendingSql.schemaVersion} · `}
-                  {Object.keys(pendingSql.tableCounts).length} tables ·{' '}
-                  {pendingSql.totalRows.toLocaleString()} rows
-                </p>
-                {sqlTableSummary && (
-                  <p className="font-mono break-words">{sqlTableSummary}</p>
-                )}
-                {/* Counts and schema facts only — a dump carries users.password_hash,
-                    so no cell value is ever rendered here. */}
-                {pendingSql.warnings.map((w, i) => (
-                  <p key={i} className="text-amber-700 font-semibold flex items-start gap-1">
-                    <AlertTriangle className="w-3.5 h-3.5 mt-0.5 shrink-0" /> {w}
-                  </p>
-                ))}
-                {pendingSql.errors.map((er, i) => (
-                  <p key={i} className="font-semibold text-rose-700 flex items-start gap-1">
-                    <XCircle className="w-3.5 h-3.5 mt-0.5 shrink-0" /> {er}
-                  </p>
-                ))}
-                {pendingSql.rejected.length > 0 && (
-                  <details className="text-rose-800">
-                    <summary className="cursor-pointer font-semibold">
-                      {pendingSql.rejected.length} refused statement{pendingSql.rejected.length === 1 ? '' : 's'}
-                    </summary>
-                    <ul className="mt-1 space-y-1 font-mono text-[10px]">
-                      {pendingSql.rejected.slice(0, 20).map((r, i) => (
-                        <li key={i}>
-                          #{r.index} {r.reason}
-                          <span className="block text-slate-500 truncate">{r.snippet}</span>
-                        </li>
-                      ))}
-                    </ul>
-                  </details>
-                )}
-                {pendingSql.ok && (
-                  <>
-                    <p className="font-bold text-rose-700">
-                      This replaces every case, invoice, lab and user currently in the app.
-                    </p>
-                    <div className="flex items-center justify-end gap-2 pt-1">
-                      <button
-                        onClick={() => {
-                          setPendingSql(null);
-                          setSqlFileName(null);
-                        }}
-                        className="px-3 py-1.5 bg-white/70 hover:bg-white text-slate-700 font-bold rounded-lg cursor-pointer"
-                      >
-                        Cancel
-                      </button>
-                      <button
-                        onClick={handleConfirmSqlImport}
-                        disabled={sqlBusy}
-                        className="px-3 py-1.5 bg-rose-600 hover:bg-rose-700 disabled:opacity-50 text-white font-bold rounded-lg shadow cursor-pointer"
-                      >
-                        {sqlBusy ? 'Importing…' : 'Import & Reload (replaces all data)'}
-                      </button>
-                    </div>
-                  </>
-                )}
-              </div>
-            )}
           </div>
+          </div>
+
         </div>
       </div>
 
@@ -978,12 +837,22 @@ export const BackupTab: React.FC<{
           shows whether a connection exists. */}
       <div className="space-y-4 border-t border-ds-line pt-5">
         <div className="flex items-center justify-between gap-2 flex-wrap">
-          <div className="flex items-center gap-2">
+          <button
+            type="button"
+            onClick={() => setCloudOpen((open) => !open)}
+            aria-expanded={cloudOpen}
+            aria-controls="cloud-backup-settings"
+            className="flex items-center gap-2 cursor-pointer"
+          >
             <Cloud className="w-4 h-4 text-indigo-600" />
             <h3 className="text-xl font-black tracking-tight text-ds-ink">Google Cloud Storage</h3>
-          </div>
+            <ChevronDown
+              className={`w-4 h-4 text-ds-muted transition-transform duration-200 ${cloudOpen ? 'rotate-180' : ''}`}
+              aria-hidden
+            />
+          </button>
           <span
-            className={`text-[10px] font-bold px-2 py-0.5 rounded-md border ${
+            className={`text-[10px] font-bold px-2 py-0.5 rounded-md border transition-colors ${
               cloudConnected
                 ? 'bg-emerald-50 text-emerald-700 border-emerald-100'
                 : 'bg-slate-100 text-slate-600 border-slate-200'
@@ -993,6 +862,12 @@ export const BackupTab: React.FC<{
           </span>
         </div>
 
+        {/* In-flight hairline: a quiet "working" signal shared by every long
+            action on this page (upload, backup, restore, listing). */}
+        {(cloudBusy || busy) && <div className="backup-sweep text-indigo-500" aria-hidden />}
+
+        <div id="cloud-backup-settings" className="backup-reveal" data-open={cloudOpen}>
+        <div className="backup-reveal-inner space-y-4">
         <p
           className="text-xs text-slate-600"
           title="Another laptop signed into the same Google account can restore it. Only the encrypted package is uploaded; the Google tokens stay in the desktop backend."
@@ -1151,6 +1026,8 @@ export const BackupTab: React.FC<{
             <Upload className="w-4 h-4" />
             <span>{cloudBusy === 'upload' ? 'Uploading…' : 'Upload now'}</span>
           </button>
+        </div>
+        </div>
         </div>
       </div>
 
