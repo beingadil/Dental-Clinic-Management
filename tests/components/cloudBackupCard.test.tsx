@@ -117,11 +117,6 @@ vi.mock('../../src/services/safetySnapshotStore', () => ({
   clearSafetySnapshot: vi.fn(),
 }));
 
-vi.mock('../../src/services/sqliteStorage', () => ({ exportSqliteFile: () => 'dump.sql' }));
-vi.mock('../../src/services/sqlDumpImport', () => ({
-  analyzeSqlDumpFile: vi.fn(),
-  importSqlDump: vi.fn(),
-}));
 vi.mock('../../src/services/backupScheduler', () => ({ getBackupRuns: () => [] }));
 vi.mock('../../src/db', () => ({
   initEngineFromBytes: vi.fn(),

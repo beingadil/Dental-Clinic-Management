@@ -36,7 +36,6 @@ describe('desktop file export', () => {
       ['src/components/print/printPipeline.ts', 'downloadStandaloneHtml'],
       ['src/services/csvExport.ts', 'saveTextFile'],
       ['src/lib/pdf.ts', 'saveFile'],
-      ['src/services/sqliteStorage.ts', 'saveFile'],
       ['src/components/settings/BackupTab.tsx', 'saveFile'],
     ];
     for (const [file, helper] of sites) {
@@ -51,7 +50,6 @@ describe('desktop file export', () => {
       'src/components/print/printPipeline.ts',
       'src/services/csvExport.ts',
       'src/lib/pdf.ts',
-      'src/services/sqliteStorage.ts',
       'src/components/settings/BackupTab.tsx',
     ]) {
       const src = read(f);
