@@ -1,4 +1,4 @@
-﻿import { roundMoney } from './financeDomain';
+import { roundMoney } from './financeDomain';
 import { buildLedgerEntries } from './ledgerDomain';
 import { getTodayStr } from '../utils/dateUtils';
 import { buildXlsx, XL, type XlsxCell, type XlsxSheet } from '../lib/xlsx';
@@ -12,10 +12,10 @@ import type {
 } from '../types';
 
 /**
- * Monthly statement domain â€” pure financial view (no React, no state, no DB).
+ * Monthly statement domain — pure financial view (no React, no state, no DB).
  *
  * WHY THIS EXISTS: the old monthly report grouped invoices by their creation
- * month and called `Î£ invoice.amount_paid` "Collected". That misstates a
+ * month and called `Σ invoice.amount_paid` "Collected". That misstates a
  * clinic statement in three ways:
  *   1. Cash received in month M against an invoice raised in month M-3 never
  *      showed up in M, so a collection month looked empty and never carried
@@ -29,17 +29,17 @@ import type {
  * EVERY figure is dated to the month the money actually moved.
  *
  * THE CLOSING BALANCE RIDES THE LEDGER ENGINE, not a second walker. The
- * blocks are built from `buildLedgerEntries` â€” the same engine the General
- * Ledger tab runs â€” and each month's `closing_balance` is that engine's own
+ * blocks are built from `buildLedgerEntries` — the same engine the General
+ * Ledger tab runs — and each month's `closing_balance` is that engine's own
  * running balance at the month's last posting. That makes the statement's
  * closing balance the general ledger's closing balance BY CONSTRUCTION. The
  * first version of this report walked its own arithmetic and could not see a
  * clinic's OPENING-balance entry (it never received the labs), so it opened
- * at zero while the ledger opened at the clinic's brought-forward debt â€” a
+ * at zero while the ledger opened at the clinic's brought-forward debt — a
  * clinic owing 41,000 historically plus 15,000 in the month read as 15,000
  * here and 56,000 in the ledger. Riding one engine removes the class of
  * bug, not just the instance: opening balances, voided invoices, write-offs
- * â€” whatever the ledger posts, the statement closes at.
+ * — whatever the ledger posts, the statement closes at.
  *
  * The analytic columns are bucketed by what each posting IS:
  *
@@ -59,7 +59,7 @@ import type {
  * Sign convention matches the ledger's running balance (net receivable):
  * positive means the clinic owes us, negative means the clinic is in credit.
  * The statement prints this figure in the Closing Balance column with its
- * ledger side â€” "Dr" for a receivable, "Cr" for credit the clinic holds.
+ * ledger side — "Dr" for a receivable, "Cr" for credit the clinic holds.
  * `advance_credit` is the unallocated deposit wallet only (deposits minus
  * applications), which is what the clinic can spend against future invoices.
  * A test asserts the newest closing equals `buildLabFinancialSummary(
@@ -138,7 +138,7 @@ const monthKey = (value?: string): string => {
 export const isAdvanceAppliedPayment = (p: PaymentRecord): boolean =>
   p.payment_method === 'advance' || p.payment_type === 'advance_allocation' || !!p.advance_payment_id;
 
-/** Human month label, e.g. '2026-03' â†’ 'March 2026'. */
+/** Human month label, e.g. '2026-03' → 'March 2026'. */
 export const formatMonthLabel = (month: string): string => {
   if (month === ALL_TIME_MONTH) return 'All Time';
   if (month.startsWith(RANGE_MONTH_PREFIX)) {
@@ -380,7 +380,7 @@ export const buildMonthlyStatements = (input: {
  * The filter is applied AFTER the whole history is walked, and that order is
  * the whole point. A clinic's opening balance is its closing balance from the
  * month before, and that chain has to keep running through months the
- * operator has filtered out â€” otherwise selecting a clinic would rewrite the
+ * operator has filtered out — otherwise selecting a clinic would rewrite the
  * balance it started the year with. So: build everything, drop the rows the
  * operator excluded, and recompute the month totals from what is left.
  *
@@ -810,7 +810,7 @@ export interface StatementColumn {
   /**
    * A STRONG column is one the reader must see: the charge, the balance
    * carried forward, and what is still owed. The PDF sets these in bold, and
-   * the screen sets them in the heavier weight â€” one rule, two renderers.
+   * the screen sets them in the heavier weight — one rule, two renderers.
    */
   strong: boolean;
   /** The figure in this column for a clinic row. */
@@ -834,7 +834,7 @@ export type StatementColumnKey =
  * The screen, the PDF and the workbook all draw the same table, and they used
  * to declare it three times: twelve headings in one place, twelve SHORT
  * headings plus a legend explaining them in another, and twelve spreadsheet
- * headers in a third. They drifted â€” the PDF needed a legend because its
+ * headers in a third. They drifted — the PDF needed a legend because its
  * headings were abbreviations the other two did not use, so a document had
  * to be read alongside a key; and a column could be renamed in one place
  * and not the others.
@@ -927,7 +927,7 @@ export const statementColumns = (coreOnly: boolean): StatementColumn[] =>
 /**
  * The monthly statement as an Excel workbook.
  *
- * A summary sheet, then one sheet per month â€” the same shape the PDF uses,
+ * A summary sheet, then one sheet per month — the same shape the PDF uses,
  * because that is the shape an operator reads the statement in. The figures
  * are NUMBERS with a money format, not strings, so a cell can be summed,
  * sorted and charted; a spreadsheet that cannot do arithmetic is a picture
@@ -967,7 +967,7 @@ export const monthlyStatementWorkbook = (
     key === 'cases' ? XL.count : XL.money;
 
   /* The summary sheet is the statement BY MONTH, so it does not carry the
-     clinic column â€” it carries the clinic COUNT instead, and then the same
+     clinic column — it carries the clinic COUNT instead, and then the same
      money columns the month sheets carry. */
   const summaryColumns = columns.slice(1);
 
