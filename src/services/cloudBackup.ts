@@ -17,6 +17,7 @@
  *     must never delete the object that was just uploaded.
  */
 import { invoke } from '@tauri-apps/api/core';
+import { CLOUD_OAUTH_CLIENT_ID, CLOUD_OAUTH_CLIENT_SECRET } from '../config/cloud';
 import { settingsRepo } from '../db/repos';
 import { createBackup, serializeBackup } from './backupService';
 
@@ -32,6 +33,8 @@ const SETTINGS_KEY = 'config';
 export interface CloudBackupConfig {
   bucket: string;
   clientId: string;
+  /** Google Cloud project that owns the bucket; only for creating it. */
+  projectId: string;
   autoUpload: boolean;
   /** This machine's name inside the object path; sanitized when used. */
   deviceLabel: string;
@@ -79,7 +82,13 @@ function defaultDeviceLabel(): string {
 }
 
 function defaultConfig(): CloudBackupConfig {
-  return { bucket: '', clientId: '', autoUpload: false, deviceLabel: defaultDeviceLabel() };
+  return {
+    bucket: '',
+    clientId: CLOUD_OAUTH_CLIENT_ID,
+    projectId: '',
+    autoUpload: false,
+    deviceLabel: defaultDeviceLabel(),
+  };
 }
 
 /** Reads the stored config, filling in defaults for anything missing. */
@@ -91,7 +100,13 @@ export function loadCloudBackupConfig(): CloudBackupConfig {
     const stored = raw as Record<string, unknown>;
     return {
       bucket: typeof stored.bucket === 'string' ? stored.bucket : defaults.bucket,
-      clientId: typeof stored.clientId === 'string' ? stored.clientId : defaults.clientId,
+      // The product client is the default, so an empty stored value falls
+      // back to it rather than disabling Google sign-in.
+      clientId:
+        typeof stored.clientId === 'string' && stored.clientId.trim()
+          ? stored.clientId
+          : defaults.clientId,
+      projectId: typeof stored.projectId === 'string' ? stored.projectId : defaults.projectId,
       autoUpload: stored.autoUpload === true,
       deviceLabel:
         typeof stored.deviceLabel === 'string' && stored.deviceLabel.trim()
@@ -108,6 +123,7 @@ export function saveCloudBackupConfig(patch: Partial<CloudBackupConfig>): CloudB
   const merged = loadCloudBackupConfig();
   if (patch.bucket !== undefined) merged.bucket = patch.bucket;
   if (patch.clientId !== undefined) merged.clientId = patch.clientId;
+  if (patch.projectId !== undefined) merged.projectId = patch.projectId;
   if (patch.autoUpload !== undefined) merged.autoUpload = patch.autoUpload;
   if (patch.deviceLabel !== undefined) merged.deviceLabel = patch.deviceLabel;
   settingsRepo.set(SETTINGS_NAMESPACE, SETTINGS_KEY, merged);
@@ -366,13 +382,16 @@ export async function connectGoogle(clientSecret?: string): Promise<CloudConnect
   if (!isDesktopShell()) throw new Error(DESKTOP_ONLY);
   const config = loadCloudBackupConfig();
   const clientId = config.clientId.trim();
+  /* The product-owned client's secret is the default; a caller-supplied one
+     (a developer using their own client) wins. */
+  const secret = (clientSecret ?? '').trim() || CLOUD_OAUTH_CLIENT_SECRET || undefined;
   const started = await invoke<DeviceCodeAnswer>('gcs_connect_start', { clientId });
   const generation = ++pollGeneration;
   const deviceCode = started?.device_code ?? '';
   if (deviceCode) {
     const deadline = Date.now() + Math.max(1, started?.expires_in ?? 1800) * 1000;
     const intervalMs = Math.max(1, started?.interval ?? 5) * 1000;
-    void pollForConnection(generation, deadline, intervalMs, clientId, clientSecret, deviceCode);
+    void pollForConnection(generation, deadline, intervalMs, clientId, secret, deviceCode);
   }
   return {
     userCode: started?.user_code ?? '',
@@ -394,5 +413,41 @@ export async function isCloudConnected(): Promise<boolean> {
     return status?.connected === true;
   } catch {
     return false;
+  }
+}
+
+// ---- bucket ----
+
+/**
+ * Makes the bucket usable without a trip to the Google Cloud Console.
+ *
+ * Checks it first; only when it is missing does it create it in the
+ * operator's project (the bucket name is globally unique, so the project is
+ * what the create call needs). The final check is what reports success - a
+ * create can answer "already existed" for a name someone else owns.
+ */
+export async function createBucketIfMissing(): Promise<{ ok: boolean; detail: string }> {
+  if (!isDesktopShell()) return { ok: false, detail: DESKTOP_ONLY };
+  const config = loadCloudBackupConfig();
+  const bucket = config.bucket.trim();
+  const project = config.projectId.trim();
+  if (!bucket) return { ok: false, detail: 'Enter a bucket name first.' };
+  try {
+    const check = await invoke<{ ok?: boolean; message?: string }>('gcs_check_bucket', { bucket });
+    if (check?.ok) return { ok: true, detail: 'The bucket is ready.' };
+    if (!project) {
+      return { ok: false, detail: 'Enter the Google Cloud project id so the bucket can be created.' };
+    }
+    const created = await invoke<{ created?: boolean }>('gcs_create_bucket', { bucket, project });
+    const after = await invoke<{ ok?: boolean; message?: string }>('gcs_check_bucket', { bucket });
+    if (after?.ok) {
+      return {
+        ok: true,
+        detail: created?.created === false ? 'The bucket already existed and is ready.' : 'The bucket was created.',
+      };
+    }
+    return { ok: false, detail: after?.message || 'The bucket is still not reachable.' };
+  } catch (err) {
+    return { ok: false, detail: errorDetail(err) };
   }
 }

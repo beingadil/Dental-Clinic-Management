@@ -628,6 +628,57 @@ pub async fn gcs_check_bucket(app: AppHandle, bucket: String) -> Result<BucketCh
     })
 }
 
+/// Nearest multi-region to the lab. A bucket's location cannot be changed
+/// later, so this is a deliberate one-line decision, not a default.
+const BUCKET_LOCATION: &str = "ASIA";
+
+#[derive(Serialize)]
+pub struct BucketCreation {
+    created: bool,
+}
+
+/// Creates the backup bucket in the operator's Google Cloud project.
+///
+/// `created: false` means the bucket already existed (HTTP 409) - a success
+/// for the caller, which follows this with a reachability check.
+#[tauri::command]
+pub async fn gcs_create_bucket(
+    app: AppHandle,
+    bucket: String,
+    project: String,
+) -> Result<BucketCreation, String> {
+    let bucket = validate_bucket(&bucket)?;
+    let project = project.trim();
+    if project.is_empty()
+        || !project
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | ':' | '.'))
+    {
+        return Err("Enter the Google Cloud project id (letters, digits, dashes).".into());
+    }
+    let token = access_token(&app).await?;
+    let client = http_client()?;
+    let body = serde_json::json!({ "name": bucket, "location": BUCKET_LOCATION });
+    let response = client
+        .post(format!(
+            "{GCS_API}/storage/v1/b?project={}",
+            form_encode(project)
+        ))
+        .bearer_auth(&token)
+        .json(&body)
+        .send()
+        .await
+        .map_err(|e| format!("Cannot reach Google Cloud Storage: {e}"))?;
+    let status = response.status().as_u16();
+    if status == 409 {
+        return Ok(BucketCreation { created: false });
+    }
+    if !(200..300).contains(&status) {
+        return Err(gcs_http_error(status));
+    }
+    Ok(BucketCreation { created: true })
+}
+
 #[derive(Serialize)]
 pub struct UploadedObject {
     name: String,

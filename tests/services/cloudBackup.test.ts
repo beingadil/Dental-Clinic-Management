@@ -22,6 +22,8 @@ const state = vi.hoisted(() => ({
   uploaded: [] as Array<{ bucket: string; object: string; bytesB64: string }>,
   listed: [] as Array<{ name: string; size: number; updated: string }>,
   deleted: [] as string[],
+  bucketOk: false,
+  createdBuckets: [] as string[],
   downloadB64: '',
   failUpload: false,
   failList: false,
@@ -65,6 +67,16 @@ vi.mock('@tauri-apps/api/core', () => ({
     }
     if (cmd === 'gcs_download') return { bytes_b64: state.downloadB64 };
     if (cmd === 'gcs_status') return { connected: state.connected };
+    if (cmd === 'gcs_check_bucket') {
+      return state.bucketOk
+        ? { ok: true, message: 'The bucket is reachable.' }
+        : { ok: false, message: 'The bucket does not exist or this account cannot see it (404).' };
+    }
+    if (cmd === 'gcs_create_bucket') {
+      state.createdBuckets.push(args.bucket);
+      state.bucketOk = true;
+      return { created: true };
+    }
     return null;
   }),
 }));
@@ -72,6 +84,7 @@ vi.mock('@tauri-apps/api/core', () => ({
 import {
   CLOUD_RETENTION,
   connectGoogle,
+  createBucketIfMissing,
   downloadCloudBackup,
   isCloudConnected,
   pruneCloudBackups,
@@ -96,6 +109,8 @@ describe('cloud backup', () => {
     state.uploaded = [];
     state.listed = [];
     state.deleted = [];
+    state.bucketOk = false;
+    state.createdBuckets = [];
     state.downloadB64 = '';
     state.failUpload = false;
     state.failList = false;
@@ -114,6 +129,27 @@ describe('cloud backup', () => {
     await expect(connectGoogle()).rejects.toThrow(/desktop app/i);
     await expect(downloadCloudBackup('x.dentalbackup')).rejects.toThrow(/desktop app/i);
     expect(await isCloudConnected()).toBe(false);
+  });
+
+  it('creates the bucket only when the check says it is missing', async () => {
+    state.config = { ...state.config, bucket: 'lab-backups', projectId: 'lab-project' };
+    state.bucketOk = true;
+    expect((await createBucketIfMissing()).ok).toBe(true);
+    expect(state.createdBuckets).toHaveLength(0);
+
+    state.bucketOk = false;
+    const result = await createBucketIfMissing();
+    expect(result.ok).toBe(true);
+    expect(state.createdBuckets).toEqual(['lab-backups']);
+  });
+
+  it('asks for the project id instead of creating a bucket without one', async () => {
+    state.config = { ...state.config, bucket: 'lab-backups', projectId: '' };
+    state.bucketOk = false;
+    const result = await createBucketIfMissing();
+    expect(result.ok).toBe(false);
+    expect(result.detail).toMatch(/project/i);
+    expect(state.createdBuckets).toHaveLength(0);
   });
 
   it('uploads the sealed package under dental-backups/<device>/<timestamp>.dentalbackup', async () => {

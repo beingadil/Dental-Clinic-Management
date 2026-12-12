@@ -31,6 +31,7 @@ import {
 } from '../../services/backupScheduler';
 import {
   connectGoogle,
+  createBucketIfMissing,
   disconnectGoogle,
   downloadCloudBackup,
   isCloudConnected,
@@ -42,6 +43,7 @@ import {
   type CloudBackupObject,
   type CloudConnectPrompt,
 } from '../../services/cloudBackup';
+import { CLOUD_CLIENT_CONFIGURED } from '../../config/cloud';
 
 import { PersistenceHealthPanel } from './PersistenceHealthPanel';
 import { initEngineFromBytes, getDatabase } from '../../db';
@@ -161,7 +163,7 @@ export const BackupTab: React.FC<{
   const [cloudConnected, setCloudConnected] = useState(false);
   const [connectPrompt, setConnectPrompt] = useState<CloudConnectPrompt | null>(null);
   const [clientSecret, setClientSecret] = useState('');
-  const [cloudBusy, setCloudBusy] = useState<null | 'connect' | 'upload' | 'list' | 'download'>(null);
+  const [cloudBusy, setCloudBusy] = useState<null | 'connect' | 'bucket' | 'upload' | 'list' | 'download'>(null);
   const [cloudBackups, setCloudBackups] = useState<CloudBackupObject[] | null>(null);
   const [cloudListError, setCloudListError] = useState<string | null>(null);
   const [cloudRestoreOpen, setCloudRestoreOpen] = useState(false);
@@ -350,6 +352,18 @@ export const BackupTab: React.FC<{
 
   const handleToggleAutoUpload = () => {
     saveCloudField({ autoUpload: !cloudConfig.autoUpload });
+  };
+
+  const handleCreateBucket = async () => {
+    setCloudBusy('bucket');
+    try {
+      const result = await createBucketIfMissing();
+      setBackupMessage({ type: result.ok ? 'success' : 'error', text: result.detail });
+    } catch (err) {
+      setBackupMessage({ type: 'error', text: `Could not prepare the bucket: ${cloudErrorText(err)}` });
+    } finally {
+      setCloudBusy(null);
+    }
   };
 
   const handleUploadNow = async () => {
@@ -1067,35 +1081,62 @@ export const BackupTab: React.FC<{
               placeholder="my-clinic-backups"
               className="set-input"
             />
+            <button
+              type="button"
+              onClick={() => void handleCreateBucket()}
+              disabled={cloudBusy === 'bucket'}
+              className="mt-1.5 text-[11px] font-bold text-indigo-600 hover:text-indigo-800 disabled:opacity-50 cursor-pointer"
+            >
+              {cloudBusy === 'bucket' ? 'Checking the bucket…' : 'Create the bucket if it does not exist'}
+            </button>
           </label>
           <label className="block">
             <span className="block text-[10px] font-bold uppercase tracking-wide text-slate-500 mb-1">
-              OAuth client id
+              Google Cloud project id
             </span>
             <input
-              value={cloudConfig.clientId}
-              onChange={(e) => setCloudConfig((c) => ({ ...c, clientId: e.target.value }))}
-              onBlur={() => saveCloudField({ clientId: cloudConfig.clientId })}
-              placeholder="xxxx.apps.googleusercontent.com"
-              className="set-input"
-            />
-          </label>
-          <label className="block">
-            <span className="block text-[10px] font-bold uppercase tracking-wide text-slate-500 mb-1">
-              OAuth client secret (optional)
-            </span>
-            <input
-              type="password"
-              value={clientSecret}
-              onChange={(e) => setClientSecret(e.target.value)}
-              placeholder="Only if your OAuth client requires one"
-              autoComplete="off"
+              value={cloudConfig.projectId}
+              onChange={(e) => setCloudConfig((c) => ({ ...c, projectId: e.target.value }))}
+              onBlur={() => saveCloudField({ projectId: cloudConfig.projectId })}
+              placeholder="my-lab-project"
               className="set-input"
             />
             <span className="block mt-1 text-[10px] text-slate-500">
-              Never stored in settings - sealed by the desktop backend when you connect.
+              Only needed to create the bucket - it is the project the bucket will belong to.
             </span>
           </label>
+          {!CLOUD_CLIENT_CONFIGURED && (
+            <>
+              <label className="block">
+                <span className="block text-[10px] font-bold uppercase tracking-wide text-slate-500 mb-1">
+                  OAuth client id
+                </span>
+                <input
+                  value={cloudConfig.clientId}
+                  onChange={(e) => setCloudConfig((c) => ({ ...c, clientId: e.target.value }))}
+                  onBlur={() => saveCloudField({ clientId: cloudConfig.clientId })}
+                  placeholder="xxxx.apps.googleusercontent.com"
+                  className="set-input"
+                />
+              </label>
+              <label className="block">
+                <span className="block text-[10px] font-bold uppercase tracking-wide text-slate-500 mb-1">
+                  OAuth client secret (optional)
+                </span>
+                <input
+                  type="password"
+                  value={clientSecret}
+                  onChange={(e) => setClientSecret(e.target.value)}
+                  placeholder="Only if your OAuth client requires one"
+                  autoComplete="off"
+                  className="set-input"
+                />
+                <span className="block mt-1 text-[10px] text-slate-500">
+                  Never stored in settings - sealed by the desktop backend when you connect.
+                </span>
+              </label>
+            </>
+          )}
           <label className="block">
             <span className="block text-[10px] font-bold uppercase tracking-wide text-slate-500 mb-1">
               This device&apos;s label

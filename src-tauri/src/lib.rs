@@ -1673,6 +1673,7 @@ pub fn run() {
             gcs_backup::gcs_status,
             gcs_backup::gcs_disconnect,
             gcs_backup::gcs_check_bucket,
+            gcs_backup::gcs_create_bucket,
             gcs_backup::gcs_upload,
             gcs_backup::gcs_list,
             gcs_backup::gcs_download,

@@ -122,3 +122,7 @@ owns every network call and credential.
   client of type "TV and limited input device", create a private bucket, then enter the
   client id (and secret, if the client has one) and the bucket name in Settings ->
   Database & Backup. The full checklist is in `docs/SMOKE_TEST_CHECKLIST.md`.
+- **Product-owned client:** when `src/config/cloud.ts` carries the lab's own OAuth client,
+  Settings hides the client id/secret fields - the operator only connects Google, names the
+  bucket (and the project id, which lets "Create the bucket" make it in-app instead of in the
+  Google Cloud Console).
