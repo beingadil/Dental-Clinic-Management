@@ -405,6 +405,70 @@ fn db_backup_file(state: State<DbState>) -> Result<String, String> {
     Ok(target.to_string_lossy().to_string())
 }
 
+/// Keeps the current database file beside itself as `.premigration`.
+///
+/// The one-time encryption migration replaces the only copy of the clinic's
+/// database, so the plaintext original must survive the swap. It is deleted
+/// only on a later boot that opened the sealed file successfully
+/// (`db_premigration_delete`), because until then it is the only recoverable
+/// version. No caller-supplied path: the target is always the app's own file.
+#[tauri::command]
+fn db_premigration_save(state: State<DbState>) -> Result<Option<String>, String> {
+    let path = {
+        let path_lock = state.path.lock().unwrap();
+        path_lock
+            .as_ref()
+            .ok_or_else(|| "database not loaded".to_string())?
+            .clone()
+    };
+    if !path.is_file() {
+        return Ok(None);
+    }
+    let target = path.with_extension("sqlite.premigration");
+    let tmp = path.with_extension("sqlite.premigration.tmp");
+    let bytes = fs::read(&path).map_err(|e| format!("pre-migration copy failed: {e}"))?;
+    {
+        let mut f = fs::File::create(&tmp).map_err(|e| {
+            let _ = fs::remove_file(&tmp);
+            format!("pre-migration copy failed: {e}")
+        })?;
+        f.write_all(&bytes)
+            .map_err(|e| {
+                let _ = fs::remove_file(&tmp);
+                format!("pre-migration copy failed: {e}")
+            })?;
+        f.sync_all()
+            .map_err(|e| {
+                let _ = fs::remove_file(&tmp);
+                format!("pre-migration copy failed: {e}")
+            })?;
+    }
+    fs::rename(&tmp, &target).map_err(|e| {
+        let _ = fs::remove_file(&tmp);
+        format!("pre-migration copy failed: {e}")
+    })?;
+    Ok(Some(target.to_string_lossy().to_string()))
+}
+
+/// Removes the `.premigration` copy. Only called after the sealed database
+/// has opened, so the copy has proven it is no longer needed.
+#[tauri::command]
+fn db_premigration_delete(state: State<DbState>) -> Result<bool, String> {
+    let path = {
+        let path_lock = state.path.lock().unwrap();
+        path_lock
+            .as_ref()
+            .ok_or_else(|| "database not loaded".to_string())?
+            .clone()
+    };
+    let target = path.with_extension("sqlite.premigration");
+    if !target.is_file() {
+        return Ok(false);
+    }
+    fs::remove_file(&target).map_err(|e| format!("cannot remove the pre-migration copy: {e}"))?;
+    Ok(true)
+}
+
 /// SHA-256 of a file inside an approved directory — used to verify offline
 /// update packages and backup integrity. Restricted to the app's database
 /// directory (backups live there) and the staged-update temp dir; an
@@ -1580,6 +1644,8 @@ pub fn run() {
             auth_index_load,
             auth_index_save,
             db_backup_file,
+            db_premigration_save,
+            db_premigration_delete,
             backup_list,
             backup_delete,
             file_sha256,

@@ -100,6 +100,7 @@ import { dbRows, dbMirror } from './hooks/domainState';
 import { isDatabaseReady } from '../db/core';
 import { DEFAULT_BRANDING_SETTINGS } from '../db/defaults';
 import { syncCollectionsToDb, getLastSyncError } from '../db/syncCore';
+import { takePendingSignIn } from '../services/pendingSignIn';
 import { runIntegrityCheckSafe, IntegrityReport } from '../db/integrityCheck';
 import {
   usersRepo, casesRepo, caseTemplatesRepo,
@@ -129,11 +130,16 @@ interface AppContextType {
   currentView: string;
   setCurrentView: (view: string) => void;
   user: UserProfile | null;
-  /** True while the persisted session is being checked at boot. */
-  sessionRestoring: boolean;
   users: UserProfile[];
   login: (usernameOrEmail: string, passwordAttempt: string, rememberMe?: boolean) => Promise<boolean>;
   logout: () => void;
+  /**
+   * Accounts that cannot open the newly encrypted database until an
+   * administrator resets their password. Non-null right after the one-time
+   * migration; the dialog it drives must be acknowledged, not dismissed.
+   */
+  atRestMigration: { accounts: { id: string; name: string; username: string }[] } | null;
+  acknowledgeAtRestMigration: () => void;
   todayStr: string;
   addUser: (newUser: Omit<UserProfile, 'id' | 'created_at'>) => Promise<UserProfile | undefined>;
   updateUser: (id: string, updates: Partial<UserProfile>) => void;
@@ -406,13 +412,15 @@ function randomToken(bytes = 16): string {
 }
 
 /**
- * The session token lives in localStorage for a remembered login (survives
- * closing the app) and in sessionStorage otherwise (dies with the window).
- * Reads check both, and a write always clears the other store so one token
- * never exists twice.
+ * The session token lives in sessionStorage: a session belongs to this tab,
+ * and a reload starts locked anyway (the data key is memory-only, so nothing
+ * could be read without a password even if a token came back).
+ *
+ * Reads check both stores so a token written by an older build is found and
+ * cleared instead of lingering; a write always clears the other store so one
+ * token never exists twice.
  */
 const SESSION_TOKEN_KEY = 'dsw_session_token';
-const REMEMBER_SESSION_KEY = 'dsw_remember_session';
 
 function readSessionToken(): string | null {
   try {
@@ -425,11 +433,10 @@ function readSessionToken(): string | null {
   return null;
 }
 
-function writeSessionToken(token: string, persistent: boolean): void {
+function writeSessionToken(token: string): void {
   try {
-    const [target, other] = persistent ? [localStorage, sessionStorage] : [sessionStorage, localStorage];
-    other.removeItem(SESSION_TOKEN_KEY);
-    target.setItem(SESSION_TOKEN_KEY, JSON.stringify(token));
+    localStorage.removeItem(SESSION_TOKEN_KEY);
+    sessionStorage.setItem(SESSION_TOKEN_KEY, JSON.stringify(token));
   } catch { /* storage unavailable - the session still works in memory */ }
 }
 
@@ -446,15 +453,6 @@ function clearSessionToken(): void {
  * nothing that can be replayed as a sign-in.
  */
 const hashSessionToken = (raw: string): Promise<string> => sha256Hex(raw);
-
-/** A login is persistent unless it explicitly said otherwise. */
-function isPersistentSession(): boolean {
-  try {
-    return localStorage.getItem(REMEMBER_SESSION_KEY) !== '0';
-  } catch {
-    return true;
-  }
-}
 
 export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children }) => {
   const [currentView, setCurrentView] = useState<string>('dashboard');
@@ -498,62 +496,11 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   });
 
   const [user, setUser] = useState<UserProfile | null>(null);
-  /**
-   * True while the persisted session is being checked. Restoring is ASYNC now
-   * (the stored token is hashed before it is looked up), so App shows a splash
-   * while this is true instead of flashing the login page at every launch.
-   */
-  const [sessionRestoring, setSessionRestoring] = useState(() => !!readSessionToken());
 
-  // Session restore: raw token in browser storage -> its hash -> matching row
-  // in the SQLite `sessions` table -> the user. Otherwise the app starts
-  // logged out (never auto-authenticated, never from a cached user object).
-  useEffect(() => {
-    if (!sessionRestoring) return;
-    let cancelled = false;
-    void (async () => {
-      try {
-        const token = readSessionToken();
-        if (!token || !isDatabaseReady()) return;
-        const sess = sessionsRepo.findValid(await hashSessionToken(token));
-        if (cancelled) return;
-        if (!sess) {
-          clearSessionToken();
-          return;
-        }
-        const row = usersRepo.byId(sess.user_id) as any;
-        /* A disabled account must not come back through a 30-day session:
-           login checks is_active, restore has to check it too. */
-        if (!row || !row.is_active) {
-          clearSessionToken();
-          return;
-        }
-        const safe = { ...row } as any;
-        delete safe.password_hash;
-        delete safe.password_salt;
-        delete safe.password;
-        safe.isSuperAdmin = !!row.is_super_admin;
-        safe.clinic_ids = userClinicsRepo.idsForUser(row.id);
-        let perms = userPermissionsRepo.forUser(row.id);
-        if (!perms.length && !userPermissionsRepo.exists(row.id) && !row.is_super_admin) {
-          const baseline = roleBaselineFor(row.role);
-          if (baseline.length) {
-            try { userPermissionsRepo.setForUser(row.id, baseline); } catch { /* best-effort */ }
-            perms = baseline;
-          }
-        }
-        safe.permissions = row.is_super_admin ? ROLE_BASELINE['Super Admin'] : perms;
-        if (!cancelled) setUser(safe as UserProfile);
-      } catch {
-        /* fall through to logged-out */
-      } finally {
-        if (!cancelled) setSessionRestoring(false);
-      }
-    })();
-    return () => { cancelled = true; };
-    // Runs once: the restore decision is made at boot.
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, []);
+  /* No session restore at boot. The data key is memory-only, so a reloaded
+     page cannot read the database anyway; bringing a session back would only
+     put an operator in front of a locked engine. A reload always starts at the
+     sign-in screen, which unlocks the database with a password. */
 
   const [sidebarOpen, setSidebarOpen] = useState(false);
   const [searchTerm, setSearchTerm] = useState('');
@@ -884,6 +831,11 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         'dsw_session_token',
         'dsw_remember_user',
         'dsw_legacy_migration_done',
+        /* The wrapped data keys and the pre-migration copy are the database's
+           only companions: sweeping them would leave an encrypted file no
+           password could open. */
+        'dsw_auth_index',
+        'dsw_sqlite_snapshot.premigration',
       ]);
       const stale: string[] = [];
       for (let i = 0; i < localStorage.length; i++) {
@@ -905,14 +857,11 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     setBackupAuthorizationUser(user);
   }, [user]);
 
-  // Session state lives in the SQLite `sessions` table. localStorage caches only
-  // the opaque token (never the user object, never a password) so a valid
-  // session survives restarts.
+  // Session state lives in the SQLite `sessions` table. sessionStorage caches
+  // only the opaque token (never the user object, never a password) for the
+  // life of this tab.
   useEffect(() => {
-    /* Not before the boot restore has decided: with an async restore `user`
-       is null for a moment, and this effect would delete the stored token as
-       if the operator had signed out. */
-    if (!isDatabaseReady() || sessionRestoring) return;
+    if (!isDatabaseReady()) return;
     void (async () => {
       try {
         if (user) {
@@ -937,10 +886,9 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
               user.id,
               new Date(Date.now() + 30 * 86400000).toISOString(),
             );
-            /* "Remember me" decides where the token lives: localStorage keeps
-               the session across app restarts, sessionStorage ends it when the
-               window closes. It used to only remember the username. */
-            writeSessionToken(newToken, isPersistentSession());
+            /* The token is tab-scoped: a reload starts locked at the sign-in
+               screen, so there is nothing a longer-lived token could restore. */
+            writeSessionToken(newToken);
           }
         } else {
           const raw = readSessionToken();
@@ -954,7 +902,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         console.warn('[session] persist failed:', e);
       }
     })();
-  }, [user, sessionRestoring]);
+  }, [user]);
 
   /* Live session enforcement and sliding expiry.
    *
@@ -1046,6 +994,12 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
 
   // Auth, user management, and backup/restore/wipe orchestration live in
   // useAuthDomain (audit F2 continuation) - same surface as before.
+  /* The one-time encryption migration fills this with the accounts that must
+     be told they need a password reset. The dialog it drives cannot be closed
+     before the administrator acknowledges the list. */
+  const [atRestMigration, setAtRestMigration] = useState<{ accounts: { id: string; name: string; username: string }[] } | null>(null);
+  const acknowledgeAtRestMigration = () => setAtRestMigration(null);
+
   const {
     createInitialAdmin,
     login,
@@ -1067,6 +1021,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     loginBackoffState,
     showToast,
     genId,
+    onAtRestMigration: (accounts) => setAtRestMigration({ accounts }),
     snapshot: {
       cases, labs, caseTypes, invoices, notifications, templates, labContacts,
       labAddresses, pricingOverrides, labReviews, doctorPreferences, userPreferences,
@@ -1080,6 +1035,18 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     setQcInspections,
     refreshIntegrityReport: runIntegritySelfCheck,
   });
+
+  /* The locked boot screen already proved this password against the auth
+     index; hand it to the ordinary sign-in once so the active-account check,
+     session row and routing run exactly as a typed login. takePendingSignIn()
+     consumes it, so StrictMode's double mount cannot sign in twice. */
+  useEffect(() => {
+    const pending = takePendingSignIn();
+    if (!pending) return;
+    void login(pending.username, pending.password, false);
+    // One shot after the boot that unlocked the engine; login is re-created every render.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
 
 
   const deleteSavedVoucher = (id: string) => {
@@ -2627,7 +2594,8 @@ const deleteLab = (id: string) => {
 
         unreadCount,
         overdueCount,
-        sessionRestoring,
+        atRestMigration,
+        acknowledgeAtRestMigration,
 
         updateBrandingSettings,
         getBackupData,

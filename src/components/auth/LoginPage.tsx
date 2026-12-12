@@ -428,7 +428,12 @@ export const LoginPage: React.FC = () => {
                     onChange={(e) => setRememberMe(e.target.checked)}
                     className="h-4 w-4 rounded border-slate-300 text-brand-600 focus:ring-brand-600"
                   />
-                  <span className="text-xs font-medium text-slate-600">Keep me signed in</span>
+                  <span className="min-w-0">
+                    <span className="block text-xs font-medium text-slate-600">Keep me signed in</span>
+                    <span className="block text-[10px] leading-tight text-slate-400">
+                      Stays signed in on this tab only
+                    </span>
+                  </span>
                 </label>
 
                 <button

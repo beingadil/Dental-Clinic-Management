@@ -1,4 +1,4 @@
-import React, { useEffect, useState } from 'react';
+import React, { useCallback, useEffect, useState } from 'react';
 import { StrictMode } from 'react';
 import { createRoot } from 'react-dom/client';
 import App from './App';
@@ -9,6 +9,9 @@ import { flushNow } from './db/persistence';
 import { initBackupScheduler } from './services/backupScheduler';
 import { loadExpenses, materializeRecurring } from './services/expenseDomain';
 import { applyStoredTheme } from './theme/theme';
+import { LockedSignIn, type LockedUnlockResult } from './components/auth/LockedSignIn';
+import { lockAtRest, unlockAtRest } from './db/atRestSession';
+import { setPendingSignIn } from './services/pendingSignIn';
 
 // Re-apply from the mirror at module scope, before createRoot paints. The
 // inline script in index.html already did this for the first frame; running it
@@ -43,32 +46,45 @@ function snapshotSafe(event: any): void {
 }
 
 const Boot: React.FC = () => {
-  const [status, setStatus] = useState<'booting' | 'ready' | 'failed'>('booting');
+  /**
+   * 'locked' is the state of a sealed database with no key in memory: the file
+   * is intact, so this is a sign-in screen, not a failure. It is a separate
+   * status so the app never boots an empty engine over it.
+   */
+  const [status, setStatus] = useState<'booting' | 'locked' | 'ready' | 'failed'>('booting');
   const [error, setError] = useState<string | null>(null);
+
+  /** Work that only makes sense once a real engine is open. */
+  const afterBoot = useCallback(() => {
+    /* Boot hook, not a Settings side effect: the daily .bak rotation used
+       to start only when someone opened Settings → Backup, so a clinic PC
+       that never opened it had no automatic backup at all. Idempotent -
+       Settings calls it too. */
+    initBackupScheduler();
+    /* Monthly expenses are due with the month, not with the first visit
+       to the Expenses screen - a rent row that only exists after someone
+       looks at it is missing from every report until then. Idempotent:
+       each generated row points at its origin and a month fills once. */
+    try {
+      materializeRecurring(loadExpenses());
+    } catch (e) {
+      // A failed repeat must never block the app from starting.
+      // eslint-disable-next-line no-console
+      console.warn('[expenses] recurring materialisation failed', e);
+    }
+  }, []);
 
   useEffect(() => {
     let cancelled = false;
-    initializeDatabase({
-      locateFile: () => WASM_URL,
-    })
-      .then(() => {
-        /* Boot hook, not a Settings side effect: the daily .bak rotation used
-           to start only when someone opened Settings → Backup, so a clinic PC
-           that never opened it had no automatic backup at all. Idempotent -
-           Settings calls it too. */
-        initBackupScheduler();
-        /* Monthly expenses are due with the month, not with the first visit
-           to the Expenses screen - a rent row that only exists after someone
-           looks at it is missing from every report until then. Idempotent:
-           each generated row points at its origin and a month fills once. */
-        try {
-          materializeRecurring(loadExpenses());
-        } catch (e) {
-          // A failed repeat must never block the app from starting.
-          // eslint-disable-next-line no-console
-          console.warn('[expenses] recurring materialisation failed', e);
+    initializeDatabase({ locateFile: () => WASM_URL })
+      .then((outcome) => {
+        if (cancelled) return;
+        if (outcome.locked) {
+          setStatus('locked');
+          return;
         }
-        if (!cancelled) setStatus('ready');
+        afterBoot();
+        setStatus('ready');
       })
       .catch((err) => {
         // eslint-disable-next-line no-console
@@ -81,7 +97,42 @@ const Boot: React.FC = () => {
     return () => {
       cancelled = true;
     };
-  }, []);
+  }, [afterBoot]);
+
+  /**
+   * The locked screen proved the password against the auth index. Open the
+   * engine with the key now in memory, then hand the same credentials to the
+   * ordinary sign-in (active account check, session, routing) once the app
+   * mounts - the operator types the password exactly once.
+   */
+  const unlock = async (username: string, password: string): Promise<LockedUnlockResult> => {
+    const atRest = await unlockAtRest(username, password);
+    if (atRest !== 'ok') return atRest;
+
+    setPendingSignIn({ username, password });
+    setStatus('booting');
+    try {
+      const outcome = await initializeDatabase({ locateFile: () => WASM_URL });
+      if (outcome.locked) {
+        // The index unwrapped a key the file does not accept: stay locked
+        // rather than let autosave run with the wrong key.
+        lockAtRest();
+        setPendingSignIn(null);
+        setStatus('locked');
+        return 'wrong-password';
+      }
+      afterBoot();
+      setStatus('ready');
+      return 'ok';
+    } catch (err) {
+      // eslint-disable-next-line no-console
+      console.error('[db] unlock failed', err);
+      lockAtRest();
+      setPendingSignIn(null);
+      setStatus('locked');
+      return 'open-failed';
+    }
+  };
 
   if (status === 'booting') {
     return (
@@ -91,6 +142,10 @@ const Boot: React.FC = () => {
         <div className="text-ink-muted text-sm">All data stays on this computer</div>
       </div>
     );
+  }
+
+  if (status === 'locked') {
+    return <LockedSignIn onUnlock={unlock} />;
   }
 
   if (status === 'failed') {

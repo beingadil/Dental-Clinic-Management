@@ -17,6 +17,8 @@ import { getClinicalSpecs } from '../../services/clinicalSpecsService';
 import { backoffWaitMs, passwordProblem, recordAttempt } from './loginBackoff';
 import { DEFAULT_BRANDING_SETTINGS } from '../../db/defaults';
 import { currentDek, ensureUserKey, lockAtRest, rewrapAtRest, unlockAtRest } from '../../db/atRestSession';
+import { migrateToEncryptedAtRest } from '../../db/atRestMigration';
+import { loadAuthIndex } from '../../db/authIndexStore';
 
 /**
  * D3 — the tables a full wipe has to delete explicitly, because the collection
@@ -56,6 +58,12 @@ export function useAuthDomain(deps: {
   loginBackoffState: React.MutableRefObject<Map<string, { count: number; lastFail: number; until: number }>>;
   showToast: (message: string, type?: 'success' | 'error' | 'info' | 'warning') => void;
   genId: (prefix: string) => string;
+  /**
+   * Called after the one-time encryption migration when some active accounts
+   * have no key for the database yet: the shell must tell the administrator
+   * before the dialog may close.
+   */
+  onAtRestMigration: (accounts: { id: string; name: string; username: string }[]) => void;
   // Backup/restore/wipe need every collection's raw state.
   snapshot: {
     cases: DentalCase[]; labs: DentalLab[]; caseTypes: CaseType[]; invoices: Invoice[];
@@ -95,6 +103,7 @@ export function useAuthDomain(deps: {
 }) {
   const {
     user, setUser, users, setUsers, setCurrentView, loginBackoffState, showToast, genId, snapshot,
+    onAtRestMigration,
     setCases, setLabs, setCaseTypes, setInvoices, setAdvancePayments, setAccountAdjustments,
     setJournalEntries, setAuditEvents, setReconciliationItems, setNotifications, setTemplates,
     setLabContacts, setLabAddresses, setPricingOverrides, setLabReviews, setDoctorPreferences,
@@ -222,10 +231,9 @@ export function useAuthDomain(deps: {
       return false;
     }
 
-    // Remember me support: the username is a convenience, the flag decides
-    // whether the session token survives closing the app (localStorage) or
-    // ends with the window (sessionStorage). See AppContext's token helpers.
-    try { localStorage.setItem('dsw_remember_session', rememberMe ? '1' : '0'); } catch (e) {}
+    /* Remember me now only remembers the username: the session token lives in
+       sessionStorage, and a reload starts locked at the sign-in screen - there
+       is no longer a session to restore across restarts. */
     if (rememberMe) {
       try { localStorage.setItem('dsw_remember_user', usernameOrEmail.trim()); } catch (e) {}
     } else {
@@ -264,6 +272,28 @@ export function useAuthDomain(deps: {
              open the database and the sign-in is refused rather than opening
              a second, orphaned data key. */
           if (atRest === 'no-key' && !(await ensureUserKey(row.id, row.username, passwordAttempt))) {
+            return false;
+          }
+          /* First sign-in after the update: seal the plaintext file. This runs
+             while the password is in hand (the only moment the key can be
+             wrapped) and a failure REFUSES the sign-in - letting autosave
+             encrypt without the verified envelope is exactly the loss this
+             migration exists to prevent. */
+          try {
+            if ((await migrateToEncryptedAtRest()) === 'migrated') {
+              const index = await loadAuthIndex();
+              const keyed = new Set((index?.entries ?? []).map((e) => e.userId));
+              const accounts = (usersRepo.all() as UserRow[])
+                .filter((u) => u.is_active && u.id !== row.id && !keyed.has(u.id))
+                .map((u) => ({ id: u.id, name: u.name, username: u.username }));
+              if (accounts.length > 0) onAtRestMigration(accounts);
+            }
+          } catch (err) {
+            showToast(
+              err instanceof Error ? err.message : 'Your database was not encrypted - nothing was changed.',
+              'error',
+            );
+            lockAtRest();
             return false;
           }
           /* Upgrade a hash made with an older (cheaper) cost now that the
@@ -801,7 +831,10 @@ export function useAuthDomain(deps: {
     try {
       if (typeof window !== 'undefined' && window.localStorage) {
         Object.keys(localStorage).forEach((key) => {
-          if (key && key.startsWith('dsw_')) {
+          /* The wrapped data keys survive a reset for the same reason user
+             accounts do: without them the kept accounts could never open the
+             encrypted database again. Everything else dsw_* goes. */
+          if (key && key.startsWith('dsw_') && key !== 'dsw_auth_index') {
             safeRemoveItem(key);
           }
         });

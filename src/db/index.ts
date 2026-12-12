@@ -2,18 +2,49 @@ import initSqlJs from 'sql.js';
 import { SqliteEngine, SqlJsStatic, DbError } from './engine';
 import { seedDatabase } from './seeds';
 import { runLegacyMigration } from './legacyMigrator';
-import { backupDesktopFileNow, installAutoPersistence, isDesktop, loadSnapshot } from './persistence';
+import {
+  backupDesktopFileNow, dropPreMigrationSnapshot, installAutoPersistence, isDesktop, loadSnapshot,
+  wasLastSnapshotEncrypted,
+} from './persistence';
 import { setDatabase, getDatabase, isDatabaseReady, exportDatabaseBytes } from './core';
 import { runIntegrityCheck } from './integrityCheck';
+import { AtRestLockedError } from './atRest';
 
 export { getDatabase, isDatabaseReady, exportDatabaseBytes };
-let bootPromise: Promise<SqliteEngine> | null = null;
+let bootPromise: Promise<BootOutcome> | null = null;
 let wasmLocator: ((file: string) => string) | null = null;
+
+/**
+ * What a boot produced.
+ *
+ * `locked` is a real outcome, not an error: the stored database is sealed and
+ * no key is in memory, so the app shows the sign-in screen and boots again
+ * once a password has unwrapped the key. `engine` is null exactly then - never
+ * an empty engine, which autosave would write over the sealed file.
+ */
+export interface BootOutcome {
+  engine: SqliteEngine | null;
+  locked: boolean;
+}
 
 export interface BootOptions {
   /** Browser wasm locator (from ?url import or a vendored public path). Optional under Node/test. */
   locateFile?: (file: string) => string;
 }
+
+/** True after a boot stopped because the database needed a sign-in. */
+let databaseLocked = false;
+export function isDatabaseLocked(): boolean {
+  return databaseLocked;
+}
+
+/**
+ * The browser writer lock is held for the lifetime of the page, so it may be
+ * requested once: asking again from the same tab (after the sign-in retries the
+ * boot) would see the lock as taken and refuse to start the app against itself.
+ */
+let writerLockHeld = false;
+
 
 /**
  * Browser build only: one tab owns the database.
@@ -60,20 +91,43 @@ export async function acquireBrowserWriterLock(): Promise<void> {
  * 4. seeds defaults on first run,
  * 5. imports legacy localStorage data (one-time, generates a report),
  * 6. installs debounced autosave persistence.
+ *
+ * When the snapshot is sealed and no key is in memory, this resolves
+ * `{ engine: null, locked: true }` instead of throwing: the sign-in screen
+ * unwraps the key and calls this again (the rejected boot is not cached).
  */
-export function initializeDatabase(options: BootOptions = {}): Promise<SqliteEngine> {
+export function initializeDatabase(options: BootOptions = {}): Promise<BootOutcome> {
   if (!bootPromise) {
     if (options.locateFile) wasmLocator = options.locateFile;
     bootPromise = (async () => {
       // One writer per browser origin: a second tab must not overwrite the
       // first one's snapshot (desktop is guarded by the single-instance mutex).
-      if (!isDesktop()) await acquireBrowserWriterLock();
-      const engine = await initEngineFromBytes(await loadSnapshot() ?? undefined, {
-        backupBeforeMigration: true,
-      });
+      if (!isDesktop() && !writerLockHeld) {
+        await acquireBrowserWriterLock();
+        writerLockHeld = true;
+      }
+      let engine: SqliteEngine;
+      try {
+        engine = await initEngineFromBytes(await loadSnapshot() ?? undefined, {
+          backupBeforeMigration: true,
+        });
+      } catch (err) {
+        /* Locked is a state, not a failure: the file is intact and the
+           sign-in screen can open it. Other errors stay fatal. */
+        if (err instanceof AtRestLockedError) {
+          databaseLocked = true;
+          bootPromise = null; // retry after a password unlocks the key
+          return { engine: null, locked: true };
+        }
+        throw err;
+      }
+      databaseLocked = false;
+      /* The sealed file has now opened once. Only here may the plaintext
+         pre-migration copy go (see keepPreMigrationSnapshot). */
+      if (wasLastSnapshotEncrypted()) await dropPreMigrationSnapshot();
       await seedDatabase();
       await runLegacyMigration();
-      return engine;
+      return { engine, locked: false };
     })().catch((err) => {
       bootPromise = null;
       throw new DbError(`Database boot failed: ${err instanceof Error ? err.message : String(err)}`, 'DB_OPEN', err);

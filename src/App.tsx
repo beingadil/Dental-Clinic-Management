@@ -7,6 +7,7 @@ import { SaveFailureBanner } from './components/common/SaveFailureBanner';
 import { Sidebar } from './components/common/Sidebar';
 import { LockScreen } from './components/common/LockScreen';
 import { LoginPage } from './components/auth/LoginPage';
+import { AtRestMigrationDialog } from './components/auth/AtRestMigrationDialog';
 import { GlobalToast } from './components/common/GlobalToast';
 import { VoiceShell } from './components/voice/VoiceShell';
 import { ErrorBoundary } from './components/common/ErrorBoundary';
@@ -61,7 +62,7 @@ const MainAppContent: React.FC = () => {
   // re-render and always sees the current state — `addCase` numbers cases from
   // the render closure it was created in, so a stale handle books duplicates.
   const app = useApp();
-  const { user, sessionRestoring, currentView, selectedCaseForModal, setSelectedCaseForModal } = app;
+  const { user, currentView, selectedCaseForModal, setSelectedCaseForModal, atRestMigration, acknowledgeAtRestMigration } = app;
   // Analytics & Reports is a nav GROUP of two views; the rail (and the role
   // login redirect) hands over a view id, this resolves which surface it is.
   const reportsTab = reportsTabForView(currentView);
@@ -111,17 +112,6 @@ const MainAppContent: React.FC = () => {
     }
   }, []);
 
-  /* A session check is in flight: show the same quiet splash the database boot
-     uses instead of flashing the login page on every launch. */
-  if (sessionRestoring) {
-    return (
-      <div className="h-screen w-screen flex flex-col items-center justify-center bg-slate-50 gap-4">
-        <div className="w-10 h-10 border-4 border-indigo-200 border-t-indigo-600 rounded-full animate-spin" />
-        <div className="text-slate-600 font-medium">Restoring your session…</div>
-      </div>
-    );
-  }
-
   if (!user) {
     return (
       <>
@@ -144,6 +134,14 @@ const MainAppContent: React.FC = () => {
         <span className="app-room-orb app-room-orb--c" />
       </div>
       <LockScreen />
+      {/* The one-time encryption migration's notice: shown over the shell
+          until the administrator acknowledges who needs a password reset. */}
+      {atRestMigration && (
+        <AtRestMigrationDialog
+          accounts={atRestMigration.accounts}
+          onDone={acknowledgeAtRestMigration}
+        />
+      )}
       {/* Keyboard users land here first. Without it, reaching the dashboard
           means tabbing through the whole rail and then every header control on
           every page load — the rail comes first in DOM order because it is

@@ -203,6 +203,12 @@ async function desktopDb(): Promise<{
   // sends text.
   auth_index_load: () => Promise<string | null>;
   auth_index_save: (args: { text: string }) => Promise<void>;
+  // The plaintext copy kept across the one-time migration. Rust owns both
+  // paths for the same reason: the webview never chooses where a copy of the
+  // clinic's database lands, and the copy is removed only after the sealed
+  // file has actually opened once.
+  db_premigration_save: () => Promise<string | null>;
+  db_premigration_delete: () => Promise<boolean>;
 }> {
   return {
     db_load: () => invoke('db_load'),
@@ -211,6 +217,8 @@ async function desktopDb(): Promise<{
     db_backup_file: () => invoke('db_backup_file'),
     auth_index_load: () => invoke('auth_index_load'),
     auth_index_save: (args) => invoke('auth_index_save', args),
+    db_premigration_save: () => invoke('db_premigration_save'),
+    db_premigration_delete: () => invoke('db_premigration_delete'),
   };
 }
 
@@ -388,8 +396,19 @@ function dropLegacySnapshot(): void {
   lsRemove(SNAPSHOT_KEY);
 }
 
-/** Loads the persisted engine bytes: real file on desktop, IndexedDB (or localStorage) in browser. */
-export async function loadSnapshot(): Promise<Uint8Array | null> {
+/** Raw stored bytes plus whether a stored file/record actually existed. */
+interface StoredSnapshot {
+  bytes: Uint8Array;
+  existed: boolean;
+}
+
+/**
+ * Reads the snapshot exactly as stored - the at-rest envelope, or a legacy
+ * plaintext SQLite file - and nothing else. Deciding what those bytes MEAN is
+ * loadSnapshot's job; the migration needs the raw bytes so it can seal the
+ * very file it read instead of a re-export that may differ from it.
+ */
+async function readStoredSnapshot(): Promise<StoredSnapshot | null> {
   if (isDesktop()) {
     const tauri = await desktopDb();
     const info = await tauri.db_load();
@@ -407,7 +426,6 @@ export async function loadSnapshot(): Promise<Uint8Array | null> {
      * genuinely new install (no file) or an unreadable file that does not
      * exist yet.
      */
-    let stored: Uint8Array | null = null;
     try {
       const b64 = await tauri.db_read_bytes();
       /* An EMPTY file holds nothing to protect. SQLite leaves the file at 0
@@ -415,7 +433,7 @@ export async function loadSnapshot(): Promise<Uint8Array | null> {
          that failed before saving would otherwise make every later boot
          refuse - unbootable forever, with no restore UI reachable. */
       if (!b64) return null;
-      stored = b64decode(b64);
+      return { bytes: b64decode(b64), existed: info.existed };
     } catch (err) {
       if (!info.existed) return null;
       throw new Error(
@@ -425,17 +443,6 @@ export async function loadSnapshot(): Promise<Uint8Array | null> {
         { cause: err },
       );
     }
-    // Outside the catch: a locked or undecryptable file is not a read error,
-    // and folding it in would tell the user to restore a backup when all they
-    // need is to sign in.
-    const bytes = asSqliteBytes(await openSnapshotBytes(stored));
-    if (bytes) return bytes;
-    if (!info.existed) return null;
-    throw new Error(
-      `The database at ${info.path} exists but is not a readable SQLite database. The app ` +
-        'stopped instead of starting empty and overwriting it. Move the file aside or ' +
-        'restore a backup, then retry.',
-    );
   }
 
   let raw: string | null = null;
@@ -455,16 +462,128 @@ export async function loadSnapshot(): Promise<Uint8Array | null> {
     else lsRemove(SNAPSHOT_KEY);
     return null;
   }
-  let decoded: Uint8Array;
   try {
-    decoded = b64decode(raw.slice(MAGIC.length + 1));
+    return { bytes: b64decode(raw.slice(MAGIC.length + 1)), existed: true };
   } catch (err) {
     console.error('[db] failed to load snapshot — starting from empty database', err);
     return null;
   }
-  // Outside the catch, for the same reason as the desktop branch: locked is
-  // not "no snapshot", it is "cannot look yet".
-  return asSqliteBytes(await openSnapshotBytes(decoded));
+}
+
+/**
+ * Whether the snapshot the last loadSnapshot() read was sealed.
+ *
+ * Recorded here, at the one place that sees the raw bytes, so the boot can
+ * decide to drop the pre-migration copy only once the sealed file has
+ * actually opened - never before.
+ */
+let lastSnapshotWasEncrypted = false;
+export function wasLastSnapshotEncrypted(): boolean {
+  return lastSnapshotWasEncrypted;
+}
+
+/** Loads the persisted engine bytes: real file on desktop, IndexedDB (or localStorage) in browser. */
+export async function loadSnapshot(): Promise<Uint8Array | null> {
+  lastSnapshotWasEncrypted = false;
+  const stored = await readStoredSnapshot();
+  if (!stored) return null;
+  lastSnapshotWasEncrypted = isEncryptedSnapshot(stored.bytes);
+  // Outside any catch: a locked or undecryptable file is not a read error,
+  // and folding it in would tell the user to restore a backup when all they
+  // need is to sign in.
+  const bytes = asSqliteBytes(await openSnapshotBytes(stored.bytes));
+  if (bytes) return bytes;
+  if (!stored.existed) return null;
+  throw new Error(
+    `The database at ${desktopDbPath ?? 'the app data folder'} exists but is not a readable SQLite ` +
+      'database. The app stopped instead of starting empty and overwriting it. Move the file aside ' +
+      'or restore a backup, then retry.',
+  );
+}
+
+/**
+ * The stored bytes without opening them (sealed stays sealed).
+ * Used by the migration, which must seal exactly what is on disk.
+ */
+export async function loadRawSnapshot(): Promise<Uint8Array | null> {
+  return (await readStoredSnapshot())?.bytes ?? null;
+}
+
+/**
+ * Replaces the stored snapshot with bytes that are already in their final
+ * form. The migration is the only caller: it writes the envelope it just
+ * verified, and every ordinary save keeps going through saveSnapshot, which
+ * seals first. After a successful migration the plaintext database is never
+ * written again.
+ */
+export async function saveRawSnapshot(bytes: Uint8Array): Promise<void> {
+  if (isDesktop()) {
+    const tauri = await desktopDb();
+    await tauri.db_save_bytes({ bytesB64: b64encode(bytes) });
+    return;
+  }
+
+  const encoded = MAGIC + ':' + b64encode(bytes);
+  if (await openIdb()) {
+    // A failing IndexedDB write must not fall back to localStorage: the stale
+    // IndexedDB copy wins on the next load and would shadow the newer bytes.
+    await writeIdbSnapshot(encoded);
+    dropLegacySnapshot();
+  } else {
+    if (!ls()) throw new Error('This browser exposes no storage for the database snapshot.');
+    localStorage.setItem(SNAPSHOT_KEY, encoded);
+  }
+  lsSet(DIRTY_KEY, 'false');
+}
+
+const IDB_PREMIGRATION_KEY = 'database.premigration';
+const LEGACY_PREMIGRATION_KEY = 'dsw_sqlite_snapshot.premigration';
+
+/**
+ * Keeps the pre-migration plaintext snapshot beside the database.
+ *
+ * Deliberately NOT under the live snapshot key: the migration is about to
+ * replace that one, and a copy there would be overwritten by the sealed
+ * bytes. It is deleted only after a later boot opens the sealed database
+ * successfully (see wasLastSnapshotEncrypted) - until that boot proves the
+ * envelope opens, this copy is the only recoverable database.
+ */
+export async function keepPreMigrationSnapshot(plain: Uint8Array): Promise<void> {
+  if (isDesktop()) {
+    const tauri = await desktopDb();
+    await tauri.db_premigration_save();
+    return;
+  }
+  const encoded = MAGIC + ':' + b64encode(plain);
+  try {
+    if (await openIdb()) {
+      await idbRequest('readwrite', (s) => s.put(encoded, IDB_PREMIGRATION_KEY) as IDBRequest);
+      return;
+    }
+  } catch {
+    /* fall through to localStorage */
+  }
+  if (!ls()) throw new Error('No storage is available to keep a copy of the database.');
+  localStorage.setItem(LEGACY_PREMIGRATION_KEY, encoded);
+}
+
+/** Drops the pre-migration copy now that the sealed database has opened. */
+export async function dropPreMigrationSnapshot(): Promise<void> {
+  if (isDesktop()) {
+    try {
+      const tauri = await desktopDb();
+      await tauri.db_premigration_delete();
+    } catch (err) {
+      console.warn('[db] could not remove the pre-migration copy', err);
+    }
+    return;
+  }
+  try {
+    await idbRequest('readwrite', (s) => s.delete(IDB_PREMIGRATION_KEY) as IDBRequest);
+  } catch {
+    /* IndexedDB unavailable - the localStorage copy is the only one */
+  }
+  lsRemove(LEGACY_PREMIGRATION_KEY);
 }
 
 /**
