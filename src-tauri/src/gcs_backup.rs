@@ -343,6 +343,85 @@ fn google_http_error(status: u16, body: &str) -> String {
     }
 }
 
+// ---- GCS object API (pure helpers) ----
+
+/// The JSON API host. Bucket names are DNS-safe, so the bucket is never
+/// percent-encoded; only the object name goes through `path_encode`.
+const GCS_API: &str = "https://storage.googleapis.com";
+
+/// Percent-encoding for one URL path segment (RFC 3986 unreserved set only).
+///
+/// Unlike `form_encode`, a space becomes `%20`, not `+`, and `/` becomes
+/// `%2F` so a whole object name stays a single path segment.
+fn path_encode(value: &str) -> String {
+    let mut out = String::with_capacity(value.len());
+    for byte in value.bytes() {
+        match byte {
+            b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'-' | b'_' | b'.' | b'~' => {
+                out.push(byte as char)
+            }
+            _ => out.push_str(&format!("%{byte:02X}")),
+        }
+    }
+    out
+}
+
+/// The JSON API URL of one object (without `?alt=media`).
+fn object_url(bucket: &str, object: &str) -> String {
+    format!(
+        "{GCS_API}/storage/v1/b/{}/o/{}",
+        bucket.trim(),
+        path_encode(object.trim())
+    )
+}
+
+/// A bucket name is one DNS-style label: reject the empty field and any
+/// traversal before a request is built.
+fn validate_bucket(bucket: &str) -> Result<&str, String> {
+    let bucket = bucket.trim();
+    if bucket.is_empty() {
+        return Err("Enter the Google Cloud Storage bucket name first.".into());
+    }
+    if bucket.contains('/')
+        || bucket.contains('\\')
+        || bucket.split('.').any(|segment| segment == "..")
+    {
+        return Err("That bucket name is not valid.".into());
+    }
+    Ok(bucket)
+}
+
+fn validate_object(object: &str) -> Result<&str, String> {
+    let object = object.trim();
+    if object.is_empty() {
+        return Err("The backup object name is missing.".into());
+    }
+    if object.split(['/', '\\']).any(|segment| segment == "..") {
+        return Err("The object name must not contain a '..' segment.".into());
+    }
+    Ok(object)
+}
+
+/// A non-2xx GCS answer, in words an operator can act on. The raw JSON body
+/// is never surfaced.
+fn gcs_http_error(status: u16) -> String {
+    match status {
+        400 => "Google Cloud Storage did not understand the request (400).".into(),
+        401 => "The Google sign-in expired. Connect the Google account again (401).".into(),
+        403 => "This Google account is not allowed to use the bucket (403).".into(),
+        404 => "The bucket does not exist or this account cannot see it (404).".into(),
+        409 => "Google Cloud Storage is busy with another change. Try again (409).".into(),
+        429 => {
+            "Google Cloud Storage is rate-limiting the requests. Try again in a minute (429)."
+                .into()
+        }
+        500..=599 => {
+            format!("Google Cloud Storage is having trouble (HTTP {status}). Try again later.")
+        }
+        _ => format!("Google Cloud Storage refused the request (HTTP {status})."),
+    }
+}
+
 // ---- commands ----
 
 /// What the webview needs to show the code and start polling.
@@ -477,7 +556,6 @@ pub fn gcs_disconnect(app: AppHandle) -> Result<(), String> {
 /// Reuses the cached token while it is inside its lifetime, otherwise trades
 /// the sealed refresh token for a new one and re-seals the store. The GCS
 /// object commands call this; nothing in the webview ever sees the token.
-#[allow(dead_code)] // consumed by the GCS object commands (Task 2)
 pub(crate) async fn access_token(app: &AppHandle) -> Result<String, String> {
     let mut credentials = read_credentials(app);
     if let (Some(token), Some(expires_at)) = (credentials.access_token.clone(), credentials.expires_at)
@@ -515,6 +593,206 @@ pub(crate) async fn access_token(app: &AppHandle) -> Result<String, String> {
     }
     write_credentials(app, &credentials)?;
     Ok(token.access_token)
+}
+
+// ---- GCS object commands ----
+
+/// Bucket reachability for the Settings card.
+#[derive(Serialize)]
+pub struct BucketCheck {
+    ok: bool,
+    message: String,
+}
+
+#[tauri::command]
+pub async fn gcs_check_bucket(app: AppHandle, bucket: String) -> Result<BucketCheck, String> {
+    let bucket = validate_bucket(&bucket)?;
+    let token = access_token(&app).await?;
+    let client = http_client()?;
+    let response = client
+        .get(format!("{GCS_API}/storage/v1/b/{bucket}"))
+        .bearer_auth(&token)
+        .send()
+        .await
+        .map_err(|e| format!("Cannot reach Google Cloud Storage: {e}"))?;
+    let status = response.status().as_u16();
+    if (200..300).contains(&status) {
+        return Ok(BucketCheck {
+            ok: true,
+            message: "The bucket is reachable.".into(),
+        });
+    }
+    Ok(BucketCheck {
+        ok: false,
+        message: gcs_http_error(status),
+    })
+}
+
+#[derive(Serialize)]
+pub struct UploadedObject {
+    name: String,
+    size: u64,
+}
+
+/// Uploads the already-sealed `.dentalbackup` bytes (base64 from the webview)
+/// as a media object: what leaves the machine is ciphertext only.
+#[tauri::command]
+pub async fn gcs_upload(
+    app: AppHandle,
+    bucket: String,
+    object: String,
+    bytes_b64: String,
+) -> Result<UploadedObject, String> {
+    let bucket = validate_bucket(&bucket)?;
+    let object = validate_object(&object)?;
+    let bytes = crate::base64_decode(&bytes_b64)?;
+    if bytes.is_empty() {
+        return Err("The backup is empty; nothing was uploaded.".into());
+    }
+    let size = bytes.len() as u64;
+    let token = access_token(&app).await?;
+    let client = http_client()?;
+    let url = format!(
+        "{GCS_API}/upload/storage/v1/b/{bucket}/o?uploadType=media&name={}",
+        path_encode(object)
+    );
+    let response = client
+        .post(&url)
+        .bearer_auth(&token)
+        .header("Content-Type", "application/octet-stream")
+        .body(bytes)
+        .send()
+        .await
+        .map_err(|e| format!("Cannot reach Google Cloud Storage: {e}"))?;
+    let status = response.status().as_u16();
+    if !(200..300).contains(&status) {
+        return Err(gcs_http_error(status));
+    }
+    let body = response.text().await.unwrap_or_default();
+    let value: serde_json::Value =
+        serde_json::from_str(&body).unwrap_or(serde_json::Value::Null);
+    Ok(UploadedObject {
+        name: value["name"].as_str().unwrap_or(object).to_string(),
+        size: value["size"]
+            .as_str()
+            .and_then(|s| s.parse().ok())
+            .unwrap_or(size),
+    })
+}
+
+#[derive(Serialize)]
+pub struct CloudObject {
+    name: String,
+    size: u64,
+    updated: String,
+}
+
+#[derive(Serialize)]
+pub struct CloudObjectList {
+    objects: Vec<CloudObject>,
+}
+
+#[tauri::command]
+pub async fn gcs_list(
+    app: AppHandle,
+    bucket: String,
+    prefix: Option<String>,
+) -> Result<CloudObjectList, String> {
+    let bucket = validate_bucket(&bucket)?;
+    let prefix = prefix.unwrap_or_default();
+    let prefix = prefix.trim();
+    if prefix.split('/').any(|segment| segment == "..") {
+        return Err("The prefix must not contain a '..' segment.".into());
+    }
+    let token = access_token(&app).await?;
+    let client = http_client()?;
+    let mut url = format!("{GCS_API}/storage/v1/b/{bucket}/o");
+    if !prefix.is_empty() {
+        url.push_str(&format!("?prefix={}", form_encode(prefix)));
+    }
+    let response = client
+        .get(&url)
+        .bearer_auth(&token)
+        .send()
+        .await
+        .map_err(|e| format!("Cannot reach Google Cloud Storage: {e}"))?;
+    let status = response.status().as_u16();
+    if !(200..300).contains(&status) {
+        return Err(gcs_http_error(status));
+    }
+    let body = response.text().await.unwrap_or_default();
+    let value: serde_json::Value =
+        serde_json::from_str(&body).unwrap_or(serde_json::Value::Null);
+    let objects = value["items"]
+        .as_array()
+        .map(|items| {
+            items
+                .iter()
+                .map(|item| CloudObject {
+                    name: item["name"].as_str().unwrap_or_default().to_string(),
+                    size: item["size"]
+                        .as_str()
+                        .and_then(|s| s.parse().ok())
+                        .unwrap_or(0),
+                    updated: item["updated"].as_str().unwrap_or_default().to_string(),
+                })
+                .collect()
+        })
+        .unwrap_or_default();
+    Ok(CloudObjectList { objects })
+}
+
+#[derive(Serialize)]
+pub struct DownloadedObject {
+    bytes_b64: String,
+}
+
+#[tauri::command]
+pub async fn gcs_download(
+    app: AppHandle,
+    bucket: String,
+    object: String,
+) -> Result<DownloadedObject, String> {
+    let bucket = validate_bucket(&bucket)?;
+    let object = validate_object(&object)?;
+    let token = access_token(&app).await?;
+    let client = http_client()?;
+    let response = client
+        .get(format!("{}?alt=media", object_url(bucket, object)))
+        .bearer_auth(&token)
+        .send()
+        .await
+        .map_err(|e| format!("Cannot reach Google Cloud Storage: {e}"))?;
+    let status = response.status().as_u16();
+    if !(200..300).contains(&status) {
+        return Err(gcs_http_error(status));
+    }
+    let bytes = response
+        .bytes()
+        .await
+        .map_err(|e| format!("Cannot read the backup from Google Cloud Storage: {e}"))?;
+    Ok(DownloadedObject {
+        bytes_b64: crate::base64_encode(&bytes),
+    })
+}
+
+#[tauri::command]
+pub async fn gcs_delete(app: AppHandle, bucket: String, object: String) -> Result<(), String> {
+    let bucket = validate_bucket(&bucket)?;
+    let object = validate_object(&object)?;
+    let token = access_token(&app).await?;
+    let client = http_client()?;
+    let response = client
+        .delete(object_url(bucket, object))
+        .bearer_auth(&token)
+        .send()
+        .await
+        .map_err(|e| format!("Cannot reach Google Cloud Storage: {e}"))?;
+    let status = response.status().as_u16();
+    if !(200..300).contains(&status) {
+        return Err(gcs_http_error(status));
+    }
+    Ok(())
 }
 
 #[cfg(test)]
@@ -566,5 +844,24 @@ mod tests {
             poll_outcome(r#"{"access_token":"ya29","expires_in":3599}"#).unwrap(),
             PollOutcome::Connected(_)
         ));
+    }
+
+    #[test]
+    fn an_object_name_is_encoded_for_the_url() {
+        assert_eq!(
+            object_url("my-bucket", "dental-backups/a b/c.dentalbackup"),
+            "https://storage.googleapis.com/storage/v1/b/my-bucket/o/dental-backups%2Fa%20b%2Fc.dentalbackup"
+        );
+    }
+
+    #[test]
+    fn a_missing_bucket_reads_as_a_missing_bucket() {
+        let message = gcs_http_error(404);
+        assert_eq!(
+            message,
+            "The bucket does not exist or this account cannot see it (404)."
+        );
+        // Never the raw JSON error body.
+        assert!(!message.contains('{'));
     }
 }
