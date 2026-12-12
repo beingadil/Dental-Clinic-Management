@@ -14,6 +14,7 @@ pub mod file_export;
 pub mod dir_guard;
 mod app_patch;
 pub mod jarvis_ai;
+pub mod gcs_backup;
 pub use app_patch::apply_app_patch;
 #[cfg(windows)]
 use winreg::enums::HKEY_CURRENT_USER;
@@ -1667,6 +1668,10 @@ pub fn run() {
             jarvis_ai::jarvis_ai_list_models,
             jarvis_ai::jarvis_chat,
             jarvis_ai::jarvis_transcribe,
+            gcs_backup::gcs_connect_start,
+            gcs_backup::gcs_connect_poll,
+            gcs_backup::gcs_status,
+            gcs_backup::gcs_disconnect,
             pdf_save::save_webview_as_pdf,
             pdf_save::print_webview_as_pdf,
             reveal_saved_file,
