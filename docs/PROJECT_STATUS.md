@@ -62,12 +62,12 @@ receipt / job slip.
 
 ## Next, in priority order
 
-1. **Database encryption at rest - login-derived key (DECIDED).**
-   **IN PROGRESS** - plan at
-   `docs/superpowers/plans/2026-12-10-database-encryption-at-rest.md`, progress
-   and restart instructions in `docs/HANDOFF_2026-12-11.md`. Tasks 1-5 are
-   committed; Task 6 (migration + locked boot + no silent restore) is next.
-   It is a project, not a tweak:
+1. ~~Database encryption at rest - login-derived key~~ - **DONE** (2.44.0,
+   2026-12-12): sealed snapshots (AES-GCM, one data key wrapped per user with
+   PBKDF2-600k), auth index beside the database, locked boot that opens from
+   the sign-in screen, verified one-time migration of the existing file,
+   encrypted backups that ask for a password, and no session restore. The
+   original design notes, kept for context:
    - one random database key, sealed per user with a key derived from their
      password (re-wrap on password change);
    - a small plaintext auth index so the login screen can verify a password

@@ -1,3 +1,34 @@
+## [2.44.0] - 2026-12-12
+
+### Added
+- **The database is encrypted at rest.** The SQLite file, every autosave, the
+  safety copy and the `.dentalbackup` payloads are sealed with AES-GCM under
+  one random data key. Each user's password (PBKDF2-SHA256, 600k) wraps that
+  key in a small auth index beside the database, so a copied file or backup
+  opens only with a password - there is no recovery backdoor.
+- **Backups carry the wrapped keys**: restoring asks for a user name and
+  password, and lists the users the backup knows.
+
+### Changed
+- **A reload or lock now asks for your password.** The remembered-session
+  restore is gone; "Remember me" only remembers the user name on this tab.
+- **Your existing database is encrypted on your next sign-in**, after it is
+  sealed, reopened and compared byte-for-byte with the original. The original
+  is kept until the encrypted database has opened once. Any mismatch aborts
+  with "Your database was not encrypted - nothing was changed."
+- **Other accounts need a password reset after the migration**: only the
+  signed-in user's password wraps the key at that moment. Settings → Users &
+  Roles → Reset Password (any signed-in admin) re-grants access - the reset
+  dialog now also re-wraps the database key.
+- **Downgrading is not possible after the migration**: older versions cannot
+  open an encrypted database. Update every computer together, and keep an
+  exported `.dentalbackup` from the previous version as a fallback.
+- A forgotten password means the data cannot be opened by anyone.
+
+### Fixed
+- A user with no key can no longer create a second data key that would orphan
+  the encrypted database; they are told to ask an administrator for a reset.
+
 ## [2.43.14] - 2026-12-09
 
 ### Changed
