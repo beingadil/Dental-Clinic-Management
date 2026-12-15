@@ -29,7 +29,6 @@ import {
   RevenueCollections,
   TodaySchedule,
   UpcomingDeliveries,
-  Workload,
   type QuickAction,
 } from './dashboard-panels';
 import { STAGE_QUEUE } from './dashboard-panels';
@@ -241,13 +240,6 @@ const [pendingShade, setPendingShade] = React.useState<string | null>(null);
     ),
     activity: <RecentActivity rows={metrics.activity} />,
     quickActions: <QuickActions actions={quickActions} />,
-    workload: (
-      <Workload
-        rows={metrics.workload.rows}
-        overallPct={metrics.workload.overallPct}
-        unassigned={metrics.workload.unassigned}
-      />
-    ),
     performance: <LabPerformance rows={metrics.performance} />,
     upcoming: <UpcomingDeliveries rows={metrics.upcoming} onOpenCase={openCase} />,
   };
@@ -363,7 +355,7 @@ const [pendingShade, setPendingShade] = React.useState<string | null>(null);
         <div key={k}>{renderPanel(k)}</div>
       ))}
 
-      <Masonry items={masonryItems} measureKey={`${density}-${metrics.atRisk.length}-${metrics.schedule.length}-${metrics.upcoming.length}-${metrics.workload.rows.length}`} />
+      <Masonry items={masonryItems} measureKey={`${density}-${metrics.atRisk.length}-${metrics.schedule.length}-${metrics.upcoming.length}`} />
 
       {slipCase && (
         <CaseJobSlipModal caseData={slipCase} onClose={() => setSlipCase(null)} />

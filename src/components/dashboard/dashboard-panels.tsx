@@ -27,7 +27,6 @@ import {
   Clock,
   DollarSign,
   FlaskConical,
-  Gauge,
   Package,
   PackageCheck,
   Plus,
@@ -52,7 +51,6 @@ import {
   type RiskRow,
   type ScheduleRow,
   type UpcomingRow,
-  type WorkloadRow,
   type WorkflowStage,
 } from './dashboardMetrics';
 import { formatTimeAgo } from '../../utils/dateUtils';
@@ -80,15 +78,6 @@ const TONE_ICON_BG: Record<Tone, string> = {
   dispatch: 'bg-ds-dispatch-soft text-ds-dispatch-ink',
   warn: 'bg-ds-warn-soft text-ds-warn-ink',
   risk: 'bg-ds-risk-soft text-ds-risk-ink',
-};
-
-const TONE_BAR: Record<WorkloadRow['tone'], string> = {
-  muted: 'bg-ds-line',
-  accent: 'bg-ds-accent',
-  qc: 'bg-ds-qc',
-  pos: 'bg-ds-pos',
-  warn: 'bg-ds-warn',
-  dispatch: 'bg-ds-dispatch',
 };
 
 /* ── shared atoms ─────────────────────────────────────────────────────── */
@@ -1187,62 +1176,6 @@ export const QuickActions: React.FC<{ actions: QuickAction[] }> = ({ actions }) 
         );
       })}
     </div>
-  </section>
-);
-
-/* ── 9 · Workload ─────────────────────────────────────────────────────── */
-
-export const Workload: React.FC<{
-  rows: WorkloadRow[];
-  overallPct: number | null;
-  unassigned: number;
-}> = ({ rows, overallPct, unassigned }) => (
-  <section className="ds-panel ds-enter" data-purpose="workload">
-    <PanelHead icon={Gauge} title="Bench Workload" subtitle="Share of open cases per bench" />
-
-    {rows.length === 0 ? (
-      <Empty message="No open cases" hint="Start a case to see bench workload." />
-    ) : (
-      <>
-        <ul className="mt-3.5 space-y-2.5">
-          {rows.map((row) => (
-            <li key={row.label}>
-              <div className="flex items-center justify-between gap-2 mb-1">
-                <span className="text-[11px] text-ds-body truncate" title={row.label}>
-                {row.label}
-              </span>
-                <span className="ds-figure text-[11px] shrink-0">{row.pct}%</span>
-              </div>
-              <div className="ds-meter-track">
-                <span
-                  className={`ds-meter-fill ${TONE_BAR[row.tone]}`}
-                  style={{ width: `${Math.max(row.pct, 2)}%` }}
-                />
-              </div>
-            </li>
-          ))}
-        </ul>
-
-        <div className="mt-4 pt-3 border-t border-ds-line">
-          <div className="flex items-center justify-between gap-2 mb-1">
-            <span className="text-[11px] font-bold text-ds-ink-soft">Due within 7 days</span>
-            <span className="ds-figure text-[11px] shrink-0">{overallPct === null ? EM : `${overallPct}%`}</span>
-          </div>
-          <div className="ds-meter-track">
-            <span
-              className="ds-meter-fill bg-ds-accent"
-              style={{ width: `${Math.max(overallPct ?? 0, 2)}%` }}
-            />
-          </div>
-          {unassigned > 0 && (
-            <p className="mt-2.5 text-[10px] text-ds-muted leading-relaxed">
-              {unassigned} {unassigned === 1 ? 'case has' : 'cases have'} no bench set — open a case to route{' '}
-              {unassigned === 1 ? 'it' : 'them'}.
-            </p>
-          )}
-        </div>
-      </>
-    )}
   </section>
 );
 

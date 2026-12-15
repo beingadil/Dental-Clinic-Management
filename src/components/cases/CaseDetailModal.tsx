@@ -11,7 +11,6 @@ import { CaseProgressIndicator } from './CaseProgressIndicator';
 import { openFileInBrowser } from '../../utils/fileUtils';
 import { useDialogBehavior } from '../common/ui/useDialogBehavior';
 import { GlassSelect } from '../common/ui/GlassSelect';
-import { LAB_DEPARTMENTS } from '../../utils/labDepartments';
 import { stripDoctorHonorific } from '../../utils/doctorName';
 import { catalogNeedsTeeth, billableUnits } from '../../utils/catalogToothRequirement';
 import {
@@ -215,7 +214,6 @@ export const CaseDetailModal: React.FC<CaseDetailModalProps> = ({
   );
   /* Bench routing (migration 015). Empty means "not routed yet", which the
      dashboard reports as Unassigned rather than guessing. */
-  const [department, setDepartment] = useState<string>(initialCase?.department || '');
   const [shade, setShade] = useState(initialCase?.shade || initialShade || 'A2');
 
   /* Priority seed: an existing case keeps what it has. New cases start at
@@ -632,8 +630,7 @@ export const CaseDetailModal: React.FC<CaseDetailModalProps> = ({
           tooth_details: savedToothDetails,
           shade: savedShade,
           material: material.trim(),
-          department: department || null,
-          delivery_date: deliveryDate,
+              delivery_date: deliveryDate,
           received_date: receivedDate || null,
           aligner_upper_count: isAlignerType ? alignerUpper : null,
           aligner_lower_count: isAlignerType ? alignerLower : null,
@@ -659,8 +656,7 @@ export const CaseDetailModal: React.FC<CaseDetailModalProps> = ({
         tooth_details: savedToothDetails,
         shade: savedShade,
         material: material.trim(),
-        department: department || null,
-        delivery_date: deliveryDate,
+          delivery_date: deliveryDate,
         received_date: receivedDate || null,
         aligner_upper_count: isAlignerType ? alignerUpper : null,
         aligner_lower_count: isAlignerType ? alignerLower : null,
@@ -1197,43 +1193,6 @@ export const CaseDetailModal: React.FC<CaseDetailModalProps> = ({
                 {priorityFeedback?.text}
               </div>
             )}
-
-            {/* Bench routing (migration 015). Optional by design: a case can be
-                registered before anyone routes it, and the dashboard reports
-                un-routed cases as "Unassigned" instead of inventing a bench. */}
-            <div className="mt-5">
-              {/* A toggle group, not a single control: labelling the wrapper
-                  (not the first button) is what lets a screen reader announce
-                  "Bench Department, 1 of 6" before entering the set. */}
-              <span
-                id="bench-department-label"
-                className="mb-1.5 block text-[11px] font-semibold uppercase tracking-[0.14em] text-ds-muted"
-              >
-                Bench Department
-              </span>
-              <div className="flex flex-wrap gap-2" role="group" aria-labelledby="bench-department-label">
-                <button
-                  id="bench-dept-not-routed"
-                  type="button"
-                  aria-pressed={department === ''}
-                  onClick={() => setDepartment('')}
-                  className={`cdx-choice px-3 py-2 text-xs font-semibold ${EASE}`}
-                >
-                  Not routed
-                </button>
-                {LAB_DEPARTMENTS.map((d) => (
-                <button
-                  key={d}
-                  type="button"
-                  aria-pressed={department === d}
-                  onClick={() => setDepartment(d)}
-                    className={`cdx-choice px-3 py-2 text-xs font-semibold ${EASE}`}
-                  >
-                    {d}
-                  </button>
-                ))}
-              </div>
-            </div>
 
             <div className="mt-5">
               <FieldLabel>Received Date</FieldLabel>

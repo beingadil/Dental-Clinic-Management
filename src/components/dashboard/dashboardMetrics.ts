@@ -727,7 +727,6 @@ export interface DashboardMetrics {
   revenue: RevenueSummary;
   atRisk: RiskRow[];
   activity: ActivityRow[];
-  workload: { rows: WorkloadRow[]; overallPct: number | null; unassigned: number };
   performance: PerformanceRow[];
   upcoming: UpcomingRow[];
   /** Distinct clinics with any activity — the "across N clinics" line. */
@@ -745,7 +744,6 @@ export function computeDashboardMetrics(input: MetricsInput): DashboardMetrics {
     revenue: computeRevenue(input),
     atRisk: computeAtRisk(input),
     activity: computeRecentActivity(input),
-    workload: computeWorkload(input),
     performance: computePerformance(input),
     upcoming: computeUpcoming(input),
     clinicCount: uniq(active.map((c) => c.lab_id)).length,

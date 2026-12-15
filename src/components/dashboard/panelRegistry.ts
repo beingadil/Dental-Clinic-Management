@@ -16,7 +16,6 @@ export const PANEL_LABELS: Record<string, string> = {
   atRisk: 'Cases At Risk',
   activity: 'Recent Activity',
   quickActions: 'Quick Actions',
-  workload: 'Bench Workload',
   performance: 'Lab Performance',
   upcoming: 'Upcoming Deliveries',
 };
@@ -65,7 +64,6 @@ export const PANEL_RANK: Record<string, PanelRank> = {
   atRisk: 'primary',
   activity: 'reference',
   quickActions: 'reference',
-  workload: 'reference',
   performance: 'reference',
   upcoming: 'reference',
 };
@@ -85,7 +83,6 @@ export const DEFAULT_HIDDEN: readonly string[] = [
   'atRisk',
   'activity',
   'quickActions',
-  'workload',
   'performance',
   'upcoming',
 ];
