@@ -84,7 +84,12 @@ export const Sidebar: React.FC = () => {
   /* Money still owed, not the denormalised `payment_status` — the same number
      the ledger badge and the invoice register read, so a credit note that
      clears an invoice drops it out of this count on its own. */
-  const unpaidInvoicesCount = invoices.filter((i) => invoiceBalanceDue(i) > 0).length;
+  /* Memoised: invoiceBalanceDue runs per invoice and the rail re-renders on
+     every provider change, not just when the invoices move. */
+  const unpaidInvoicesCount = useMemo(
+    () => invoices.filter((i) => invoiceBalanceDue(i) > 0).length,
+    [invoices],
+  );
 
   interface NavItem {
     id: string;

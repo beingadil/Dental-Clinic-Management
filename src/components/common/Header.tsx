@@ -206,7 +206,8 @@ export const Header: React.FC = () => {
       }
     };
     document.addEventListener('mousedown', handleClickOutside);
-    document.removeEventListener('mousedown', handleClickOutside);
+    // The listener stays until unmount: removing it here made the
+    // outside-click close (search results, notifications, user menu) dead.
     return () => document.removeEventListener('mousedown', handleClickOutside);
   }, []);
 
