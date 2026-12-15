@@ -24,3 +24,10 @@ export const takePendingSignIn = (): PendingSignIn | null => {
   pending = null;
   return value;
 };
+
+/**
+ * Reads the handoff WITHOUT consuming it - for a state initializer, which
+ * StrictMode may run twice (a consuming read there would lose the handoff on
+ * the second run).
+ */
+export const peekPendingSignIn = (): PendingSignIn | null => pending;

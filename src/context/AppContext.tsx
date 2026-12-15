@@ -100,7 +100,7 @@ import { dbRows, dbMirror } from './hooks/domainState';
 import { isDatabaseReady } from '../db/core';
 import { DEFAULT_BRANDING_SETTINGS } from '../db/defaults';
 import { syncCollectionsToDb, getLastSyncError } from '../db/syncCore';
-import { takePendingSignIn } from '../services/pendingSignIn';
+import { peekPendingSignIn, takePendingSignIn } from '../services/pendingSignIn';
 import { runIntegrityCheckSafe, IntegrityReport } from '../db/integrityCheck';
 import {
   usersRepo, casesRepo, caseTemplatesRepo,
@@ -130,6 +130,8 @@ interface AppContextType {
   currentView: string;
   setCurrentView: (view: string) => void;
   user: UserProfile | null;
+  /** True while the locked screen's credentials are being signed in. */
+  signingIn: boolean;
   users: UserProfile[];
   login: (usernameOrEmail: string, passwordAttempt: string, rememberMe?: boolean) => Promise<boolean>;
   logout: () => void;
@@ -1039,11 +1041,17 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   /* The locked boot screen already proved this password against the auth
      index; hand it to the ordinary sign-in once so the active-account check,
      session row and routing run exactly as a typed login. takePendingSignIn()
-     consumes it, so StrictMode's double mount cannot sign in twice. */
+     consumes it, so StrictMode's double mount cannot sign in twice.
+
+     `signingIn` keeps the boot splash up until that sign-in settles - without
+     it the app painted the login page for a frame between the unlock and the
+     routed session. The initializer PEEKS (pure under StrictMode's double
+     invoke); only the effect consumes. */
+  const [signingIn, setSigningIn] = useState(() => !!peekPendingSignIn());
   useEffect(() => {
     const pending = takePendingSignIn();
     if (!pending) return;
-    void login(pending.username, pending.password, false);
+    void login(pending.username, pending.password, false).finally(() => setSigningIn(false));
     // One shot after the boot that unlocked the engine; login is re-created every render.
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
@@ -2555,6 +2563,7 @@ const deleteLab = (id: string) => {
         currentView,
         setCurrentView,
         user,
+        signingIn,
         users,
         login,
         logout,
