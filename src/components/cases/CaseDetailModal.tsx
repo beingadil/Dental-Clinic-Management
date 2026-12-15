@@ -191,7 +191,12 @@ export const CaseDetailModal: React.FC<CaseDetailModalProps> = ({
   const [caseTypeId, setCaseTypeId] = useState(
     initialCase?.case_type_id || caseTypes[0]?.id || ''
   );
-  const [doctorName, setDoctorName] = useState(initialCase?.doctor_name || '');
+  /* The clinic picker's onChange never runs for the value a new case starts
+     on, so the first clinic's doctor is filled here too - otherwise the field
+     looked manual until the operator changed clinics. */
+  const [doctorName, setDoctorName] = useState(
+    initialCase?.doctor_name || (initialCase ? '' : labs[0]?.doctor_name || ''),
+  );
   const [pendingAttachments, setPendingAttachments] = useState<Omit<CaseAttachment, 'id' | 'case_id' | 'uploaded_at'>[]>([]);
   /* Charting starts EMPTY on a new case.
      This used to default to [11, 21], which silently charted two teeth the
@@ -755,7 +760,9 @@ export const CaseDetailModal: React.FC<CaseDetailModalProps> = ({
   /* Holds the last doctor value this wizard wrote by auto-fill — so a
      clinic switch can refresh it without ever touching a manual edit. ''
      is the sentinel: real names are ≥ 2 chars, so it never matches. */
-  const lastAutoDoctorRef = useRef('');
+  /* Starts holding the auto-filled name (see doctorName), so changing the
+     clinic replaces it instead of keeping a stale doctor. */
+  const lastAutoDoctorRef = useRef(initialCase ? '' : labs[0]?.doctor_name || '');
   /* A new case opens with the first clinic preselected (long-standing
      behaviour) — carry that clinic's doctor straight into the doctor
      field on mount, so the operator's thumb never leaves the keys. */
