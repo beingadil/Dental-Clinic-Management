@@ -190,11 +190,14 @@ export const CaseDetailModal: React.FC<CaseDetailModalProps> = ({
   const [caseTypeId, setCaseTypeId] = useState(
     initialCase?.case_type_id || caseTypes[0]?.id || ''
   );
-  /* The clinic picker's onChange never runs for the value a new case starts
-     on, so the first clinic's doctor is filled here too - otherwise the field
-     looked manual until the operator changed clinics. */
+  /* The clinic's doctor is stored in `contact_person` by the clinic form
+     (`doctor_name` on a lab is an optional legacy alias), so both are read.
+     The picker's onChange never runs for the value a new case starts on, so
+     the first clinic's doctor is filled here too. */
+  const doctorOfClinic = (clinic?: { doctor_name?: string; contact_person?: string }) =>
+    clinic?.doctor_name || clinic?.contact_person || '';
   const [doctorName, setDoctorName] = useState(
-    initialCase?.doctor_name || (initialCase ? '' : labs[0]?.doctor_name || ''),
+    initialCase?.doctor_name || (initialCase ? '' : doctorOfClinic(labs[0])),
   );
   const [pendingAttachments, setPendingAttachments] = useState<Omit<CaseAttachment, 'id' | 'case_id' | 'uploaded_at'>[]>([]);
   /* Charting starts EMPTY on a new case.
@@ -758,7 +761,7 @@ export const CaseDetailModal: React.FC<CaseDetailModalProps> = ({
      is the sentinel: real names are ≥ 2 chars, so it never matches. */
   /* Starts holding the auto-filled name (see doctorName), so changing the
      clinic replaces it instead of keeping a stale doctor. */
-  const lastAutoDoctorRef = useRef(initialCase ? '' : labs[0]?.doctor_name || '');
+  const lastAutoDoctorRef = useRef(initialCase ? '' : doctorOfClinic(labs[0]));
   /* A new case opens with the first clinic preselected (long-standing
      behaviour) — carry that clinic's doctor straight into the doctor
      field on mount, so the operator's thumb never leaves the keys. */
@@ -835,13 +838,13 @@ export const CaseDetailModal: React.FC<CaseDetailModalProps> = ({
                      operator should not retype it per case. Only fills when
                      the field is empty or still holds the previous
                      auto-filled value; never a manually edited name. */
-                  const clinic = labs.find((l) => l.id === v);
+                  const clinicDoctor = doctorOfClinic(labs.find((l) => l.id === v));
                   if (
-                    clinic?.doctor_name &&
+                    clinicDoctor &&
                     (doctorName.trim() === '' || doctorName === lastAutoDoctorRef.current)
                   ) {
-                    setDoctorName(clinic.doctor_name);
-                    lastAutoDoctorRef.current = clinic.doctor_name;
+                    setDoctorName(clinicDoctor);
+                    lastAutoDoctorRef.current = clinicDoctor;
                     if (errors.doctorName) setErrors((prev) => ({ ...prev, doctorName: '' }));
                   }
                 }}

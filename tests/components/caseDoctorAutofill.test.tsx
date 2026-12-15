@@ -7,9 +7,12 @@ import { render, screen, fireEvent, cleanup } from '@testing-library/react';
  * per case, and a new case (which starts on the first clinic) must show it
  * from the first paint, not only after the clinic is changed.
  */
+/* The clinic form stores the referring doctor in `contact_person` -
+   `doctor_name` on a lab is only a legacy alias - so the fixtures mirror the
+   real records, one of each. */
 const clinics = [
-  { id: 'lab-1', name: 'Alpha Clinic', doctor_name: 'Ayesha Khan' },
-  { id: 'lab-2', name: 'Beta Dental', doctor_name: 'Bilal Ahmed' },
+  { id: 'lab-1', name: 'Alpha Clinic', contact_person: 'Ayesha Khan' },
+  { id: 'lab-2', name: 'Beta Dental', contact_person: 'Bilal Ahmed', doctor_name: 'Bilal Ahmed' },
 ];
 
 vi.mock('../../src/context/AppContext', () => ({
