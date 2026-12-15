@@ -20,6 +20,7 @@ export const ProductMixDonut: React.FC<Props> = ({ mix }) => {
 
   const visible = items.filter((item) => !hidden.has(item.name));
   const visibleTotal = visible.reduce((total, item) => total + item.value, 0);
+  const visibleUnits = visible.reduce((total, item) => total + (item.units || 0), 0);
   const data = visible.length
     ? visible
     : [{ name: 'No data', value: 1, displayColor: CHART_COLORS.muted }];
@@ -79,6 +80,9 @@ export const ProductMixDonut: React.FC<Props> = ({ mix }) => {
             <span className="mt-1 text-[8px] font-semibold text-ink-muted">
               {visibleTotal === 1 ? 'CASE' : 'CASES'}
             </span>
+            <span className="mt-0.5 text-[8px] font-semibold text-ink-muted">
+              {visibleUnits.toLocaleString()} UNITS
+            </span>
           </div>
         </div>
       </div>
@@ -92,7 +96,7 @@ export const ProductMixDonut: React.FC<Props> = ({ mix }) => {
               type="button"
               onClick={() => toggle(item.name)}
               aria-pressed={!off}
-              title={`${item.name}: ${cases(item.value)}`}
+              title={`${item.name}: ${cases(item.value)} · ${item.units.toLocaleString()} ${item.units === 1 ? 'unit' : 'units'}`}
               className={`flex w-full items-center gap-2 rounded-xl px-2 py-1.5 text-left transition-colors ${
                 off ? 'opacity-40' : 'hover:bg-ds-surface/60'
               }`}
@@ -108,6 +112,7 @@ export const ProductMixDonut: React.FC<Props> = ({ mix }) => {
               </span>
               <span className="shrink-0 text-right font-mono text-[9px] text-ink-muted">
                 {item.value}
+                <span className="text-ink-muted/70"> · {item.units}u</span>
               </span>
             </button>
           );

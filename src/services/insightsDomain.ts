@@ -1,5 +1,6 @@
 import type { DentalCase, DentalLab, Invoice, CaseType } from '../types';
 import { formatPKR } from './financeDomain';
+import { billableUnits } from '../utils/catalogToothRequirement';
 
 /* ─────────────────────────────────────────────────────────────────────── */
 /* Types — the contract between the service and the widget layer. Widgets    */
@@ -52,13 +53,17 @@ export interface FlowSeries {
 
 export interface ProductMixItem {
   name: string;
+  /** Cases of this type. */
   value: number;
+  /** Units (billable teeth/items) across those cases. */
+  units: number;
   color: string;
 }
 
 export interface ProductMix {
   items: ProductMixItem[];
   total: number;
+  totalUnits: number;
 }
 
 export interface ClinicStanding {
@@ -348,18 +353,31 @@ export function buildInsightsSnapshot(
     .sort((a, b) => a.ts - b.ts);
   const flow: FlowSeries = { points: flowPoints };
 
-  // ── Product mix (CASES by case type) ──
+  // ── Product mix (CASES and UNITS by case type) ──
   /* Counts, not money: this panel answers "what work do we do" - clicking a
-     type names how many cases it is - so it must not show PKR or revenue. */
-  const mixMap = new Map<string, number>();
+     type names how many cases AND units it is - so it must not show PKR or
+     revenue. Units come from the same billable-unit rule the invoices use. */
+  const mixMap = new Map<string, { cases: number; units: number }>();
   for (const c of periodCases) {
     const name = caseTypeOf(c, caseTypes);
-    mixMap.set(name, (mixMap.get(name) || 0) + 1);
+    const e = mixMap.get(name) || { cases: 0, units: 0 };
+    e.cases += 1;
+    e.units += billableUnits(c);
+    mixMap.set(name, e);
   }
   const mixItems: ProductMixItem[] = Array.from(mixMap.entries())
-    .map(([name, value], i) => ({ name, value, color: PRODUCT_COLORS[i % PRODUCT_COLORS.length] }))
-    .sort((a, b) => b.value - a.value);
-  const productMix: ProductMix = { items: mixItems, total: mixItems.reduce((s, i) => s + i.value, 0) };
+    .map(([name, e], i) => ({
+      name,
+      value: e.cases,
+      units: e.units,
+      color: PRODUCT_COLORS[i % PRODUCT_COLORS.length],
+    }))
+    .sort((a, b) => b.value - a.value || b.units - a.units);
+  const productMix: ProductMix = {
+    items: mixItems,
+    total: mixItems.reduce((s, i) => s + i.value, 0),
+    totalUnits: mixItems.reduce((s, i) => s + i.units, 0),
+  };
 
   // ── Clinic standings ──
   const standingMap = new Map<string, { name: string; revenue: number; balance: number; cases: number }>();
