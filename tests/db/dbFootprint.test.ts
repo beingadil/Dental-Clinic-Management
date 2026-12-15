@@ -33,7 +33,10 @@ import { SqliteEngine } from '../../src/db/engine';
 // excludes by name, so the deliberate index count is unchanged at 17. The
 // ceiling moves by two pages plus one page of headroom, not by a round number.
 const PAGE = 4096;
-const FLOOR_CEILING = 638976;
+/* +8 KiB for migration 039's three child-table indexes (journal_lines,
+   invoice_items, advance_allocations) - a deliberate trade: three small
+   indexes against full child scans per parent row on every sync. */
+const FLOOR_CEILING = 647168;
 
 let SQL: any;
 let engine: SqliteEngine;
@@ -118,7 +121,7 @@ describe('empty database footprint', () => {
     // (see the EXPLAIN QUERY PLAN note in migration 017) before bumping the
     // number. It was 18 until migration 022 dropped idx_ledger_lab_date along
     // with the dead table it served.
-    expect(indexesOf(engine)).toHaveLength(21);
+    expect(indexesOf(engine)).toHaveLength(24);
   });
 });
 

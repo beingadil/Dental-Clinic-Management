@@ -2016,6 +2016,22 @@ export const MIGRATION_038_EXPENSE_PAID_TO: Migration = {
   ],
 };
 
+/**
+ * Child-table indexes for the per-parent scans every sync and domain read
+ * performs: `DELETE FROM <parent>` and "rows of this parent" otherwise scan
+ * each child table in full, once per parent row.
+ */
+export const MIGRATION_039_CHILD_INDEXES: Migration = {
+  version: 39,
+  name: 'child_table_indexes',
+  statements: [
+    `CREATE INDEX IF NOT EXISTS idx_journal_lines_journal ON journal_lines(journal_id)`,
+    `CREATE INDEX IF NOT EXISTS idx_invoice_items_invoice ON invoice_items(invoice_id)`,
+    `CREATE INDEX IF NOT EXISTS idx_advance_allocations_advance ON advance_allocations(advance_id)`,
+    `INSERT OR REPLACE INTO app_meta (key, value) VALUES ('schema_version', '39')`,
+  ],
+};
+
 export const MIGRATIONS: Migration[] = [  MIGRATION_001_INITIAL_SCHEMA,
   MIGRATION_002_PRAGMAS_AND_FTS,
   MIGRATION_003_DEMO_FIXTURES,
@@ -2054,6 +2070,7 @@ export const MIGRATIONS: Migration[] = [  MIGRATION_001_INITIAL_SCHEMA,
   MIGRATION_036_EXPENSES,
   MIGRATION_037_OWNERSHIP_HISTORY,
   MIGRATION_038_EXPENSE_PAID_TO,
+  MIGRATION_039_CHILD_INDEXES,
 ];
 
 /**
