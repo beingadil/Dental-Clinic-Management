@@ -1,4 +1,5 @@
 import React, { useEffect, useMemo, useState } from 'react';
+import { createPortal } from 'react-dom';
 import { useApp } from '../../context/AppContext';
 import { can, deniedTooltip } from '../../services/permissions';
 import { DentalCase, CaseStatus, PriorityLevel, QcCaseState } from '../../types';
@@ -234,6 +235,10 @@ export const CaseListView: React.FC<CaseListViewProps> = ({ onOpenNewCaseModal }
   /* One kebab per card instead of a slip + archive button: the actions row was
      wide enough to push the card into horizontal scrolling. */
   const [rowMenuId, setRowMenuId] = useState<string | null>(null);
+  /* Table rows scroll inside an overflow container that would clip an
+     absolutely-positioned menu, so the table's menu is portalled to <body>
+     at the trigger's rect. */
+  const [rowMenuPos, setRowMenuPos] = useState<{ top: number; left: number } | null>(null);
   useEffect(() => {
     if (!rowMenuId) return;
     const close = () => setRowMenuId(null);
@@ -1328,42 +1333,66 @@ export const CaseListView: React.FC<CaseListViewProps> = ({ onOpenNewCaseModal }
                     align: 'right',
                     className: 'px-4',
                     render: (c) => (
-                      <div className="flex items-center justify-end gap-1.5">
+                      <div className="flex items-center justify-end">
                         <button
                           type="button"
                           onClick={(e) => {
                             e.stopPropagation();
-                            setPrintSlipCase(c);
+                            const r = e.currentTarget.getBoundingClientRect();
+                            setRowMenuPos({ top: r.bottom + 4, left: r.right - 176 });
+                            setRowMenuId((id) => (id === c.id ? null : c.id));
                           }}
-                          className="px-2.5 py-1 bg-indigo-50 hover:bg-indigo-600 text-indigo-700 hover:text-white text-xs font-semibold rounded-lg transition-colors inline-flex items-center gap-1 cursor-pointer"
-                          title="Print Case Job Slip / Tray Ticket"
+                          className="p-1.5 rounded-lg text-slate-600 hover:bg-slate-200 transition-colors cursor-pointer"
+                          title="More actions"
+                          aria-haspopup="menu"
+                          aria-expanded={rowMenuId === c.id}
                         >
-                          <Printer className="w-3.5 h-3.5" /> Slip
+                          <MoreHorizontal className="w-4 h-4" />
                         </button>
-                        <button
-                          type="button"
-                          onClick={(e) => {
-                            e.stopPropagation();
-                            setSelectedCase(c);
-                          }}
-                          className="px-2.5 py-1 bg-slate-100 hover:bg-slate-900 hover:text-white text-slate-700 text-xs font-semibold rounded-lg transition-colors inline-flex items-center gap-1 cursor-pointer"
-                          title="Open this case in the case form"
-                        >
-                          <Pencil className="w-3.5 h-3.5" /> Open
-                        </button>
-                        {c.status === 'delivered' && (
-                          <button
-                            type="button"
-                            onClick={(e) => {
-                              e.stopPropagation();
-                              archiveCase(c.id);
-                            }}
-                            className="px-2.5 py-1 bg-slate-100 hover:bg-slate-700 hover:text-white text-slate-700 text-xs font-semibold rounded-lg transition-colors inline-flex items-center gap-1 cursor-pointer"
-                            title="Case completed — move it to the Archive (kept, searchable, restorable)"
-                          >
-                            <Archive className="w-3.5 h-3.5" /> Archive
-                          </button>
-                        )}
+                        {rowMenuId === c.id &&
+                          rowMenuPos &&
+                          createPortal(
+                            <div
+                              role="menu"
+                              onClick={(e) => e.stopPropagation()}
+                              style={{ position: 'fixed', top: rowMenuPos.top, left: rowMenuPos.left }}
+                              className="z-[120] w-44 rounded-xl border border-ds-line bg-ds-surface py-1 text-left shadow-lg"
+                            >
+                              <button
+                                role="menuitem"
+                                onClick={() => {
+                                  setRowMenuId(null);
+                                  setPrintSlipCase(c);
+                                }}
+                                className="flex w-full items-center gap-2 px-3 py-1.5 text-[11px] font-semibold text-ds-ink hover:bg-ds-sunken"
+                              >
+                                <Printer className="h-3.5 w-3.5" /> Print job slip
+                              </button>
+                              <button
+                                role="menuitem"
+                                onClick={() => {
+                                  setRowMenuId(null);
+                                  setSelectedCase(c);
+                                }}
+                                className="flex w-full items-center gap-2 px-3 py-1.5 text-[11px] font-semibold text-ds-ink hover:bg-ds-sunken"
+                              >
+                                <Pencil className="h-3.5 w-3.5" /> Open case
+                              </button>
+                              {c.status === 'delivered' && (
+                                <button
+                                  role="menuitem"
+                                  onClick={() => {
+                                    setRowMenuId(null);
+                                    archiveCase(c.id);
+                                  }}
+                                  className="flex w-full items-center gap-2 px-3 py-1.5 text-[11px] font-semibold text-ds-ink hover:bg-ds-sunken"
+                                >
+                                  <Archive className="h-3.5 w-3.5" /> Move to archive
+                                </button>
+                              )}
+                            </div>,
+                            document.body,
+                          )}
                       </div>
                     ),
                   },
