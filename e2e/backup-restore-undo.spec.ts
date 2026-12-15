@@ -42,14 +42,24 @@ async function ensureLoggedIn(page: Page) {
   await expect(page.locator('[data-purpose="dashboard-greeting"]')).toBeVisible({ timeout: 15000 });
 }
 
-/** A restore reload starts signed out; sign back in when the form is up. */
+/**
+ * A restore reload starts LOCKED (the data key is memory-only), so unlock
+ * first, then sign in if the login form follows - the unlock hands the same
+ * credentials to the ordinary sign-in.
+ */
 async function signInIfAsked(page: Page) {
   await page
-    .locator('#login-user')
+    .locator('#locked-user')
+    .or(page.locator('#login-user'))
     .or(page.locator('[data-purpose="dashboard-greeting"]'))
     .first()
     .waitFor({ timeout: 30000 })
     .catch(() => {});
+  if (await page.locator('#locked-user').isVisible().catch(() => false)) {
+    await page.fill('#locked-user', 'admin');
+    await page.fill('#locked-password', 'password123');
+    await page.getByRole('button', { name: /unlock/i }).click();
+  }
   if (await page.locator('#login-user').isVisible().catch(() => false)) {
     await page.fill('#login-user', 'admin');
     await page.fill('#login-password', 'password123');
@@ -112,6 +122,11 @@ test.describe('Backup, restore and undo', () => {
     await openDatabaseTab(page);
     await page.locator('input[type=file][accept*=".dentalbackup"]').setInputFiles(backupPath);
     await expect(page.getByText('Backup valid', { exact: false })).toBeVisible({ timeout: 30_000 });
+    /* The backup is encrypted: it opens with a user's password, and Restore
+       stays disabled until one is entered. */
+    await page
+      .getByRole('textbox', { name: /password for the selected user/i })
+      .fill('password123');
     await page.getByRole('button', { name: /Restore & Reload/ }).click();
     // The app reloads itself ~1.2 s after the swap and starts signed out.
     await page.waitForEvent('load', { timeout: 30_000 }).catch(() => {});
