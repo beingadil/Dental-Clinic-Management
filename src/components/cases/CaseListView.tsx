@@ -29,6 +29,7 @@ import {
   Pencil,
   Archive,
   ArchiveRestore,
+  MoreHorizontal,
   Trash2
 } from 'lucide-react';
 import { DatePickerRange } from '../common/DatePickerRange';
@@ -230,6 +231,15 @@ export const CaseListView: React.FC<CaseListViewProps> = ({ onOpenNewCaseModal }
 
   const [printSlipCase, setPrintSlipCase] = useState<DentalCase | null>(null);
   const [selectedCaseIds, setSelectedCaseIds] = useState<string[]>([]);
+  /* One kebab per card instead of a slip + archive button: the actions row was
+     wide enough to push the card into horizontal scrolling. */
+  const [rowMenuId, setRowMenuId] = useState<string | null>(null);
+  useEffect(() => {
+    if (!rowMenuId) return;
+    const close = () => setRowMenuId(null);
+    window.addEventListener('click', close);
+    return () => window.removeEventListener('click', close);
+  }, [rowMenuId]);
   const [bulkPrintModalOpen, setBulkPrintModalOpen] = useState(false);
   const [bulkPrintType, setBulkPrintType] = useState<'slips' | 'invoices'>('slips');
 
@@ -1056,29 +1066,52 @@ export const CaseListView: React.FC<CaseListViewProps> = ({ onOpenNewCaseModal }
                                 <option value="revision">Rev</option>
                               </select>
 
-                              <button
-                                onClick={(e) => {
-                                  e.stopPropagation();
-                                  setPrintSlipCase(c);
-                                }}
-                                className="p-1 hover:bg-indigo-50 text-indigo-600 rounded transition-colors"
-                                title="Print Lab Job Slip / Tray Ticket"
-                              >
-                                <Printer className="w-3.5 h-3.5" />
-                              </button>
-
-                              {c.status === 'delivered' && (
+                              {/* One kebab for the row actions - the three
+                                  separate buttons were what forced a scroll. */}
+                              <div className="relative">
                                 <button
                                   onClick={(e) => {
                                     e.stopPropagation();
-                                    archiveCase(c.id);
+                                    setRowMenuId((id) => (id === c.id ? null : c.id));
                                   }}
                                   className="p-1 hover:bg-slate-200 text-slate-600 rounded transition-colors"
-                                  title="Case completed — move it to the Archive"
+                                  title="More actions"
+                                  aria-haspopup="menu"
+                                  aria-expanded={rowMenuId === c.id}
                                 >
-                                  <Archive className="w-3.5 h-3.5" />
+                                  <MoreHorizontal className="w-3.5 h-3.5" />
                                 </button>
-                              )}
+                                {rowMenuId === c.id && (
+                                  <div
+                                    role="menu"
+                                    onClick={(e) => e.stopPropagation()}
+                                    className="absolute right-0 bottom-full z-30 mb-1 w-40 rounded-xl border border-ds-line bg-ds-surface py-1 shadow-lg"
+                                  >
+                                    <button
+                                      role="menuitem"
+                                      onClick={() => {
+                                        setRowMenuId(null);
+                                        setPrintSlipCase(c);
+                                      }}
+                                      className="flex w-full items-center gap-2 px-3 py-1.5 text-left text-[11px] font-semibold text-ds-ink hover:bg-ds-sunken"
+                                    >
+                                      <Printer className="h-3.5 w-3.5" /> Print job slip
+                                    </button>
+                                    {c.status === 'delivered' && (
+                                      <button
+                                        role="menuitem"
+                                        onClick={() => {
+                                          setRowMenuId(null);
+                                          archiveCase(c.id);
+                                        }}
+                                        className="flex w-full items-center gap-2 px-3 py-1.5 text-left text-[11px] font-semibold text-ds-ink hover:bg-ds-sunken"
+                                      >
+                                        <Archive className="h-3.5 w-3.5" /> Move to archive
+                                      </button>
+                                    )}
+                                  </div>
+                                )}
+                              </div>
 
                             </div>
                           </div>
