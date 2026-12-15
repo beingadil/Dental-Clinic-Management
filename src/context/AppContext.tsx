@@ -509,14 +509,16 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   const [selectedCaseForModal, setSelectedCaseForModal] = useState<DentalCase | null>(null);
 
   // Helper for generating unique IDs
-  const genId = (prefix: string): string => {
+  // Stable identity: many other handlers and domain hooks take this as an
+  // input, so a fresh closure per render would cascade into their deps.
+  const genId = useCallback((prefix: string): string => {
     const uuid = globalThis.crypto?.randomUUID?.();
     return uuid ? `${prefix}-${uuid}` : `${prefix}-${Date.now()}-${randomToken(9)}`;
-  };
+  }, []);
 
   // Same write-guard shape as useAuthDomain's dbWrite: no-op until the engine
   // is live, and never lets a repo throw into the render path.
-  const dbWrite = (fn: () => void): void => {
+  const dbWrite = useCallback((fn: () => void): void => {
     if (!isDatabaseReady()) return;
     try {
       fn();
@@ -524,7 +526,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       // eslint-disable-next-line no-console
       console.error('[cutover] DB write failed:', e?.message || e);
     }
-  };
+  }, []);
 
   // ── RBAC v4: custom roles (Super Admin only surfaces; service checks here) ──
   const addRole = (name: string, description: string, permissions: string[]): RoleDef | undefined => {
@@ -976,14 +978,14 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   // Global Toast
   const [toast, setToast] = useState<{ id: string; message: string; type: 'success' | 'error' | 'info' | 'warning' } | null>(null);
 
-  const showToast = (message: string, type: 'success' | 'error' | 'info' | 'warning' = 'success') => {
+  const showToast = useCallback((message: string, type: 'success' | 'error' | 'info' | 'warning' = 'success') => {
     const id = `toast-${Date.now()}`;
     setToast({ id, message, type });
-  };
+  }, []);
 
-  const hideToast = () => {
+  const hideToast = useCallback(() => {
     setToast(null);
-  };
+  }, []);
 
   useEffect(() => {
     if (toast) {
@@ -1000,7 +1002,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
      be told they need a password reset. The dialog it drives cannot be closed
      before the administrator acknowledges the list. */
   const [atRestMigration, setAtRestMigration] = useState<{ accounts: { id: string; name: string; username: string }[] } | null>(null);
-  const acknowledgeAtRestMigration = () => setAtRestMigration(null);
+  const acknowledgeAtRestMigration = useCallback(() => setAtRestMigration(null), []);
 
   const {
     createInitialAdmin,
@@ -1057,14 +1059,14 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   }, []);
 
 
-  const deleteSavedVoucher = (id: string) => {
+  const deleteSavedVoucher = useCallback((id: string) => {
     setSavedVouchers((prev) => prev.filter((v) => v.id !== id));
-  };
+  }, [setSavedVouchers]);
 
   // Branding updates
-  const updateBrandingSettings = (updates: Partial<BrandingSettings>) => {
+  const updateBrandingSettings = useCallback((updates: Partial<BrandingSettings>) => {
     setBrandingSettings((prev) => ({ ...prev, ...updates }));
-  };
+  }, [setBrandingSettings]);
 
   // Computed Values
   const todayStr = getTodayStr();
@@ -1200,6 +1202,9 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   // sink with no user-facing way to clear it. The event name is the part worth
   // keeping: it is the whole diagnostic value of a stub whose only consumer was
   // this log line.
+  // Deliberately NOT wrapped in useCallback: tests/lib/phiLogging.test.ts pins
+  // this exact declaration shape to guard against patient data reaching the
+  // console, and that guard is worth more than one stable handler identity.
   const triggerAgentWorkflow = (event: string, _payload: any) => {
     console.log(`[Agent Workflow Triggered] ${event}`);
   };
@@ -1217,9 +1222,12 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   // Derived collection of all individual payment transactions across all invoices
   const allPayments = useMemo(() => collectAllPayments(invoices), [invoices]);
 
-  // Derived Financial Summary for specific Clinic / Lab
-  const getLabFinancialSummary = (labId: string): LabFinancialSummary =>
-    buildLabFinancialSummary({ labId, invoices, advancePayments, accountAdjustments, labs });
+  // Derived Financial Summary for specific Clinic / Lab.
+  // Stable identity so callers can keep it in their own memo/callback deps;
+  // it only changes when one of the four source collections changes.
+  const getLabFinancialSummary = useCallback((labId: string): LabFinancialSummary =>
+    buildLabFinancialSummary({ labId, invoices, advancePayments, accountAdjustments, labs }),
+  [invoices, advancePayments, accountAdjustments, labs]);
 
   // Derived Comprehensive Double-Entry Ledger Engine (pure ledger domain).
   //
@@ -1442,6 +1450,16 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       const actor = user ? user.name : 'System';
       const repriceJournals: JournalEntry[] = [];
       const staleJournalIds = new Set<string>();
+      /* Index the issuance journals ONCE before the updater. `find` inside the
+         map made one edit scan every journal for every invoice (O(invoices ×
+         journals)); the map keeps the same first-match-in-array-order answer
+         in O(journals) + O(1) per invoice. */
+      const issuanceJournalByInvoice = new Map<string, JournalEntry>();
+      for (const j of journalEntries) {
+        if (j.reference_type === 'invoice' && j.reference_id && !issuanceJournalByInvoice.has(j.reference_id)) {
+          issuanceJournalByInvoice.set(j.reference_id, j);
+        }
+      }
       setInvoices((prev) =>
         prev.map((inv) => {
           if (inv.case_id !== id) return inv;
@@ -1471,7 +1489,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
             created_at: reissuedDay || inv.created_at,
             due_date: updates.delivery_date ?? inv.due_date
           };
-          const priorJournal = journalEntries.find((j) => j.reference_type === 'invoice' && j.reference_id === inv.id);
+          const priorJournal = issuanceJournalByInvoice.get(inv.id);
           if (priorJournal) {
             staleJournalIds.add(priorJournal.id);
           }
@@ -1494,9 +1512,9 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
      Single command surface: append an inspection (or a correction of one) and
      let the derived state drive the case. Nothing in this stream is mutated;
      a mistake is amended by appending a correction that supersedes it. */
-  const getQcState = (caseId: string): QcCaseState => deriveQcCaseState(qcInspections, caseId);
+  const getQcState = useCallback((caseId: string): QcCaseState => deriveQcCaseState(qcInspections, caseId), [qcInspections]);
 
-  const getQcMetrics = (): QcMetrics => computeQcMetrics(qcInspections, cases);
+  const getQcMetrics = useCallback((): QcMetrics => computeQcMetrics(qcInspections, cases), [qcInspections, cases]);
 
   const recordQcCase = (command: QcCommand): QcReceipt => {
     const nowStr = getNowStamp();
@@ -1643,25 +1661,25 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   /* Archive lifecycle: the case row is kept (history + invoices stay intact),
      only `archived_at` flips. The sync engine rewrites SQLite from state, so
      setting the timestamp here is the whole persistence story. */
-  const archiveCase = (id: string) => {
+  const archiveCase = useCallback((id: string) => {
     const target = cases.find((c) => c.id === id);
     const stamp = getNowStamp();
     setCases((prev) => prev.map((c) => (c.id === id ? { ...c, archived_at: stamp, updated_at: stamp } : c)));
     if (target) {
       showToast(`Case ${target.case_number} moved to archive`, 'success');
     }
-  };
+  }, [cases, setCases, showToast]);
 
-  const restoreCase = (id: string) => {
+  const restoreCase = useCallback((id: string) => {
     const target = cases.find((c) => c.id === id);
     const stamp = getNowStamp();
     setCases((prev) => prev.map((c) => (c.id === id ? { ...c, archived_at: null, updated_at: stamp } : c)));
     if (target) {
       showToast(`Case ${target.case_number} restored to the workstation`, 'success');
     }
-  };
+  }, [cases, setCases, showToast]);
 
-  const deleteCasePermanently = (id: string) => {
+  const deleteCasePermanently = useCallback((id: string) => {
     const target = cases.find((c) => c.id === id);
     if (user && !can(user, 'case:delete')) throw new Error(deniedTooltip);
     setCases((prev) => prev.filter((c) => c.id !== id));
@@ -1675,9 +1693,9 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     if (target) {
       showToast(`Case ${target.case_number} permanently deleted`, 'success');
     }
-  };
+  }, [cases, user, setCases, setNotifications, setQcInspections, setCaseNotes, setCaseAttachments, showToast]);
 
-  const addCaseNote = (caseId: string, noteText: string, author: string) => {
+  const addCaseNote = useCallback((caseId: string, noteText: string, author: string) => {
     const nowStr = getNowStamp();
     const newNote: CaseNote = {
       id: genId('note'),
@@ -1691,24 +1709,24 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       [caseId]: [newNote, ...(prev[caseId] || [])]
     }));
     triggerAgentWorkflow('CASE_NOTE_ADDED', { case_id: caseId, note: newNote });
-  };
+  }, [genId, triggerAgentWorkflow, user, setCaseNotes]);
 
-  const editCaseNote = (caseId: string, noteId: string, noteText: string) => {
+  const editCaseNote = useCallback((caseId: string, noteId: string, noteText: string) => {
     const nowStr = getNowStamp();
     setCaseNotes((prev) => ({
       ...prev,
       [caseId]: (prev[caseId] || []).map((n) => (n.id === noteId ? { ...n, note_text: noteText, updated_at: nowStr } : n))
     }));
-  };
+  }, [setCaseNotes]);
 
-  const deleteCaseNote = (caseId: string, noteId: string) => {
+  const deleteCaseNote = useCallback((caseId: string, noteId: string) => {
     setCaseNotes((prev) => ({
       ...prev,
       [caseId]: (prev[caseId] || []).filter((n) => n.id !== noteId)
     }));
-  };
+  }, [setCaseNotes]);
 
-  const addCaseAttachment = (caseId: string, fileData: Omit<CaseAttachment, 'id' | 'case_id' | 'uploaded_at'>) => {
+  const addCaseAttachment = useCallback((caseId: string, fileData: Omit<CaseAttachment, 'id' | 'case_id' | 'uploaded_at'>) => {
     const nowStr = getNowStamp();
     const newAtt: CaseAttachment = {
       ...fileData,
@@ -1725,9 +1743,9 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       };
     });
     triggerAgentWorkflow('ATTACHMENT_UPLOADED', { case_id: caseId, attachment: newAtt });
-  };
+  }, [triggerAgentWorkflow, setCaseAttachments]);
 
-  const deleteCaseAttachment = (caseId: string, attachmentId: string) => {
+  const deleteCaseAttachment = useCallback((caseId: string, attachmentId: string) => {
     setCaseAttachments((prev) => {
       const currentMap = prev || {};
       const listForCase = currentMap[caseId] || [];
@@ -1736,10 +1754,10 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         [caseId]: listForCase.filter((a) => a.id !== attachmentId)
       };
     });
-  };
+  }, [setCaseAttachments]);
 
   // Templates CRUD
-  const saveAsTemplate = (templateName: string, caseData: DentalCase, description?: string) => {
+  const saveAsTemplate = useCallback((templateName: string, caseData: DentalCase, description?: string) => {
     const newTmpl: CaseTemplate = {
       id: `tmpl-${Date.now()}`,
       template_name: templateName,
@@ -1753,14 +1771,14 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       created_at: getTodayStr()
     };
     setTemplates((prev) => [newTmpl, ...prev]);
-  };
+  }, [setTemplates]);
 
-  const deleteTemplate = (templateId: string) => {
+  const deleteTemplate = useCallback((templateId: string) => {
     setTemplates((prev) => prev.filter((t) => t.id !== templateId));
-  };
+  }, [setTemplates]);
 
   // Labs CRUD
-  const addLab = (labData: Omit<DentalLab, 'id' | 'created_at' | 'rating' | 'reviews_count' | 'opening_balance' | 'opening_balance_type'> & { opening_balance?: number; opening_balance_type?: 'debit' | 'credit' }) => {
+  const addLab = useCallback((labData: Omit<DentalLab, 'id' | 'created_at' | 'rating' | 'reviews_count' | 'opening_balance' | 'opening_balance_type'> & { opening_balance?: number; opening_balance_type?: 'debit' | 'credit' }) => {
     if (user && !can(user, 'clinic:create')) throw new Error(deniedTooltip);
     const newLab: DentalLab = {
       ...labData,
@@ -1776,12 +1794,12 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     };
     setLabs((prev) => [newLab, ...prev]);
     return newLab;
-  };
+  }, [user, setLabs]);
 
-  const updateLab = (id: string, updates: Partial<DentalLab>) => {
+  const updateLab = useCallback((id: string, updates: Partial<DentalLab>) => {
     if (user && !can(user, 'clinic:edit')) throw new Error(deniedTooltip);
     setLabs((prev) => prev.map((l) => (l.id === id ? { ...l, ...updates } : l)));
-  };
+  }, [user, setLabs]);
 
   /**
  * Reads the same collections the cascade will read, so the warning the operator
@@ -1871,7 +1889,7 @@ const deleteLab = (id: string) => {
   // cases/invoices reference it, so this moves the case records (and their
   // invoices) to another clinic in one step. Advances/adjustments are money
   // rows and stay put — they keep blocking deletion on purpose.
-  const reassignLabRecords = (fromLabId: string, toLabId: string): boolean => {
+  const reassignLabRecords = useCallback((fromLabId: string, toLabId: string): boolean => {
     const target = labs.find((l) => l.id === toLabId);
     if (!target || fromLabId === toLabId) return false;
     const stamp = getNowStamp();
@@ -1883,43 +1901,43 @@ const deleteLab = (id: string) => {
     );
     showToast(`Moved all cases and invoices to ${target.name}.`, 'success');
     return true;
-  };
+  }, [labs, setCases, setInvoices, showToast]);
 
-  const addLabContact = (contact: Omit<LabContact, 'id'>) => {
+  const addLabContact = useCallback((contact: Omit<LabContact, 'id'>) => {
     const newC: LabContact = { ...contact, id: `lc-${Date.now()}` };
     if (newC.is_primary) {
       setLabContacts((prev) => prev.map((c) => (c.lab_id === newC.lab_id ? { ...c, is_primary: false } : c)));
     }
     setLabContacts((prev) => [...prev, newC]);
-  };
+  }, [setLabContacts]);
 
-  const deleteLabContact = (id: string) => {
+  const deleteLabContact = useCallback((id: string) => {
     setLabContacts((prev) => prev.filter((c) => c.id !== id));
-  };
+  }, [setLabContacts]);
 
-  const addLabAddress = (address: Omit<LabAddress, 'id'>) => {
+  const addLabAddress = useCallback((address: Omit<LabAddress, 'id'>) => {
     const newA: LabAddress = { ...address, id: `la-${Date.now()}` };
     if (newA.is_default) {
       setLabAddresses((prev) => prev.map((a) => (a.lab_id === newA.lab_id ? { ...a, is_default: false } : a)));
     }
     setLabAddresses((prev) => [...prev, newA]);
-  };
+  }, [setLabAddresses]);
 
-  const deleteLabAddress = (id: string) => {
+  const deleteLabAddress = useCallback((id: string) => {
     setLabAddresses((prev) => prev.filter((a) => a.id !== id));
-  };
+  }, [setLabAddresses]);
 
-  const addPricingOverride = (override: Omit<LabPricingOverride, 'id'>) => {
+  const addPricingOverride = useCallback((override: Omit<LabPricingOverride, 'id'>) => {
     const newPO: LabPricingOverride = { ...override, id: `lpo-${Date.now()}` };
     setPricingOverrides((prev) => [...prev.filter((p) => !(p.lab_id === override.lab_id && p.case_type_id === override.case_type_id)), newPO]);
-  };
+  }, [setPricingOverrides]);
 
-  const deletePricingOverride = (id: string) => {
+  const deletePricingOverride = useCallback((id: string) => {
     setPricingOverrides((prev) => prev.filter((p) => p.id !== id));
-  };
+  }, [setPricingOverrides]);
 
   // Doctor Preferred Lab
-  const setDoctorPreferredLab = (doctorName: string, labId: string, labName: string) => {
+  const setDoctorPreferredLab = useCallback((doctorName: string, labId: string, labName: string) => {
     if (!doctorName || !doctorName.trim()) return;
     setDoctorPreferences((prev) => {
       // Normalised here rather than at each caller: this row is MATCHED back
@@ -1938,9 +1956,9 @@ const deleteLab = (id: string) => {
         }
       ];
     });
-  };
+  }, [setDoctorPreferences]);
 
-  const getDoctorPreferredLab = (doctorName: string) => {
+  const getDoctorPreferredLab = useCallback((doctorName: string) => {
     if (!doctorName || !doctorName.trim()) return undefined;
     // Stripped here for the same reason the setter strips: the row is stored
     // bare, so a lookup carrying the honorific has to drop it too or the two
@@ -1948,10 +1966,10 @@ const deleteLab = (id: string) => {
     const cleanName = stripDoctorHonorific(doctorName).toLowerCase();
     if (!cleanName) return undefined;
     return (doctorPreferences || []).find((dp) => (dp?.doctor_name || '').toLowerCase().trim() === cleanName);
-  };
+  }, [doctorPreferences]);
 
   // Case Types CRUD
-  const addCaseType = (ct: Omit<CaseType, 'id' | 'created_at'>) => {
+  const addCaseType = useCallback((ct: Omit<CaseType, 'id' | 'created_at'>) => {
     if (user && !can(user, 'catalog:edit')) throw new Error(deniedTooltip);
     const newCT: CaseType = {
       ...ct,
@@ -1959,20 +1977,20 @@ const deleteLab = (id: string) => {
       created_at: getTodayStr()
     };
     setCaseTypes((prev) => [...prev, newCT]);
-  };
+  }, [user, setCaseTypes]);
 
-  const updateCaseType = (id: string, updates: Partial<CaseType>) => {
+  const updateCaseType = useCallback((id: string, updates: Partial<CaseType>) => {
     if (user && !can(user, 'catalog:edit')) throw new Error(deniedTooltip);
     setCaseTypes((prev) => prev.map((ct) => (ct.id === id ? { ...ct, ...updates } : ct)));
-  };
+  }, [user, setCaseTypes]);
 
-  const deleteCaseType = (id: string) => {
+  const deleteCaseType = useCallback((id: string) => {
     if (user && !can(user, 'catalog:edit')) throw new Error(deniedTooltip);
     setCaseTypes((prev) => prev.filter((ct) => ct.id !== id));
-  };
+  }, [user, setCaseTypes]);
 
   // Billing & Invoices
-  const bulkMarkPaid = (invoiceIds: string[], paymentDate?: string) => {
+  const bulkMarkPaid = useCallback((invoiceIds: string[], paymentDate?: string) => {
     if (user && !canPost(user, 'payment:bulk')) throw new Error(deniedTooltip);
     const today = paymentDate || getTodayStr();
     const newJournals: JournalEntry[] = [];
@@ -2057,9 +2075,9 @@ const deleteLab = (id: string) => {
       setAuditEvents((prev) => [...newAudits, ...prev]);
     }
     showToast(`Bulk payment recorded for ${invoiceIds.length} invoice(s).`, 'success');
-  };
+  }, [user, generatePaymentNumber, setInvoices, setJournalEntries, setAuditEvents, showToast]);
 
-  const deleteInvoice = (id: string) => {
+  const deleteInvoice = useCallback((id: string) => {
     /* Voiding is Accounting, not a correction. The drawer renders the button
        visually disabled without this, but a greyed button is cosmetic — this
        is the gate that keeps a read-only role from deleting an invoice and
@@ -2119,7 +2137,7 @@ const deleteLab = (id: string) => {
 
     setInvoices((prev) => prev.filter((inv) => inv.id !== id));
     showToast(`Invoice ${target.invoice_number} voided — ledger reversed and audit trail updated.`, 'success');
-  };
+  }, [user, invoices, journalEntries, setJournalEntries, setAuditEvents, setInvoices, showToast]);
 
   /**
    * A credit note is clinic money, not invoice money: it pays down the oldest
@@ -2127,7 +2145,7 @@ const deleteLab = (id: string) => {
    * only per-invoice trace of that allocation, so every later edit or delete
    * has to move the same aggregate or the invoice and the ledger disagree.
    */
-  const creditAdjustedInvoice = (inv: Invoice, nextCredits: number): Invoice => {
+  const creditAdjustedInvoice = useCallback((inv: Invoice, nextCredits: number): Invoice => {
     const finalAmount = inv.final_amount || 0;
     const amountPaid = inv.amount_paid || 0;
     const nextStatus = inv.status_v2 === 'voided'
@@ -2140,7 +2158,7 @@ const deleteLab = (id: string) => {
       status_v2: nextStatus,
       payment_status: settled ? 'paid' : amountPaid > 0 || nextCredits > 0 ? 'partial' : 'unpaid',
     };
-  };
+  }, []);
 
   /**
    * Reverse a credit. The invoice named on the adjustment (older invoice-issued
@@ -2148,7 +2166,7 @@ const deleteLab = (id: string) => {
    * the mirror of FIFO. Either way the clinic's total credits stay equal to the
    * notes that remain.
    */
-  const reverseClinicCredit = (labId: string, amount: number, preferredInvoiceId?: string) => {
+  const reverseClinicCredit = useCallback((labId: string, amount: number, preferredInvoiceId?: string) => {
     if (!(amount > 0)) return;
     setInvoices((prev) => {
       let remaining = amount;
@@ -2182,7 +2200,7 @@ const deleteLab = (id: string) => {
         return nextCredits === undefined ? inv : creditAdjustedInvoice(inv, nextCredits);
       });
     });
-  };
+  }, [setInvoices, creditAdjustedInvoice]);
 
   /**
    * Undo recorded credit-note applications on the exact invoices they paid.
@@ -2191,7 +2209,7 @@ const deleteLab = (id: string) => {
    * invoice's credit belonged to which note — the failure mode that let two
    * notes spend the same money.
    */
-  const reverseCreditAllocations = (
+  const reverseCreditAllocations = useCallback((
     allocations: { invoice_id: string; amount: number }[],
   ) => {
     if (!allocations.length) return;
@@ -2212,9 +2230,9 @@ const deleteLab = (id: string) => {
         );
       });
     });
-  };
+  }, [setInvoices, creditAdjustedInvoice]);
 
-  const recordAccountAdjustment = (
+  const recordAccountAdjustment = useCallback((
     labId: string,
     type: 'credit_note' | 'debit_adjustment' | 'refund',
     amount: number,
@@ -2268,7 +2286,7 @@ const deleteLab = (id: string) => {
     );
 
     return newAdj;
-  };
+  }, [user, labs, generateAdjustmentNumber, pushNotifications, setAccountAdjustments, genId]);
 
   /**
    * Remove an adjustment and undo its money effect.
@@ -2280,7 +2298,7 @@ const deleteLab = (id: string) => {
    * reads it off the replay instead of assuming the whole note landed, which
    * would strip an unrelated note's credit off the invoices.
    */
-  const deleteAccountAdjustment = (id: string): boolean => {
+  const deleteAccountAdjustment = useCallback((id: string): boolean => {
     /* Money authority, enforced at the write, not only in the drawer that
        opened the confirm. A read-only role must not move a clinic's balance
        through an adjustment. */
@@ -2316,7 +2334,7 @@ const deleteLab = (id: string) => {
       setJournalEntries((prev) => prev.filter((j) => j.id !== adj.journal_id));
     }
     return true;
-  };
+  }, [user, accountAdjustments, invoices, reverseCreditAllocations, reverseClinicCredit, setAccountAdjustments, setJournalEntries, showToast]);
 
   /**
    * Correct an adjustment in place. Amount, reason, date and reference are
@@ -2329,7 +2347,7 @@ const deleteLab = (id: string) => {
    * FIFO behaviour) is the inference this model removed. The reconciliation
    * wizard lists it so the application is an operator decision.
    */
-  const updateAccountAdjustment = (
+  const updateAccountAdjustment = useCallback((
     id: string,
     patch: { amount?: number; reason?: string; date?: string; reference_number?: string }
   ): boolean => {
@@ -2397,7 +2415,7 @@ const deleteLab = (id: string) => {
       );
     }
     return true;
-  };
+  }, [accountAdjustments, user, invoices, reverseCreditAllocations, reverseClinicCredit, setAccountAdjustments, setJournalEntries, showToast]);
 
   /**
    * Align legacy-shaped voucher numbers with the year format a type already
@@ -2406,7 +2424,7 @@ const deleteLab = (id: string) => {
    * a voucher number. Only the number changes — amount, applications and the
    * posted journal are untouched — and every old → new pair is audited.
    */
-  const renumberLegacyAdjustmentNumbers = (): number => {
+  const renumberLegacyAdjustmentNumbers = useCallback((): number => {
     const { changes } = planLegacyAdjustmentRenumbering(accountAdjustments);
     if (!changes.length) return 0;
 
@@ -2476,7 +2494,7 @@ const deleteLab = (id: string) => {
       'success',
     );
     return permitted.length;
-  };
+  }, [accountAdjustments, user, setJournalEntries, setAccountAdjustments, setAuditEvents, showToast]);
 
   // ==========================================
   // PAYMENTS & RECEIVABLES 2.0 ENGINE
@@ -2526,9 +2544,9 @@ const deleteLab = (id: string) => {
   // Notifications (mark/archive/delete/add live in useNotificationsDomain)
 
   // Settings
-  const updateUserPreferences = (prefs: Partial<UserPreferences>) => {
+  const updateUserPreferences = useCallback((prefs: Partial<UserPreferences>) => {
     setUserPreferences((prev) => ({ ...prev, ...prefs }));
-  };
+  }, [setUserPreferences]);
 
   // Clinic scope (RBAC v2): a user with no assignment rows sees every clinic;
   // assignments narrow visibility to exactly those labs (and their invoices).
@@ -2557,9 +2575,11 @@ const deleteLab = (id: string) => {
     [accountAdjustments, allowedLabIds]
   );
 
-  return (
-    <AppContext.Provider
-      value={{
+  // One stable value object for every useApp consumer. The inline literal used
+  // to be rebuilt on every provider render, so even a toast or a search
+  // keystroke handed consumers a brand-new object with ~90 fresh handlers and
+  // re-rendered all of them. Keep the deps list below in step with the fields.
+  const appContextValue = useMemo<AppContextType>(() => ({
         currentView,
         setCurrentView,
         user,
@@ -2703,8 +2723,58 @@ const deleteLab = (id: string) => {
 
         searchTerm,
         setSearchTerm,
-      }}
-    >
+  }), [
+    currentView, setCurrentView, user, signingIn, users, login, logout, addUser, updateUser,
+    deleteUser, changePassword, setUserPermissions, setUserClinicScope, roles, addRole,
+    updateRole, deleteRole, createInitialAdmin, sidebarOpen, setSidebarOpen, todayStr,
+
+    cases, visibleLabs, caseTypes, visibleInvoices, notifications, templates, labContacts,
+    labAddresses, pricingOverrides, labReviews, doctorPreferences, userPreferences,
+    caseAttachments, caseNotes, brandingSettings, savedVouchers, qcInspections, integrityReport,
+
+    unreadCount, overdueCount, atRestMigration, acknowledgeAtRestMigration,
+
+    updateBrandingSettings, getBackupData, wipeAllData, runIntegritySelfCheck,
+
+    addCase, updateCase, deleteCase, archiveCase, restoreCase, deleteCasePermanently,
+    addCaseNote, editCaseNote, deleteCaseNote, addCaseAttachment, deleteCaseAttachment,
+
+    recordQcCase, getQcState, getQcMetrics,
+
+    saveAsTemplate, deleteTemplate,
+
+    addLab, updateLab, deleteLab, labDeletionImpact, reassignLabRecords, addLabContact,
+    deleteLabContact, addLabAddress, deleteLabAddress, addPricingOverride, deletePricingOverride,
+
+    setDoctorPreferredLab, getDoctorPreferredLab,
+
+    addCaseType, updateCaseType, deleteCaseType,
+
+    allPayments, getLabFinancialSummary, getLedgerEntries, bulkMarkPaid, deleteInvoice,
+
+    visibleAdvancePayments, visibleAccountAdjustments, journalEntries, auditEvents,
+    reconciliationItems, reconcileItemV2, flagReconciliationExceptionV2, recordAccountAdjustment,
+    deleteAccountAdjustment, updateAccountAdjustment, renumberLegacyAdjustmentNumbers,
+
+    recordTransactionV2, recordAdvanceDepositV2, applyAdvanceCreditV2, applyCreditNoteToInvoiceV2,
+    updateAdvancePaymentV2, issueCreditNoteV2, deletePaymentV2, updatePaymentAmountV2, updatePaymentV2,
+
+    saveVoucherToSystem, deleteSavedVoucher,
+
+    markNotificationRead, markNotificationUnread, markAllNotificationsRead, clearReadNotifications,
+    clearAllNotifications, archiveNotification, restoreNotification, deleteNotification, addNotification,
+
+    selectedCaseForModal, setSelectedCaseForModal,
+
+    toast, showToast, hideToast,
+
+    updateUserPreferences,
+
+    searchTerm, setSearchTerm,
+  ]);
+
+  return (
+    <AppContext.Provider value={appContextValue}>
       {children}
     </AppContext.Provider>
   );

@@ -32,6 +32,26 @@ function requireEngine(): Db {
 }
 
 /**
+ * Buckets child rows by parent id, keeping each bucket in arrival order.
+ *
+ * Callers fetch the child table with the SAME ORDER BY the old per-parent
+ * query used, so a bucket is exactly the subsequence that query returned for
+ * that parent: same rows, same order, one statement instead of N. A NULL
+ * parent id can never match `WHERE parent_id = ?`, so it is dropped.
+ */
+function groupByParent<T>(rows: T[], parentId: (row: T) => string | null | undefined): Map<string, T[]> {
+  const grouped = new Map<string, T[]>();
+  for (const row of rows) {
+    const id = parentId(row);
+    if (id == null) continue;
+    const bucket = grouped.get(id);
+    if (bucket) bucket.push(row);
+    else grouped.set(id, [row]);
+  }
+  return grouped;
+}
+
+/**
  * Doctor names are stored BARE — `Tariq Mahmood`, never `Dr. Tariq Mahmood`.
  * The honorific belongs to the display edge (`formatDoctorName`).
  *
@@ -924,8 +944,18 @@ export interface CaseRow {
   updated_at: string;
 }
 
-function caseToDomain(row: CaseRow, db: Db): any {
-  const history = db.all<{ id: string; case_id: string; status: string; notes?: string | null; timestamp: string; updated_by: string }>(
+export interface CaseHistoryRow {
+  id: string;
+  case_id: string;
+  status: string;
+  notes?: string | null;
+  timestamp: string;
+  updated_by: string;
+}
+
+function caseToDomain(row: CaseRow, db: Db, preloadedHistory?: CaseHistoryRow[]): any {
+  // `all()` hands history over already grouped; single-row reads still ask SQL.
+  const history = preloadedHistory ?? db.all<CaseHistoryRow>(
     'SELECT * FROM case_status_history WHERE case_id = ? ORDER BY timestamp DESC',
     [row.id]
   );
@@ -965,7 +995,16 @@ function caseToDomain(row: CaseRow, db: Db): any {
 export const casesRepo = {
   all(): any[] {
     const db = requireEngine();
-    return db.all<CaseRow>('SELECT * FROM cases ORDER BY created_at DESC').map((r) => caseToDomain(r, db));
+    // One history query for the whole page, grouped by case id: the global
+    // ORDER BY is the same one the per-case query used, so each case's bucket
+    // is exactly the ordered subsequence it used to get back.
+    const historyByCase = groupByParent(
+      db.all<CaseHistoryRow>('SELECT * FROM case_status_history ORDER BY timestamp DESC'),
+      (h) => h.case_id
+    );
+    return db.all<CaseRow>('SELECT * FROM cases ORDER BY created_at DESC').map((r) =>
+      caseToDomain(r, db, historyByCase.get(r.id) ?? [])
+    );
   },
   byId(id: string): any | undefined {
     const db = requireEngine();
@@ -1207,8 +1246,10 @@ export interface InvoiceRow {
   updated_at?: string | null;
 }
 
-function invoiceToDomain(row: InvoiceRow, db: Db): any {
-  const payments = db.all<any>(
+function invoiceToDomain(row: InvoiceRow, db: Db, preloadedPayments?: any[]): any {
+  // `all()` hands payments over already mapped with their children; single-row
+  // reads still ask SQL per invoice.
+  const payments = preloadedPayments ?? db.all<any>(
     'SELECT * FROM payments WHERE invoice_id = ? ORDER BY payment_date ASC, created_at ASC',
     [row.id]
   ).map((p) => ({
@@ -1245,7 +1286,33 @@ function invoiceToDomain(row: InvoiceRow, db: Db): any {
 export const invoicesRepo = {
   all(): any[] {
     const db = requireEngine();
-    return db.all<InvoiceRow>('SELECT * FROM invoices ORDER BY created_at DESC').map((r) => invoiceToDomain(r, db));
+    // One query per child table for the whole page, grouped by parent id in
+    // memory. Each global ORDER BY matches the per-invoice query it replaces,
+    // so an invoice's payments (and a payment's attachments/allocations) keep
+    // exactly the rows and order they had before.
+    const paymentsByInvoice = groupByParent(
+      db.all<any>('SELECT * FROM payments ORDER BY payment_date ASC, created_at ASC'),
+      (p) => p.invoice_id
+    );
+    const attachmentsByPayment = groupByParent(
+      db.all<any>('SELECT * FROM payment_attachments ORDER BY uploaded_at'),
+      (a) => a.payment_id
+    );
+    const allocationsByPayment = groupByParent(
+      db.all<any>('SELECT * FROM payment_allocations ORDER BY allocated_at'),
+      (a) => a.source_id
+    );
+    return db.all<InvoiceRow>('SELECT * FROM invoices ORDER BY created_at DESC').map((r) =>
+      invoiceToDomain(
+        r,
+        db,
+        (paymentsByInvoice.get(r.id) ?? []).map((p) => ({
+          ...p,
+          attachments: attachmentsByPayment.get(p.id) ?? [],
+          allocations: allocationsByPayment.get(p.id) ?? [],
+        }))
+      )
+    );
   },
   byId(id: string): any | undefined {
     const db = requireEngine();

@@ -246,6 +246,21 @@ function matchesFilters(
 
 const PRODUCT_COLORS = ['#6366f1', '#10b981', '#f59e0b', '#f43f5e', '#8b5cf6', '#06b6d4', '#64748b', '#ec4899'];
 
+/** First case matching an invoice's case id or case number, in array order. */
+function buildCaseLookup(cases: DentalCase[]): (inv: Invoice) => DentalCase | undefined {
+  const index = new Map<string, number>();
+  cases.forEach((c, i) => {
+    if (!index.has(c.id)) index.set(c.id, i);
+    if (!index.has(c.case_number)) index.set(c.case_number, i);
+  });
+  return (inv) => {
+    const byId = inv.case_id !== undefined ? index.get(inv.case_id) : undefined;
+    const byNumber = inv.case_number !== undefined ? index.get(inv.case_number) : undefined;
+    const i = byId === undefined ? byNumber : byNumber === undefined ? byId : Math.min(byId, byNumber);
+    return i === undefined ? undefined : cases[i];
+  };
+}
+
 export function buildInsightsSnapshot(
   input: {
     cases: DentalCase[];
@@ -274,6 +289,7 @@ export function buildInsightsSnapshot(
   }
 
   const filteredCases = cases.filter((c) => matchesFilters(c, filters));
+  const caseForInvoice = buildCaseLookup(cases);
 
   // ── KPI ──
   const kpiInvoices = invoices.filter((inv) => {
@@ -281,7 +297,7 @@ export function buildInsightsSnapshot(
     if (!inRange(ts, period)) return false;
     if (filters.clinicIds.length && !filters.clinicIds.includes(inv.lab_id)) return false;
     // doctor/caseType filters via case lookup
-    const c = cases.find((x) => x.id === inv.case_id || x.case_number === inv.case_number);
+    const c = caseForInvoice(inv);
     if (c) {
       if (filters.doctorNames.length && !filters.doctorNames.includes(c.doctor_name)) return false;
       if (filters.caseTypeIds.length && !filters.caseTypeIds.includes(c.case_type_id)) return false;
@@ -304,7 +320,7 @@ export function buildInsightsSnapshot(
     const ts = invoiceDate(inv);
     if (!inRange(ts, prev)) return false;
     if (filters.clinicIds.length && !filters.clinicIds.includes(inv.lab_id)) return false;
-    const c = cases.find((x) => x.id === inv.case_id || x.case_number === inv.case_number);
+    const c = caseForInvoice(inv);
     if (c) {
       if (filters.doctorNames.length && !filters.doctorNames.includes(c.doctor_name)) return false;
       if (filters.caseTypeIds.length && !filters.caseTypeIds.includes(c.case_type_id)) return false;
@@ -471,6 +487,37 @@ export function buildInsightsSnapshot(
     inScopeInvoiceIds: kpiInvoices.map((i) => i.id),
     inScopeCaseIds: periodCases.map((c) => c.id),
   };
+}
+
+/**
+ * Cheap emptiness probe for the Insight board's period fallback: true when
+ * the KPI row would read zero cases AND zero invoiced money for this window,
+ * without building the rest of the snapshot. It shares the KPI's own lookup
+ * and filter rules, so it can never disagree with buildInsightsSnapshot.
+ */
+export function isInsightsPeriodEmpty(
+  input: { cases: DentalCase[]; invoices: Invoice[] },
+  spec: PeriodSpec,
+  filters: InsightsFilters = { clinicIds: [], doctorNames: [], caseTypeIds: [] },
+): boolean {
+  const period = periodRange(spec);
+  const cases = input.cases || [];
+  const invoices = input.invoices || [];
+  const caseForInvoice = buildCaseLookup(cases);
+
+  let invoiced = 0;
+  for (const inv of invoices) {
+    if (!inRange(invoiceDate(inv), period)) continue;
+    if (filters.clinicIds.length && !filters.clinicIds.includes(inv.lab_id)) continue;
+    const c = caseForInvoice(inv);
+    if (c) {
+      if (filters.doctorNames.length && !filters.doctorNames.includes(c.doctor_name)) continue;
+      if (filters.caseTypeIds.length && !filters.caseTypeIds.includes(c.case_type_id)) continue;
+    }
+    invoiced += inv.final_amount || 0;
+  }
+  if (invoiced !== 0) return false;
+  return !cases.some((c) => matchesFilters(c, filters) && inRange(caseDate(c), period));
 }
 
 export { formatPKR };

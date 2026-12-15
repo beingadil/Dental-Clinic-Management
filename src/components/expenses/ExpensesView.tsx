@@ -189,11 +189,16 @@ export const ExpensesView: React.FC = () => {
   /* Every cash-book row, regardless of the window, so each row's balance is the
      true running balance and the window can open on a carried-forward figure -
      the "Previous Balance" line a cash book starts with. */
+  /* One pass over the invoices for every reader of the payments list. */
+  const payments = useMemo(() => collectAllPayments(invoices), [invoices]);
+
   const cashLedger = useMemo(() => {
+    /* The cash tab is the only reader: don't assemble the book while it is closed. */
+    if (reportTab !== 'cash') return [];
     const rows: { id: string; date: string; voucher: string; party: string; narration: string; inAmt: number; outAmt: number }[] = [];
     /* One voucher = one line: the grouping (and its reasoning) lives in
        expenseDomain.groupPaymentVouchers, where it is tested. */
-    for (const voucherRow of groupPaymentVouchers(collectAllPayments(invoices))) rows.push(voucherRow);
+    for (const voucherRow of groupPaymentVouchers(payments)) rows.push(voucherRow);
     for (const a of advancePayments || []) {
       rows.push({
         id: `adv-${a.id}`,
@@ -234,7 +239,7 @@ export const ExpensesView: React.FC = () => {
       running += r.inAmt - r.outAmt;
       return { ...r, balance: running };
     });
-  }, [invoices, advancePayments, accountAdjustments, expenses]);
+  }, [reportTab, payments, advancePayments, accountAdjustments, expenses]);
 
   /** Carried in from before the window (0 with no start date). */
   const openingBalance = useMemo(
@@ -262,13 +267,12 @@ export const ExpensesView: React.FC = () => {
   const summary = useMemo(() => expenseSummaryByMonth(reportExpenses), [reportExpenses]);
 
   const collected = useMemo(() => {
-    const payments = collectAllPayments(invoices);
     return collectedByMonth({
       payments,
       advances: (advancePayments || []).map((a) => ({ amount: a.amount, payment_date: a.payment_date, created_at: a.created_at })),
       refunds: (accountAdjustments || []).map((a) => ({ type: a.type, amount: a.amount, date: a.date, created_at: a.created_at })),
     });
-  }, [invoices, advancePayments, accountAdjustments]);
+  }, [payments, advancePayments, accountAdjustments]);
 
   const profitRows = useMemo(
     () => profitByMonth(reportExpenses, collected).slice(0, 12),

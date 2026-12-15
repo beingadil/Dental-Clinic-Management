@@ -509,18 +509,28 @@ export const buildStatementAccountPosition = ({
         return sum + (payment.amount || 0);
       }, 0),
     );
-  const creditNotesOnInvoice = (inv: Invoice) =>
-    sumType(
-      postings,
-      'credit_note',
-      (posting) => posting.invoiceId === inv.id && inPeriod(posting),
-    );
-  const debitNotesOnInvoice = (inv: Invoice) =>
-    sumType(
-      postings,
-      'debit_note',
-      (posting) => posting.invoiceId === inv.id && inPeriod(posting),
-    );
+  /* Notes per invoice, summed ONCE: the unticked rows below ask for one
+     invoice at a time, so rescanning every posting per invoice would make the
+     statement O(invoices x postings). Each invoice's total is rounded exactly
+     as the old per-invoice scan was. */
+  const notesByInvoice = (type: Posting['type']) => {
+    const totals = new Map<string, number>();
+    postings.forEach((posting) => {
+      if (posting.type !== type || posting.invoiceId === undefined || !inPeriod(posting)) {
+        return;
+      }
+      totals.set(
+        posting.invoiceId,
+        (totals.get(posting.invoiceId) || 0) + (posting.debit || posting.credit || 0),
+      );
+    });
+    totals.forEach((total, invoiceId) => totals.set(invoiceId, roundMoney(total)));
+    return totals;
+  };
+  const creditNotesPerInvoice = notesByInvoice('credit_note');
+  const debitNotesPerInvoice = notesByInvoice('debit_note');
+  const creditNotesOnInvoice = (inv: Invoice) => creditNotesPerInvoice.get(inv.id) || 0;
+  const debitNotesOnInvoice = (inv: Invoice) => debitNotesPerInvoice.get(inv.id) || 0;
   const sumOf = (rows: Invoice[], of: (inv: Invoice) => number) =>
     roundMoney(rows.reduce((sum, inv) => sum + of(inv), 0));
 

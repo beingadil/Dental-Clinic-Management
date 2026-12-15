@@ -1,6 +1,6 @@
 import React, { useMemo, useState } from 'react';
 import { useApp } from '../../context/AppContext';
-import { buildInsightsSnapshot, type InsightsFilters } from '../../services/insightsDomain';
+import { buildInsightsSnapshot, isInsightsPeriodEmpty, type InsightsFilters } from '../../services/insightsDomain';
 import { pkr } from './chartTheme';
 import { InsightsCard } from './InsightsCard';
 import { InvoicedMetric, CollectedMetric, OutstandingMetric } from './widgets/KpiCards';
@@ -64,13 +64,8 @@ export const InsightsView: React.FC = () => {
      window the operator chose themselves (rangeTouched), because an empty
      deliberate selection is a legitimate question to ask.
 
-     The probe and the rendered board are the same call with different ranges,
-     so a fallback can never show numbers the chosen period would not have. */
-  const rawMetrics = useMemo(
-    () => buildInsightsSnapshot({ cases, invoices, labs, caseTypes }, { from: fromDate, to: toDate }, filters),
-    [cases, invoices, labs, caseTypes, fromDate, toDate, filters],
-  );
-
+     The probe and the rendered board read the same KPI rules, so a fallback
+     can never show numbers the chosen period would not have. */
   const latestActiveMonth = useMemo(() => {
     const dates = [
       ...invoices.map((invoice) => (invoice as unknown as { invoice_date?: string }).invoice_date || invoice.created_at),
@@ -89,25 +84,31 @@ export const InsightsView: React.FC = () => {
     return { from: `${latestActiveMonth}-01`, to: `${latestActiveMonth}-${String(lastDay).padStart(2, '0')}` };
   }, [latestActiveMonth]);
 
-  const boardIsEmpty = rawMetrics.kpi.cases === 0 && rawMetrics.kpi.invoiced === 0;
+  /* The emptiness probe is the KPI alone - two passes over the records - so an
+     empty board builds the fallback snapshot once instead of building the
+     chosen window and then the fallback. */
+  const boardIsEmpty = useMemo(
+    () => isInsightsPeriodEmpty({ cases, invoices }, { from: fromDate, to: toDate }, filters),
+    [cases, invoices, fromDate, toDate, filters],
+  );
   const usingFallback = boardIsEmpty && !rangeTouched && fallbackRange !== null;
 
   const metrics = useMemo(
     () =>
       usingFallback && fallbackRange
         ? buildInsightsSnapshot({ cases, invoices, labs, caseTypes }, fallbackRange, filters)
-        : rawMetrics,
-    [usingFallback, fallbackRange, rawMetrics, cases, invoices, labs, caseTypes, filters],
+        : buildInsightsSnapshot({ cases, invoices, labs, caseTypes }, { from: fromDate, to: toDate }, filters),
+    [usingFallback, fallbackRange, cases, invoices, labs, caseTypes, fromDate, toDate, filters],
   );
 
-  const inScopeInvoices = useMemo(
-    () => invoices.filter((invoice) => metrics.inScopeInvoiceIds.includes(invoice.id)),
-    [invoices, metrics.inScopeInvoiceIds],
-  );
-  const inScopeCases = useMemo(
-    () => cases.filter((item) => metrics.inScopeCaseIds.includes(item.id)),
-    [cases, metrics.inScopeCaseIds],
-  );
+  const inScopeInvoices = useMemo(() => {
+    const ids = new Set(metrics.inScopeInvoiceIds);
+    return invoices.filter((invoice) => ids.has(invoice.id));
+  }, [invoices, metrics.inScopeInvoiceIds]);
+  const inScopeCases = useMemo(() => {
+    const ids = new Set(metrics.inScopeCaseIds);
+    return cases.filter((item) => ids.has(item.id));
+  }, [cases, metrics.inScopeCaseIds]);
 
   const doctors = useMemo(
     () => Array.from(new Set(cases.map((item) => item.doctor_name).filter(Boolean))),

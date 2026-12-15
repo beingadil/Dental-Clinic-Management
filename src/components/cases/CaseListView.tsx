@@ -2,6 +2,7 @@ import React, { useEffect, useMemo, useState } from 'react';
 import { createPortal } from 'react-dom';
 import { useApp } from '../../context/AppContext';
 import { can, deniedTooltip } from '../../services/permissions';
+import { deriveQcStates } from '../../services/qcDomain';
 import { DentalCase, CaseStatus, PriorityLevel, QcCaseState } from '../../types';
 import { CaseDetailModal } from './CaseDetailModal';
 import { formatDoctorName } from '../../utils/doctorName';
@@ -171,7 +172,7 @@ export interface CaseListViewProps {
 }
 
 export const CaseListView: React.FC<CaseListViewProps> = ({ onOpenNewCaseModal }) => {
-  const { cases, labs, searchTerm: globalSearchTerm, updateCase, brandingSettings, todayStr, archiveCase, restoreCase, deleteCasePermanently, getQcState, user } = useApp();
+  const { cases, labs, qcInspections, searchTerm: globalSearchTerm, updateCase, brandingSettings, todayStr, archiveCase, restoreCase, deleteCasePermanently, user } = useApp();
 
   /*
    * The workstation keeps its OWN search string.
@@ -311,7 +312,18 @@ export const CaseListView: React.FC<CaseListViewProps> = ({ onOpenNewCaseModal }
     };
   };
 
-  const warningCasesCount = cases.filter((c) => checkCaseWarning(c).isWarning).length;
+  /* One warning verdict per case, shared by the due strip, the row tint and
+     the two cells that display it. Each verdict re-parses the delivery date,
+     and the table used to do that four times per row on every render. */
+  const warningByCaseId = useMemo(() => {
+    const map = new Map<string, ReturnType<typeof checkCaseWarning>>();
+    for (const c of cases) map.set(c.id, checkCaseWarning(c));
+    return map;
+  }, [cases, brandingSettings, todayStr]);
+
+  const warningFor = (c: DentalCase) => warningByCaseId.get(c.id) ?? checkCaseWarning(c);
+
+  const warningCasesCount = cases.filter((c) => warningFor(c).isWarning).length;
 
   // Drag Handlers
   const handleDragStart = (e: React.DragEvent, caseId: string) => {
@@ -346,6 +358,10 @@ export const CaseListView: React.FC<CaseListViewProps> = ({ onOpenNewCaseModal }
     setDraggedCaseId(null);
   };
 
+  /* Clinic records indexed once. The phone search used to scan `labs` for
+     every case on every keystroke (O(cases × labs)). */
+  const labById = useMemo(() => new Map(labs.map((l) => [l.id, l])), [labs]);
+
   // Filtered and Sorted cases (active only — archived ones live in the Archive tab)
   const filteredCases = useMemo(() => activeCases.filter((c) => {
     // Search
@@ -355,7 +371,7 @@ export const CaseListView: React.FC<CaseListViewProps> = ({ onOpenNewCaseModal }
       const matchPatient = (c.patient_name || '').toLowerCase().includes(term);
       // The clinic's number is how the front desk actually identifies a patient
       // on the phone, and it was the one field the list could not be searched by.
-      const matchPhone = (labs.find((l) => l.id === c.lab_id)?.phone || '').toLowerCase().includes(term);
+      const matchPhone = (labById.get(c.lab_id)?.phone || '').toLowerCase().includes(term);
       const matchLab = (c.lab_name || '').toLowerCase().includes(term);
       // Matched on the DISPLAY name so "Dr Ahmad" still finds the bare-stored row.
       const matchDoc = formatDoctorName(c.doctor_name, '').toLowerCase().includes(term);
@@ -375,7 +391,7 @@ export const CaseListView: React.FC<CaseListViewProps> = ({ onOpenNewCaseModal }
     return true;
   }).sort((a, b) => {
     return compareCases(a, b, sortBy) * (sortOrder === 'asc' ? 1 : -1);
-  }), [activeCases, searchTerm, statusFilter, dueSoonOnly, sortBy, sortOrder, todayStr]);
+  }), [activeCases, searchTerm, statusFilter, dueSoonOnly, sortBy, sortOrder, todayStr, labById]);
 
   /* Archive tab list: date range on delivery date, clinic dropdown, search —
      the same controls every other module uses (shared DatePickerRange). */
@@ -430,12 +446,13 @@ export const CaseListView: React.FC<CaseListViewProps> = ({ onOpenNewCaseModal }
 
   /* ─── QC state ──────────────────────────────────────────────────────────
      Derived once for every case so the list view can show a QC badge
-     without re-deriving the inspection stream per row on each render. */
-  const qcStateByCase = useMemo(() => {
-    const map = new Map<string, QcCaseState>();
-    for (const c of cases) map.set(c.id, getQcState(c.id));
-    return map;
-  }, [cases]);
+     without re-deriving the inspection stream per row on each render.
+     `deriveQcStates` walks the stream in a single pass; keying the memo on
+     `qcInspections` also keeps it fresh when a new inspection lands. */
+  const qcStateByCase = useMemo(
+    () => new Map<string, QcCaseState>(Object.entries(deriveQcStates(qcInspections ?? []))),
+    [qcInspections],
+  );
 
   const qcBadge = (c: DentalCase) => {
     const state = qcStateByCase.get(c.id);
@@ -1182,7 +1199,7 @@ export const CaseListView: React.FC<CaseListViewProps> = ({ onOpenNewCaseModal }
                    same thing three times and makes the chip unscannable.
                    Hover is left to `.ds-data-row`, one hover for every table. */
                 rowClassName={(c) => {
-                  const { isWarning } = checkCaseWarning(c);
+                  const { isWarning } = warningFor(c);
                   return `cursor-pointer ${
                     selectedCaseIds.includes(c.id)
                       ? 'bg-indigo-50/60'
@@ -1224,7 +1241,7 @@ export const CaseListView: React.FC<CaseListViewProps> = ({ onOpenNewCaseModal }
                        Tailwind emits the spacing scale ascending, so it wins. */
                     className: 'px-4 font-bold text-slate-900',
                     render: (c) => {
-                      const { isWarning, isOverdue } = checkCaseWarning(c);
+                      const { isWarning, isOverdue } = warningFor(c);
                       return (
                         <div className="flex items-center gap-1.5">
                           <span className="tracking-tight">{c.case_number}</span>
@@ -1283,7 +1300,7 @@ export const CaseListView: React.FC<CaseListViewProps> = ({ onOpenNewCaseModal }
                     header: 'Delivery Date',
                     className: 'px-4',
                     render: (c) => {
-                      const { isOverdue } = checkCaseWarning(c);
+                      const { isOverdue } = warningFor(c);
                       const days = daysToDelivery(c);
                       return (
                         <div className="flex flex-col items-start gap-1 whitespace-nowrap">

@@ -87,48 +87,68 @@ export const Header: React.FC = () => {
     return name.substring(0, 2).toUpperCase();
   };
 
-  const unreadNotifications = notifications.filter((n) => !n.is_read && !n.read && !n.is_archived);
+  // The unread list only changes when the notification list does; without the
+  // memo it re-filtered the whole list on every keystroke in the search box.
+  const unreadNotifications = React.useMemo(
+    () => notifications.filter((n) => !n.is_read && !n.read && !n.is_archived),
+    [notifications],
+  );
 
   // Global Search Filtering - Priority on Patient Name, Case ID, and Doctor Name
   const cleanTerm = searchTerm.trim().toLowerCase();
 
-  const matchedCases = cleanTerm
-    ? cases
-        .filter(
-          (c) =>
-            (c.patient_name || '').toLowerCase().includes(cleanTerm) ||
-            (c.case_number || '').toLowerCase().includes(cleanTerm) ||
-            formatDoctorName(c.doctor_name, '').toLowerCase().includes(cleanTerm) ||
-            (c.lab_name || '').toLowerCase().includes(cleanTerm) ||
-            (c.case_type_name || '').toLowerCase().includes(cleanTerm) ||
-            (c.shade || '').toLowerCase().includes(cleanTerm),
-        )
-        .slice(0, 6)
-    : [];
+  /* The popover re-renders on every keystroke, so each result list is memoised
+     on the data it scans and the term. Matching rules, limits and order are
+     unchanged - only the recomputation is skipped when neither input moved. */
+  const matchedCases = React.useMemo(
+    () =>
+      cleanTerm
+        ? cases
+            .filter(
+              (c) =>
+                (c.patient_name || '').toLowerCase().includes(cleanTerm) ||
+                (c.case_number || '').toLowerCase().includes(cleanTerm) ||
+                formatDoctorName(c.doctor_name, '').toLowerCase().includes(cleanTerm) ||
+                (c.lab_name || '').toLowerCase().includes(cleanTerm) ||
+                (c.case_type_name || '').toLowerCase().includes(cleanTerm) ||
+                (c.shade || '').toLowerCase().includes(cleanTerm),
+            )
+            .slice(0, 6)
+        : [],
+    [cases, cleanTerm],
+  );
 
-  const matchedLabs = cleanTerm
-    ? labs
-        .filter(
-          (l) =>
-            (l.name || '').toLowerCase().includes(cleanTerm) ||
-            formatDoctorName(l.doctor_name, '').toLowerCase().includes(cleanTerm) ||
-            (l.contact_person || '').toLowerCase().includes(cleanTerm) ||
-            (l.code || '').toLowerCase().includes(cleanTerm),
-        )
-        .slice(0, 3)
-    : [];
+  const matchedLabs = React.useMemo(
+    () =>
+      cleanTerm
+        ? labs
+            .filter(
+              (l) =>
+                (l.name || '').toLowerCase().includes(cleanTerm) ||
+                formatDoctorName(l.doctor_name, '').toLowerCase().includes(cleanTerm) ||
+                (l.contact_person || '').toLowerCase().includes(cleanTerm) ||
+                (l.code || '').toLowerCase().includes(cleanTerm),
+            )
+            .slice(0, 3)
+        : [],
+    [labs, cleanTerm],
+  );
 
-  const matchedInvoices = cleanTerm
-    ? invoices
-        .filter(
-          (inv) =>
-            (inv.invoice_number || '').toLowerCase().includes(cleanTerm) ||
-            (inv.case_number || '').toLowerCase().includes(cleanTerm) ||
-            (inv.lab_name || '').toLowerCase().includes(cleanTerm) ||
-            formatDoctorName(inv.doctor_name, '').toLowerCase().includes(cleanTerm),
-        )
-        .slice(0, 3)
-    : [];
+  const matchedInvoices = React.useMemo(
+    () =>
+      cleanTerm
+        ? invoices
+            .filter(
+              (inv) =>
+                (inv.invoice_number || '').toLowerCase().includes(cleanTerm) ||
+                (inv.case_number || '').toLowerCase().includes(cleanTerm) ||
+                (inv.lab_name || '').toLowerCase().includes(cleanTerm) ||
+                formatDoctorName(inv.doctor_name, '').toLowerCase().includes(cleanTerm),
+            )
+            .slice(0, 3)
+        : [],
+    [invoices, cleanTerm],
+  );
 
   const totalResultsCount = matchedCases.length + matchedLabs.length + matchedInvoices.length;
 

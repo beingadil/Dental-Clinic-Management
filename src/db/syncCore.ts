@@ -725,7 +725,13 @@ function syncNow(c: SyncCollections): void {
        them silently, including module locks, auth events and month-close rows,
        and invoice-number retirement depends on intact INVOICE_VOIDED rows.
 
-       Merge instead: keep DB-only rows, upsert the mirrored ones. */
+       Merge instead: keep DB-only rows, upsert the mirrored ones.
+
+       The table is append-only and unbounded, so rewriting every row on every
+       save made the cost of a save grow with the whole audit history. The
+       WHERE below turns an upsert whose stored payload already matches into a
+       true no-op (no row version, no index churn), while a row that actually
+       diverged - e.g. a legacy double-encoded old_state - still heals. */
     for (const a of c.auditEvents) {
       if (seenAuditEventIds.has(a.id)) continue; // dedup: one row per event
       seenAuditEventIds.add(a.id);
@@ -734,7 +740,17 @@ function syncNow(c: SyncCollections): void {
          VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
          ON CONFLICT(id) DO UPDATE SET timestamp=excluded.timestamp, actor=excluded.actor, action=excluded.action,
            entity_type=excluded.entity_type, entity_id=excluded.entity_id, entity_ref=excluded.entity_ref,
-           reason=excluded.reason, old_state=excluded.old_state, new_state=excluded.new_state, notes=excluded.notes`,
+           reason=excluded.reason, old_state=excluded.old_state, new_state=excluded.new_state, notes=excluded.notes
+         WHERE audit_events.timestamp IS NOT excluded.timestamp
+            OR audit_events.actor IS NOT excluded.actor
+            OR audit_events.action IS NOT excluded.action
+            OR audit_events.entity_type IS NOT excluded.entity_type
+            OR audit_events.entity_id IS NOT excluded.entity_id
+            OR audit_events.entity_ref IS NOT excluded.entity_ref
+            OR audit_events.reason IS NOT excluded.reason
+            OR audit_events.old_state IS NOT excluded.old_state
+            OR audit_events.new_state IS NOT excluded.new_state
+            OR audit_events.notes IS NOT excluded.notes`,
         [a.id, a.timestamp, a.actor, a.action, a.entity_type, a.entity_id, a.entity_ref || null,
          a.reason || null, encodeAuditState(a.old_state),
          encodeAuditState(a.new_state), a.notes || null]

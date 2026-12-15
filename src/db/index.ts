@@ -186,17 +186,42 @@ export async function initEngineFromBytes(
   // (schema_migrations present + PRAGMA integrity_check ok), and this
   // referential pass would otherwise reject a valid older database that simply
   // predates one of the invariants.
-  const integrity = runIntegrityCheck(engine);
-  if (!integrity.ok) {
-    const bad = integrity.findings
-      .filter((f) => !f.ok)
-      .map((f) => `${f.check}: ${f.detail}`)
-      .join('; ');
-    // eslint-disable-next-line no-console
-    console.error(`[db] INTEGRITY CHECK WARNING at ${integrity.ranAt}: ${bad}`, integrity.findings);
-  }
+  //
+  // Deferred to idle: these are full-table scans (foreign_key_check, a GROUP BY
+  // over journal_lines, NOT IN per child table) whose only consumer is a
+  // console warning, so running them inline delayed first paint in proportion
+  // to the database size. Same report, same log line, just after the UI is up.
+  scheduleIntegrityReport(engine);
   installAutoPersistence(engine);
   return engine;
+}
+
+/**
+ * Runs the advisory integrity scan off the boot path (see initEngineFromBytes).
+ *
+ * `requestIdleCallback` where the browser has it, a macrotask otherwise
+ * (Node/jsdom tests, older WebViews). The verdict is advisory, so a database
+ * closed or swapped by a restore before the callback fires must not surface
+ * as an unhandled error.
+ */
+function scheduleIntegrityReport(engine: SqliteEngine): void {
+  const run = () => {
+    try {
+      const integrity = runIntegrityCheck(engine);
+      if (!integrity.ok) {
+        const bad = integrity.findings
+          .filter((f) => !f.ok)
+          .map((f) => `${f.check}: ${f.detail}`)
+          .join('; ');
+        // eslint-disable-next-line no-console
+        console.error(`[db] INTEGRITY CHECK WARNING at ${integrity.ranAt}: ${bad}`, integrity.findings);
+      }
+    } catch {
+      /* Advisory only — never let a late scan break the app or the test run. */
+    }
+  };
+  if (typeof requestIdleCallback === 'function') requestIdleCallback(run, { timeout: 2000 });
+  else setTimeout(run, 0);
 }
 
 export type { SqliteEngine };

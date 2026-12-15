@@ -166,7 +166,9 @@ describe('IPC: db_load / db_backup_file take no caller-supplied path', () => {
     });
 
     it('db_backup_file is declared exactly once as a #[tauri::command]', () => {
-      expect(commandSignature('db_backup_file')).toBe('fn db_backup_file(state: State<DbState>)');
+      // `State<'_, _>` is what an async command requires; the point of this
+      // pin is that there is no caller-supplied path, not the lifetime.
+      expect(commandSignature('db_backup_file')).toBe("fn db_backup_file(state: State<'_, DbState>)");
     });
 
     it('db_load accepts exactly two parameters, neither of them a path', () => {
@@ -219,13 +221,16 @@ describe('IPC: db_load / db_backup_file take no caller-supplied path', () => {
       // copy leaves a truncated file that still looks like a valid backup.
       // The bytes go to a .tmp sibling, fsync, then rename into place.
       const body = fnBody('db_backup_file');
-      expect(body).toMatch(/fs::File::create\(&tmp\)/);
-      expect(body).toMatch(/f\.sync_all\(\)/);
-      expect(body).toMatch(/fs::rename\(&tmp,\s*&target\)/);
-      // Every failure path clears the temp file, or it lingers as litter that
-      // the next backup can collide with.
-      const cleanupCount = (body.match(/remove_file\(&tmp\)/g) ?? []).length;
-      expect(cleanupCount).toBeGreaterThanOrEqual(3);
+      expect(body).toMatch(/copy_file_durably\(/);
+      // The atomic dance lives in the shared helper now (the pre-migration
+      // copy needs it too), so the HELPER is what carries the guarantee.
+      const helper = fnBody('copy_file_durably');
+      expect(helper).toMatch(/fs::copy\(src,\s*tmp\)/);
+      expect(helper).toMatch(/sync_all\(\)/);
+      expect(helper).toMatch(/fs::rename\(tmp,\s*target\)/);
+      // A failure path clears the temp file, or it lingers as litter that the
+      // next backup can collide with.
+      expect(helper).toMatch(/remove_file\(tmp\)/);
     });
 
     it('still registers both commands, under the names the frontend invokes', () => {

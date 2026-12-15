@@ -1,4 +1,4 @@
-import React, { useState, useMemo, useEffect, useCallback } from 'react';
+import React, { useState, useMemo, useEffect, useCallback, Suspense, lazy } from 'react';
 import { useApp } from '../../context/AppContext';
 import { useTransientMessage, TransientBanner } from '../common/useTransient';
 import { initBackupScheduler } from '../../services/backupScheduler';
@@ -19,17 +19,42 @@ import {
 } from 'lucide-react';
 import { TabsNav } from '../common/ui';
 import { canManageSystem, type SystemAction } from '../../services/permissions';
-import { BrandingTab } from './BrandingTab';
-import { AccountTab } from './AccountTab';
-import { UsersTab } from './UsersTab';
-import { BackupTab } from './BackupTab';
-import { TestingTab } from './TestingTab';
-import { PreferencesTab } from './PreferencesTab';
-import { ModuleSecurityTab } from './ModuleSecurityTab';
-import { PrintTab } from './PrintTab';
-import { JarvisAuditTab } from './JarvisAuditTab';
-import { JarvisAiTab } from './JarvisAiTab';
-import { UpdatesTab } from './UpdatesTab';
+/* One chunk per tab: opening Settings used to parse all eleven tab modules
+   even though exactly one renders. Ids, labels and order in `tabDefs` are
+   untouched; the lazy wrappers keep the same named exports and props. */
+const BrandingTab = lazy(() =>
+  import('./BrandingTab').then((m) => ({ default: m.BrandingTab }))
+);
+const AccountTab = lazy(() =>
+  import('./AccountTab').then((m) => ({ default: m.AccountTab }))
+);
+const UsersTab = lazy(() =>
+  import('./UsersTab').then((m) => ({ default: m.UsersTab }))
+);
+const BackupTab = lazy(() =>
+  import('./BackupTab').then((m) => ({ default: m.BackupTab }))
+);
+const TestingTab = lazy(() =>
+  import('./TestingTab').then((m) => ({ default: m.TestingTab }))
+);
+const PreferencesTab = lazy(() =>
+  import('./PreferencesTab').then((m) => ({ default: m.PreferencesTab }))
+);
+const ModuleSecurityTab = lazy(() =>
+  import('./ModuleSecurityTab').then((m) => ({ default: m.ModuleSecurityTab }))
+);
+const PrintTab = lazy(() =>
+  import('./PrintTab').then((m) => ({ default: m.PrintTab }))
+);
+const JarvisAuditTab = lazy(() =>
+  import('./JarvisAuditTab').then((m) => ({ default: m.JarvisAuditTab }))
+);
+const JarvisAiTab = lazy(() =>
+  import('./JarvisAiTab').then((m) => ({ default: m.JarvisAiTab }))
+);
+const UpdatesTab = lazy(() =>
+  import('./UpdatesTab').then((m) => ({ default: m.UpdatesTab }))
+);
 
 
 /** Settings container (P3 split): header, tabs, shared backupMessage +
@@ -203,30 +228,35 @@ export const SettingsView: React.FC = () => {
 
       <TransientBanner message={backupMessage} />
 
-      {activeTab === 'branding' && may('branding:edit') && <BrandingTab />}
-      {activeTab === 'account' && (
-        <>
-          <AccountTab />
-          {may('users:manage') && (
-            <div className='mt-6'>
-              <UsersTab />
-            </div>
-          )}
-        </>
-      )}
-      {activeTab === 'backup' && may('backup:restore') && (
-        <BackupTab
-          backupMessage={backupMessage}
-          setBackupMessage={setBackupMessage}
-        />
-      )}
-      {activeTab === 'testing' && may('data:wipe') && <TestingTab />}
-      {activeTab === 'preferences' && <PreferencesTab />}
-      {activeTab === 'audit' && <JarvisAuditTab />}
-      {activeTab === 'jarvis' && <JarvisAiTab />}
-      {activeTab === 'security' && may('users:manage') && <ModuleSecurityTab />}
-      {activeTab === 'print' && may('print:edit') && <PrintTab />}
-      {activeTab === 'updates' && may('updates:install') && <UpdatesTab />}
+      {/* One boundary for all tabs: only one renders at a time, and the chunks
+          are local files that resolve in milliseconds, so a fallback would
+          only flash. Same reasoning as the shell-level Suspense in App.tsx. */}
+      <Suspense fallback={null}>
+        {activeTab === 'branding' && may('branding:edit') && <BrandingTab />}
+        {activeTab === 'account' && (
+          <>
+            <AccountTab />
+            {may('users:manage') && (
+              <div className='mt-6'>
+                <UsersTab />
+              </div>
+            )}
+          </>
+        )}
+        {activeTab === 'backup' && may('backup:restore') && (
+          <BackupTab
+            backupMessage={backupMessage}
+            setBackupMessage={setBackupMessage}
+          />
+        )}
+        {activeTab === 'testing' && may('data:wipe') && <TestingTab />}
+        {activeTab === 'preferences' && <PreferencesTab />}
+        {activeTab === 'audit' && <JarvisAuditTab />}
+        {activeTab === 'jarvis' && <JarvisAiTab />}
+        {activeTab === 'security' && may('users:manage') && <ModuleSecurityTab />}
+        {activeTab === 'print' && may('print:edit') && <PrintTab />}
+        {activeTab === 'updates' && may('updates:install') && <UpdatesTab />}
+      </Suspense>
       
         </div>
       </div>

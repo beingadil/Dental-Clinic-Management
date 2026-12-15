@@ -265,19 +265,28 @@ fn db_load(app: AppHandle, state: State<DbState>) -> Result<DbLoadResult, String
 }
 
 /// Returns the raw database file as base64 so the sql.js engine can load it.
-#[tauri::command]
-fn db_read_bytes(state: State<DbState>) -> Result<String, String> {
-    let path_lock = state.path.lock().unwrap();
-    let path = path_lock
-        .as_ref()
-        .ok_or_else(|| "database not loaded".to_string())?;
-    let bytes = fs::read(path).map_err(|e| format!("cannot read database file: {e}"))?;
+// `async` runs the whole-file read + base64 encode on the thread pool instead
+// of the main thread, so a large database does not freeze the UI.
+#[tauri::command(async)]
+fn db_read_bytes(state: State<'_, DbState>) -> Result<String, String> {
+    // Clone the path and release the lock before the I/O: on the thread pool
+    // there is no reason to serialize every other command behind a disk read.
+    let path = {
+        let path_lock = state.path.lock().unwrap();
+        path_lock
+            .as_ref()
+            .ok_or_else(|| "database not loaded".to_string())?
+            .clone()
+    };
+    let bytes = fs::read(&path).map_err(|e| format!("cannot read database file: {e}"))?;
     Ok(base64_encode(&bytes))
 }
 
 /// Durably writes engine bytes to the real file (atomic tmp + replace + fsync).
-#[tauri::command]
-fn db_save_bytes(state: State<DbState>, bytes_b64: String) -> Result<SaveResult, String> {
+// `async`: base64 decode, the whole-file write and the fsync are blocking
+// work that must not run on the main thread between UI events.
+#[tauri::command(async)]
+fn db_save_bytes(state: State<'_, DbState>, bytes_b64: String) -> Result<SaveResult, String> {
     let path = {
         let path_lock = state.path.lock().unwrap();
         path_lock
@@ -361,9 +370,36 @@ fn auth_index_save(app: AppHandle, text: String) -> Result<(), String> {
     fs::rename(&tmp, &path).map_err(|e| format!("cannot replace the auth index: {e}"))
 }
 
+/// Copies `src` to `target` through `tmp`, fsyncing the copy before the rename.
+///
+/// `fs::copy` alone can return before the bytes reach the disk: a power loss
+/// right after the rename would leave a "backup" that looks complete but is
+/// not. The tmp file is removed on ANY error so a half-copy never lingers.
+fn copy_file_durably(
+    src: &std::path::Path,
+    tmp: &std::path::Path,
+    target: &std::path::Path,
+    what: &str,
+) -> Result<(), String> {
+    let fail = |e: std::io::Error| {
+        let _ = fs::remove_file(tmp);
+        format!("{what} failed: {e}")
+    };
+    fs::copy(src, tmp).map_err(fail)?;
+    // Open for write: on Windows FlushFileBuffers (sync_all) needs a writable
+    // handle, so a read-only File::open could not flush the copy to disk.
+    fs::OpenOptions::new()
+        .write(true)
+        .open(tmp)
+        .and_then(|f| f.sync_all())
+        .map_err(fail)?;
+    fs::rename(tmp, target).map_err(fail)
+}
+
 /// Copies the live database file to a timestamped backup next to it.
-#[tauri::command]
-fn db_backup_file(state: State<DbState>) -> Result<String, String> {
+// `async`: copying (and fsyncing) the whole database file is blocking work.
+#[tauri::command(async)]
+fn db_backup_file(state: State<'_, DbState>) -> Result<String, String> {
     let path = {
         let path_lock = state.path.lock().unwrap();
         path_lock
@@ -382,27 +418,7 @@ fn db_backup_file(state: State<DbState>) -> Result<String, String> {
     let stamp = chrono_like_stamp();
     let target = path.with_extension(format!("sqlite.{stamp}.bak"));
     let tmp = path.with_extension(format!("sqlite.{stamp}.bak.tmp"));
-    let bytes = fs::read(&path).map_err(|e| format!("backup copy failed: {e}"))?;
-    {
-        let mut f = fs::File::create(&tmp).map_err(|e| {
-            let _ = fs::remove_file(&tmp);
-            format!("backup copy failed: {e}")
-        })?;
-        f.write_all(&bytes)
-            .map_err(|e| {
-                let _ = fs::remove_file(&tmp);
-                format!("backup copy failed: {e}")
-            })?;
-        f.sync_all()
-            .map_err(|e| {
-                let _ = fs::remove_file(&tmp);
-                format!("backup copy failed: {e}")
-            })?;
-    }
-    fs::rename(&tmp, &target).map_err(|e| {
-        let _ = fs::remove_file(&tmp);
-        format!("backup copy failed: {e}")
-    })?;
+    copy_file_durably(&path, &tmp, &target, "backup copy")?;
     Ok(target.to_string_lossy().to_string())
 }
 
@@ -427,27 +443,7 @@ fn db_premigration_save(state: State<DbState>) -> Result<Option<String>, String>
     }
     let target = path.with_extension("sqlite.premigration");
     let tmp = path.with_extension("sqlite.premigration.tmp");
-    let bytes = fs::read(&path).map_err(|e| format!("pre-migration copy failed: {e}"))?;
-    {
-        let mut f = fs::File::create(&tmp).map_err(|e| {
-            let _ = fs::remove_file(&tmp);
-            format!("pre-migration copy failed: {e}")
-        })?;
-        f.write_all(&bytes)
-            .map_err(|e| {
-                let _ = fs::remove_file(&tmp);
-                format!("pre-migration copy failed: {e}")
-            })?;
-        f.sync_all()
-            .map_err(|e| {
-                let _ = fs::remove_file(&tmp);
-                format!("pre-migration copy failed: {e}")
-            })?;
-    }
-    fs::rename(&tmp, &target).map_err(|e| {
-        let _ = fs::remove_file(&tmp);
-        format!("pre-migration copy failed: {e}")
-    })?;
+    copy_file_durably(&path, &tmp, &target, "pre-migration copy")?;
     Ok(Some(target.to_string_lossy().to_string()))
 }
 
@@ -475,14 +471,20 @@ fn db_premigration_delete(state: State<DbState>) -> Result<bool, String> {
 /// directory (backups live there) and the staged-update temp dir; an
 /// unrestricted read-hash primitive would let a compromised webview probe
 /// arbitrary files on disk.
-#[tauri::command]
-fn file_sha256(state: State<DbState>, path: String) -> Result<String, String> {
+#[tauri::command(async)]
+fn file_sha256(state: State<'_, DbState>, path: String) -> Result<String, String> {
     let requested = PathBuf::from(&path);
     let mut allowed_dirs: Vec<PathBuf> = Vec::new();
-    if let Some(db_path) = state.path.lock().unwrap().clone() {
-        if let Some(dir) = db_path.parent() {
-            allowed_dirs.push(dir.to_path_buf());
-        }
+    // Scope the lock to the path lookup: hashing runs on the thread pool and
+    // must not hold the database mutex while it reads the whole file.
+    let db_dir = {
+        let path_lock = state.path.lock().unwrap();
+        path_lock
+            .as_ref()
+            .and_then(|p| p.parent().map(|d| d.to_path_buf()))
+    };
+    if let Some(dir) = db_dir {
+        allowed_dirs.push(dir);
     }
     allowed_dirs.push(std::env::temp_dir().join("dental-solutions-update"));
 
@@ -496,10 +498,10 @@ fn file_sha256(state: State<DbState>, path: String) -> Result<String, String> {
         return Err("file_sha256: path is outside approved directories".into());
     }
 
-    let bytes = fs::read(&canonical).map_err(|e| format!("cannot read file: {e}"))?;
-    let mut hasher = Sha256::new();
-    hasher.update(&bytes);
-    Ok(format!("sha256:{}", hex::encode(hasher.finalize())))
+    // Stream through hash_file instead of loading the whole installer into
+    // memory just to hash it.
+    let digest = hash_file(&canonical).map_err(|e| format!("cannot read file: {e}"))?;
+    Ok(format!("sha256:{digest}"))
 }
 
 /// Minimal local-time filename stamp (YYYYMMDD-HHMMSS) without a chrono dep.
