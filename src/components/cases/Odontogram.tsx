@@ -438,6 +438,18 @@ function Odontogram({
       : ['A1', 'A2', 'A3', 'A3.5', 'A4', 'B1', 'B2', 'B3', 'B4', 'C1', 'C2', 'C3', 'C4', 'D2', 'D3', 'D4', 'BL1', 'BL2', 'BL3', 'BL4'];
   }, [clinicalSpecs]);
 
+  /* The strip above the chart: the shades a crown job actually reaches for -
+     the active one first, then the VITA favourites, then the rest of the
+     guide. The full guide stays in the inspector; this is only the shortcut
+     so nothing has to be scrolled to. */
+  const quickShades = useMemo(() => {
+    const favourites = [activeShade, 'A1', 'A2', 'A3', 'B1', 'B2', 'C1', 'D2'];
+    const out: string[] = [];
+    for (const s of favourites) if (activeShadeList.includes(s) && !out.includes(s)) out.push(s);
+    for (const s of activeShadeList) if (out.length < 8 && !out.includes(s)) out.push(s);
+    return out.slice(0, 8);
+  }, [activeShade, activeShadeList]);
+
   // Notation follows the toggle; conditions colour each tooth by its prep type.
   const conditionGroups = useMemo(() => {
     const byPrep = new Map<string, number[]>();
@@ -752,6 +764,31 @@ function Odontogram({
               <span className="dsp-panel-units">
                 {selected.length} {selected.length === 1 ? 'Unit' : 'Units'} Active
               </span>
+            </div>
+
+            {/* Quick shade strip, ABOVE the teeth: one click, no scrolling.
+                Picking here also sets the default for the next tooth charted;
+                with units selected it repaints them all (applyShade). */}
+            <div className="mb-2 flex flex-wrap items-center gap-1.5" role="group" aria-label="Quick shade">
+              <span className="mr-1 text-[10px] font-bold uppercase tracking-wider dsp-spec-eyebrow">
+                Shade
+              </span>
+              {quickShades.map((s) => (
+                <button
+                  key={s}
+                  type="button"
+                  onClick={() => applyShade(s)}
+                  aria-pressed={activeShade === s}
+                  className={`dsp-shade-chip ${activeShade === s ? 'dsp-shade-chip-active' : ''}`}
+                  title={`Use shade ${s}${selected.length ? ' for the selected units' : ''}`}
+                >
+                  <span
+                    className="w-2.5 h-2.5 rounded-full border border-slate-400/40"
+                    style={{ background: SHADE_COLORS[s] || '#FFFFFF' }}
+                  />
+                  <span>{s}</span>
+                </button>
+              ))}
             </div>
 
             <div ref={chartWrapRef} className="flex flex-col">
