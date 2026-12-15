@@ -363,12 +363,12 @@ export const InsightsView: React.FC = () => {
 
             <InsightsCard
               className="min-h-[300px] xl:col-span-4"
-              title="Revenue mix"
-              subtitle="Revenue by case type"
+              title="Case mix"
+              subtitle="Cases by case type"
               accent="#34d399"
               index={6}
-              onDrill={() => setDrillInvoices(inScopeInvoices)}
-              drillLabel="invoices"
+              onDrill={() => setDrillCases(inScopeCases)}
+              drillLabel="cases"
             >
               <ProductMixDonut mix={metrics.productMix} />
             </InsightsCard>

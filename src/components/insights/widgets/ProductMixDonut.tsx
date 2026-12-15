@@ -1,6 +1,9 @@
 import React, { useState } from 'react';
 import { Cell, Pie, PieChart, ResponsiveContainer } from 'recharts';
-import { CHART_COLORS, CHART_PALETTE, GlassTooltip, pkr, pkrCompact } from '../chartTheme';
+import { CHART_COLORS, CHART_PALETTE, GlassTooltip } from '../chartTheme';
+
+/** `243 cases` - the only unit this panel speaks. */
+const cases = (n: number): string => `${n.toLocaleString()} ${n === 1 ? 'case' : 'cases'}`;
 import type { ProductMix } from '../../../services/insightsDomain';
 
 interface Props {
@@ -38,7 +41,7 @@ export const ProductMixDonut: React.FC<Props> = ({ mix }) => {
             <span className="text-[10px] font-bold uppercase tracking-[0.12em] text-ink-muted">No mix</span>
           </div>
         </div>
-        <p className="text-[10.5px] font-semibold text-ink-muted">No revenue mix in this period.</p>
+        <p className="text-[10.5px] font-semibold text-ink-muted">No cases in this period.</p>
       </div>
     );
   }
@@ -65,13 +68,17 @@ export const ProductMixDonut: React.FC<Props> = ({ mix }) => {
                   <Cell key={entry.name} fill={entry.displayColor} />
                 ))}
               </Pie>
-              <GlassTooltip formatter={(value: number) => pkr(Number(value))} />
+              <GlassTooltip formatter={(value: number) => cases(Number(value))} />
             </PieChart>
           </ResponsiveContainer>
           <div className="pointer-events-none absolute inset-0 flex flex-col items-center justify-center">
             <span className="text-[8px] font-bold uppercase tracking-[0.16em] text-ink-muted">Total</span>
-            <span className="ds-figure mt-0.5 text-[15px] leading-none text-ds-ink">{pkrCompact(visibleTotal)}</span>
-            <span className="mt-1 text-[8px] font-semibold text-ink-muted">PKR</span>
+            <span className="ds-figure mt-0.5 text-[15px] leading-none text-ds-ink">
+              {visibleTotal.toLocaleString()}
+            </span>
+            <span className="mt-1 text-[8px] font-semibold text-ink-muted">
+              {visibleTotal === 1 ? 'CASE' : 'CASES'}
+            </span>
           </div>
         </div>
       </div>
@@ -85,7 +92,7 @@ export const ProductMixDonut: React.FC<Props> = ({ mix }) => {
               type="button"
               onClick={() => toggle(item.name)}
               aria-pressed={!off}
-              title={`${item.name}: ${pkr(item.value)}`}
+              title={`${item.name}: ${cases(item.value)}`}
               className={`flex w-full items-center gap-2 rounded-xl px-2 py-1.5 text-left transition-colors ${
                 off ? 'opacity-40' : 'hover:bg-ds-surface/60'
               }`}
@@ -99,8 +106,8 @@ export const ProductMixDonut: React.FC<Props> = ({ mix }) => {
               <span className="ml-auto shrink-0 font-mono text-[9px] font-bold text-ink-muted">
                 {mix.total > 0 ? Math.round((item.value / mix.total) * 100) : 0}%
               </span>
-              <span className="w-10 shrink-0 text-right font-mono text-[9px] text-ink-muted">
-                {pkrCompact(item.value)}
+              <span className="shrink-0 text-right font-mono text-[9px] text-ink-muted">
+                {item.value}
               </span>
             </button>
           );

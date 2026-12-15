@@ -348,20 +348,13 @@ export function buildInsightsSnapshot(
     .sort((a, b) => a.ts - b.ts);
   const flow: FlowSeries = { points: flowPoints };
 
-  // ── Product mix (revenue by case type) ──
+  // ── Product mix (CASES by case type) ──
+  /* Counts, not money: this panel answers "what work do we do" - clicking a
+     type names how many cases it is - so it must not show PKR or revenue. */
   const mixMap = new Map<string, number>();
-  for (const inv of kpiInvoices) {
-    const c = cases.find((x) => x.id === inv.case_id || x.case_number === inv.case_number);
-    const name = c ? caseTypeOf(c, caseTypes) : (inv.case_type_name || 'Other');
-    mixMap.set(name, (mixMap.get(name) || 0) + (inv.final_amount || 0));
-  }
-  // cases without invoices in period still count as revenue potential
   for (const c of periodCases) {
-    const hasInv = kpiInvoices.some((i) => i.case_id === c.id || i.case_number === c.case_number);
-    if (!hasInv) {
-      const name = caseTypeOf(c, caseTypes);
-      mixMap.set(name, (mixMap.get(name) || 0) + (c.final_price || 0));
-    }
+    const name = caseTypeOf(c, caseTypes);
+    mixMap.set(name, (mixMap.get(name) || 0) + 1);
   }
   const mixItems: ProductMixItem[] = Array.from(mixMap.entries())
     .map(([name, value], i) => ({ name, value, color: PRODUCT_COLORS[i % PRODUCT_COLORS.length] }))

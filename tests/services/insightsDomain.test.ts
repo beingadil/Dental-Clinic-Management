@@ -38,7 +38,8 @@ describe('insightsDomain', () => {
     expect(m.kpi.cases).toBe(1);
     expect(m.rings.collectionRate).toBe(60);
     expect(m.rings.deliveryRate).toBe(100);
-    expect(m.productMix.items[0]).toMatchObject({ name: 'Crown', value: 1000 });
+    // Cases, not money: one Crown case is 1, never its PKR value.
+    expect(m.productMix.items[0]).toMatchObject({ name: 'Crown', value: 1 });
     expect(m.clinicStandings.rows[0]).toMatchObject({ name: 'Cedar', revenue: 1000, balance: 400, cases: 1 });
     expect(m.dayHeat.total).toBe(1);
   });
