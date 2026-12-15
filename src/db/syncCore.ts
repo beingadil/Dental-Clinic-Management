@@ -56,13 +56,31 @@ export function getLastSyncSuccessAt(): string | null {
 }
 
 /** Debounced entry point (called from a useEffect on every state change). */
+/**
+ * The collections of the last SUCCESSFUL sync. The provider re-runs the sync
+ * effect on any state change - a toast, a keystroke in search - while the
+ * rebuild costs tens of thousands of statements on a real database. Every
+ * collection is replaced immutably, so an unchanged input is the same array
+ * reference: comparing references is enough, and a failed sync leaves this
+ * untouched so the next change retries.
+ */
+let lastSyncedCollections: SyncCollections | null = null;
+
+const sameCollections = (a: SyncCollections, b: SyncCollections): boolean =>
+  Object.keys(a).every(
+    (k) =>
+      (a as unknown as Record<string, unknown>)[k] === (b as unknown as Record<string, unknown>)[k],
+  );
+
 export function syncCollectionsToDb(collections: SyncCollections): void {
   if (!isDatabaseReady()) return;
+  if (lastSyncedCollections && sameCollections(collections, lastSyncedCollections)) return;
   if (syncTimer) clearTimeout(syncTimer);
   syncTimer = setTimeout(() => {
     syncTimer = null;
     try {
       syncNow(collections);
+      lastSyncedCollections = collections;
       lastError = null;
       lastSyncAt = new Date().toISOString();
       // Only touch the journal when there is a streak to clear. This runs on
