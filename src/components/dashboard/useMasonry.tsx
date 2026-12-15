@@ -196,7 +196,16 @@ export const Masonry: React.FC<{
     };
   }, []);
 
+  // One callback per key, kept for the life of the component. An inline
+  // `ref={(n) => attach(key, n)}` is a new function every render, so React
+  // detaches and re-attaches every panel each time this renders.
+  const refCallbacks = React.useRef(new Map<string, (node: HTMLElement | null) => void>());
+
   const attach = React.useCallback((key: string, node: HTMLElement | null) => {
+    // Same node as last time: tearing the ResizeObserver down and rebuilding it
+    // would force a synchronous layout read for no new information.
+    if ((nodes.current.get(key) ?? null) === node) return;
+
     const existing = observers.current.get(key);
     if (existing) {
       existing.disconnect();
@@ -215,6 +224,18 @@ export const Masonry: React.FC<{
     ro.observe(node);
     observers.current.set(key, ro);
   }, []);
+
+  const refFor = React.useCallback(
+    (key: string) => {
+      let cb = refCallbacks.current.get(key);
+      if (!cb) {
+        cb = (node) => attach(key, node);
+        refCallbacks.current.set(key, cb);
+      }
+      return cb;
+    },
+    [attach],
+  );
 
   const spans = React.useMemo(
     () => Object.fromEntries(items.map((i) => [i.key, i.span])),
@@ -246,7 +267,7 @@ export const Masonry: React.FC<{
               a column must not leave a trailing gap that unbalances the row. */}
           <div className="flex flex-col" style={{ gap }}>
             {column.map((item) => (
-              <div key={item.key} ref={(n) => attach(item.key, n)}>
+              <div key={item.key} ref={refFor(item.key)}>
                 {item.children}
               </div>
             ))}

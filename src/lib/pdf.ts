@@ -42,20 +42,21 @@ export const GEOS: Record<string, Geo> = {
 
 /* ---------- text encoding ---------- */
 
+/** WinAnsi code points for the punctuation JS strings actually carry.
+ *  \u2192 has no WinAnsi glyph; it prints as \u2013. */
+const WINANSI_MAP: Record<string, number> = {
+  '\u2018': 0x91, '\u2019': 0x92, '\u201c': 0x93, '\u201d': 0x94,
+  '\u2013': 0x96, '\u2014': 0x97, '\u20ac': 0x80, '\u2022': 0x95,
+  '\u2026': 0x85, '\u2192': 0x96,
+};
+
 /** WinAnsiEncoding escape for a raw JS string (\\, (), mapped quotes/dashes →
  *  octal, anything unmappable → '?'). Output is pure ASCII. */
-const esc = (s: string) => {
-  const MAP: Record<string, number> = {
-    '\u2018': 0x91, '\u2019': 0x92, '\u201c': 0x93, '\u201d': 0x94,
-    '\u2013': 0x96, '\u2014': 0x97, '\u20ac': 0x80, '\u2022': 0x95,
-    '\u2026': 0x85, '\u2192': 0x96, // → has no WinAnsi glyph; print as –
-  };
-  return String(s ?? '').replace(/[\\()]/g, (c) => `\\${c}`)
-    .replace(/[\u0080-\uFFFF]/g, (c) => {
-      const cp = MAP[c] ?? (c.charCodeAt(0) <= 0xff ? c.charCodeAt(0) : null);
-      return cp === null ? '?' : '\\' + cp.toString(8).padStart(3, '0');
-    });
-};
+const esc = (s: string) => String(s ?? '').replace(/[\\()]/g, (c) => `\\${c}`)
+  .replace(/[\u0080-\uFFFF]/g, (c) => {
+    const cp = WINANSI_MAP[c] ?? (c.charCodeAt(0) <= 0xff ? c.charCodeAt(0) : null);
+    return cp === null ? '?' : '\\' + cp.toString(8).padStart(3, '0');
+  });
 
 /* ---------- PDF object assembly ---------- */
 

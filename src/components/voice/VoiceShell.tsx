@@ -142,6 +142,10 @@ export const VoiceShell: React.FC = () => {
       `submit()` so every gate (amber writes, typed-token destructive) still
       applies exactly as in push-to-talk. */
   const vadRef = useRef<{ stream: MediaStream; ctx: AudioContext; timer: number } | null>(null);
+  /* Generation of the VAD session. stopAlwaysOn bumps it, so an in-flight poll
+     from a replaced session sees a stale id and dies instead of re-arming a
+     second 300 ms loop on the new vadRef. */
+  const vadSession = useRef(0);
   const busyRef = useRef(busy); busyRef.current = busy;
   /* Assigned lazily in startAlwaysOn: it runs from the effect, by which time
      `submit` below is initialized. */
@@ -150,6 +154,7 @@ export const VoiceShell: React.FC = () => {
   const SPEECH_END_RMS = 0.012;
 
   const stopAlwaysOn = () => {
+    vadSession.current += 1;
     const v = vadRef.current;
     vadRef.current = null;
     if (v) {
@@ -160,10 +165,17 @@ export const VoiceShell: React.FC = () => {
   };
 
   const startAlwaysOn = () => {
-    if (!cloudMic || busyRef.current) return;
+    if (!cloudMic) return;
+    const session = ++vadSession.current;
     void (async () => {
       try {
         const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
+        if (session !== vadSession.current) {
+          /* The shell closed (or the poller was replaced) while the mic was
+             being acquired: release it instead of arming a dead session. */
+          stream.getTracks().forEach((t) => t.stop());
+          return;
+        }
         submitRef.current = submit;
         const ctx = new AudioContext();
         const source = ctx.createMediaStreamSource(stream);
@@ -175,6 +187,7 @@ export const VoiceShell: React.FC = () => {
         let handle: RecordingHandle | null = null;
 
         const poll = async () => {
+          if (session !== vadSession.current) return;
           if (!analyser) return;
           if (!busyRef.current) {
             analyser.getFloatTimeDomainData(samples);
@@ -211,7 +224,7 @@ export const VoiceShell: React.FC = () => {
                 .catch(() => { /* ignore */ });
             }
           }
-          if (vadRef.current) {
+          if (session === vadSession.current && vadRef.current) {
             vadRef.current.timer = window.setTimeout(poll, 300);
           }
         };
@@ -220,6 +233,7 @@ export const VoiceShell: React.FC = () => {
         vadRef.current = { stream, ctx, timer };
         void ctx.resume();
       } catch (err) {
+        if (session !== vadSession.current) return;
         stopAlwaysOn();
         setStatus('error');
         setAnswer(err instanceof Error && err.name === 'NotAllowedError'
@@ -1432,7 +1446,7 @@ export const VoiceShell: React.FC = () => {
       stopAlwaysOn();
     }
     return stopAlwaysOn;
-  }, [open, userPreferences?.voice_always_listen, cloudMic, busy]); // eslint-disable-line react-hooks/exhaustive-deps
+  }, [open, userPreferences?.voice_always_listen, cloudMic]); // eslint-disable-line react-hooks/exhaustive-deps
 
   /* A "listening" *speech capture* pulse beats faster; the always-on beat
      is steady — the visual says "already listening" vs "listening now". */

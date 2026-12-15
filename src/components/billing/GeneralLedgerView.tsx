@@ -106,6 +106,27 @@ export const GeneralLedgerView: React.FC<GeneralLedgerViewProps> = ({ lockedClin
   const [unifiedModalInvoiceId, setUnifiedModalInvoiceId] = useState<string | undefined>(undefined);
   const [unifiedModalLabId, setUnifiedModalLabId] = useState<string | undefined>(undefined);
 
+  /* Every payment slice in register order, indexed by payment id AND receipt
+     base, so a voucher row resolves without re-walking every invoice. `ord`
+     keeps a lookup's slices in the order the old scan produced, which is what
+     decides the voucher's primary slice. */
+  const paymentSlices = useMemo(() => {
+    const byKey = new Map<string, { payment: PaymentRecord; invoice: Invoice; ord: number }[]>();
+    let ord = 0;
+    for (const inv of invoices || []) {
+      for (const p of inv.payments || []) {
+        const slice = { payment: p, invoice: inv, ord: ord++ };
+        const pBase = receiptNumberOf(p.payment_number || '');
+        for (const key of pBase ? [p.id, pBase] : [p.id]) {
+          const list = byKey.get(key);
+          if (list) list.push(slice);
+          else byKey.set(key, [slice]);
+        }
+      }
+    }
+    return byKey;
+  }, [invoices]);
+
   /* The row's payment voucher, when the row is one. Regular payments and the
      0/0 memos that apply advance credit are both editable vouchers; the
      reference_id on the ledger entry is the embedded payment's id. */
@@ -114,15 +135,14 @@ export const GeneralLedgerView: React.FC<GeneralLedgerViewProps> = ({ lockedClin
     const base = receiptNumberOf(entry.voucherNumber || '');
     // A merged multi-invoice entry points at one slice. Gather EVERY slice of
     // the same voucher so the receipt shows the whole payment, not a fragment.
-    const slices: { payment: PaymentRecord; invoice?: Invoice }[] = [];
-    for (const inv of invoices || []) {
-      for (const p of inv.payments || []) {
-        const pBase = receiptNumberOf(p.payment_number || '');
-        if (p.id === entry.referenceId || (!!base && pBase === base)) {
-          slices.push({ payment: p, invoice: inv });
-        }
-      }
+    const matched = new Map<number, { payment: PaymentRecord; invoice: Invoice; ord: number }>();
+    for (const s of (entry.referenceId !== undefined ? paymentSlices.get(entry.referenceId) : undefined) || []) {
+      matched.set(s.ord, s);
     }
+    if (base) {
+      for (const s of paymentSlices.get(base) || []) matched.set(s.ord, s);
+    }
+    const slices = [...matched.values()].sort((a, b) => a.ord - b.ord);
     if (!slices.length) return null;
     const primary =
       slices.find((s) => (s.payment.allocations?.length ?? 0) > 0) || slices[0];
@@ -157,13 +177,31 @@ export const GeneralLedgerView: React.FC<GeneralLedgerViewProps> = ({ lockedClin
   const voucherForRow = (entry: LedgerReportRow): { payment: PaymentRecord; invoice?: Invoice } | null =>
     findVoucher(entry);
 
+  /* O(1) invoice lookup keyed by BOTH the invoice id and its number. Each key
+     keeps its earliest register entry, and a lookup that hits both returns the
+     earlier one, so it answers exactly what the linear find did. */
+  const invoiceIndex = useMemo(() => {
+    const byId = new Map<string, { invoice: Invoice; ord: number }>();
+    const byNumber = new Map<string, { invoice: Invoice; ord: number }>();
+    (invoices || []).forEach((inv, ord) => {
+      if (!byId.has(inv.id)) byId.set(inv.id, { invoice: inv, ord });
+      if (inv.invoice_number && !byNumber.has(inv.invoice_number)) byNumber.set(inv.invoice_number, { invoice: inv, ord });
+    });
+    return { byId, byNumber };
+  }, [invoices]);
+
+  const lookupInvoice = (id?: string, number?: string): Invoice | undefined => {
+    const byId = id !== undefined ? invoiceIndex.byId.get(id) : undefined;
+    const byNumber = number ? invoiceIndex.byNumber.get(number) : undefined;
+    if (byId && byNumber) return byId.ord <= byNumber.ord ? byId.invoice : byNumber.invoice;
+    return (byId || byNumber)?.invoice;
+  };
+
   /** The invoice a posting belongs to: the row itself for an invoice, or the
       invoice a receipt/adjustment relates to. */
   const invoiceForRow = (entry: LedgerReportRow): Invoice | undefined => {
     const byNumber = entry.relatedInvoiceNumber || (entry.type === 'invoice' ? entry.voucherNumber : '');
-    return (invoices || []).find(
-      (i) => i.id === entry.referenceId || (!!byNumber && i.invoice_number === byNumber),
-    );
+    return lookupInvoice(entry.referenceId, byNumber);
   };
 
   /** Debit adjustments, credit notes and refunds are their own vouchers and
@@ -234,7 +272,7 @@ export const GeneralLedgerView: React.FC<GeneralLedgerViewProps> = ({ lockedClin
         const base = receiptNumberOf(p.payment_number || '');
         const cur = map.get(base) || [];
         for (const a of p.allocations || []) {
-          const target = (invoices || []).find((i) => i.id === a.invoice_id || i.invoice_number === a.invoice_number);
+          const target = lookupInvoice(a.invoice_id, a.invoice_number);
           const key = `${a.invoice_number || ''}|${a.amount}`;
           if (cur.some((x) => `${x.invoiceNumber || ''}|${x.amount}` === key)) continue;
           cur.push({ invoiceNumber: a.invoice_number, caseNumber: target?.case_number, amount: a.amount });
@@ -243,7 +281,7 @@ export const GeneralLedgerView: React.FC<GeneralLedgerViewProps> = ({ lockedClin
       });
     });
     return map;
-  }, [invoices]);
+  }, [invoices, invoiceIndex]);
 
   const caseLookup = useMemo(() =>
     (cases || []).map((c) => ({
@@ -361,16 +399,30 @@ export const GeneralLedgerView: React.FC<GeneralLedgerViewProps> = ({ lockedClin
   };
 
   /** Case facts shown in the compact detail box under an invoice row. */
+  /* Oldest receipt first, the order the capsule lists them in. */
+  const receiptOrder = (a: PaymentRecord, b: PaymentRecord) =>
+    String(a.payment_date || '').localeCompare(String(b.payment_date || '')) ||
+    String(a.payment_number || '').localeCompare(String(b.payment_number || ''));
+
+  /* Each invoice's receipts, sorted ONCE per register change instead of on
+     every row: "Paid as" reads the last one and the receipt list reads all. */
+  const paymentsByInvoice = useMemo(() => {
+    const map = new Map<string, PaymentRecord[]>();
+    for (const inv of invoices || []) {
+      map.set(inv.id, [...(inv.payments || [])].sort(receiptOrder));
+    }
+    return map;
+  }, [invoices]);
+
+  const receiptsForInvoice = (inv: Invoice): PaymentRecord[] =>
+    paymentsByInvoice.get(inv.id) ?? [...(inv.payments || [])].sort(receiptOrder);
+
   /* The receipt that settled (or last paid) the invoice, for the "Paid as"
      fact in its box: method and the reference typed on that receipt. */
-  const latestPaymentFor = (inv: Invoice) =>
-    [...(inv.payments || [])]
-      .sort(
-        (a, b) =>
-          String(a.payment_date || '').localeCompare(String(b.payment_date || '')) ||
-          String(a.payment_number || '').localeCompare(String(b.payment_number || '')),
-      )
-      .pop();
+  const latestPaymentFor = (inv: Invoice) => {
+    const receipts = receiptsForInvoice(inv);
+    return receipts[receipts.length - 1];
+  };
 
   /**
    * HOW the invoice was paid: the receipt's method and the reference typed on
@@ -406,11 +458,7 @@ export const GeneralLedgerView: React.FC<GeneralLedgerViewProps> = ({ lockedClin
     if (entry.type !== 'invoice') return undefined;
     const inv = invoiceForRow(entry);
     if (!inv) return undefined;
-    const receipts = [...(inv.payments || [])].sort(
-      (a, b) =>
-        String(a.payment_date || '').localeCompare(String(b.payment_date || '')) ||
-        String(a.payment_number || '').localeCompare(String(b.payment_number || '')),
-    );
+    const receipts = receiptsForInvoice(inv);
     if (receipts.length < 2) return undefined;
     return receipts.map((receipt) =>
       [
