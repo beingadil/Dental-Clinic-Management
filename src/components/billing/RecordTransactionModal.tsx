@@ -252,13 +252,8 @@ export const RecordTransactionModal: React.FC<RecordTransactionModalProps> = ({
 
   if (!isOpen) return null;
 
-  /* Summary figures. Everything here is a projection of state the form already
-     holds: what is being received, what of it lands on invoices, and what the
-     clinic's position becomes if this is posted. Nothing is written. */
-  const selectedClinic = labs.find((l) => l.id === clinicId) || null;
+  /* Badge on the optional-details fold: how many of its fields carry a value. */
   const detailCount = (notes.trim() ? 1 : 0) + (proofName ? 1 : 0);
-  const projectedOutstanding = Math.max(0, clinicTotalDue - totalAllocated);
-  const projectedAdvance = clinicAdvanceWallet + (mode === 'advance' ? amount : 0);
   /* The journal the engine will build is balanced once nothing is allocated
      beyond the cash received; the unapplied part is credited to advances. */
   const ledgerBalanced = mode === 'advance' || totalAllocated <= amount + 0.001;
@@ -418,10 +413,10 @@ export const RecordTransactionModal: React.FC<RecordTransactionModalProps> = ({
       maxWidth="max-w-full"
       cardClassName="bill-surface ms-sheet h-[calc(100dvh-1.5rem)] md:h-[calc(100dvh-3rem)] flex flex-col"
       bodyClassName="flex-1 min-h-0 flex flex-col"
-      headerClassName="px-5 py-4 md:px-8"
+      headerClassName="px-5 py-4 md:px-10"
       header={
         <div className="min-w-0 flex-1">
-          <div className="mx-auto w-full max-w-7xl">
+          <div className="mx-auto w-full max-w-[1400px]">
             <div className="text-[10px] font-bold uppercase tracking-wider text-ink-muted">
               Billing · {mode === 'advance' ? 'Advance deposit' : 'Payment'}
             </div>
@@ -454,7 +449,7 @@ export const RecordTransactionModal: React.FC<RecordTransactionModalProps> = ({
           className="flex min-h-0 flex-1 flex-col"
         >
           <div className="min-h-0 flex-1 overflow-y-auto">
-            <div className="mx-auto w-full max-w-7xl px-5 py-5 md:px-8 md:py-6">
+            <div className="mx-auto w-full max-w-[1400px] px-5 py-5 md:px-10 md:py-6">
 
               {/* ── 1 · THE FOUR FACTS ─────────────────────────────────────
                   Amount, clinic, channel and date are one row: together they
@@ -462,7 +457,7 @@ export const RecordTransactionModal: React.FC<RecordTransactionModalProps> = ({
                   touched, so they lead the page. Everything else is below
                   the divider. */}
               <section aria-labelledby="payment-facts">
-                <div className="mb-3 flex flex-wrap items-baseline justify-between gap-2">
+                <div className="mb-4 flex flex-wrap items-baseline justify-between gap-2">
                   <h4 id="payment-facts" className="text-xs font-bold text-slate-800">
                     Payment details
                   </h4>
@@ -471,7 +466,7 @@ export const RecordTransactionModal: React.FC<RecordTransactionModalProps> = ({
                   </span>
                 </div>
 
-                <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-12">
+                <div className="grid gap-4 md:grid-cols-2 xl:grid-cols-4">
                   {/* v3 money field: digits in, grouped at rest, right-aligned in
                       tabular figures so the column of amounts lines up with the
                       allocation rows further down. */}
@@ -481,7 +476,6 @@ export const RecordTransactionModal: React.FC<RecordTransactionModalProps> = ({
                     hint="Whole rupees"
                     error={amountError}
                     required
-                    className="lg:col-span-3"
                   >
                     {(control) => (
                       <MoneyInput
@@ -501,7 +495,7 @@ export const RecordTransactionModal: React.FC<RecordTransactionModalProps> = ({
                     )}
                   </Field>
 
-                  <div className="min-w-0 lg:col-span-3">
+                  <div className="min-w-0">
                     <label htmlFor="payment-clinic-picker" className="ds-field-label mb-1.5 block">
                       Received from
                       <span className="ds-field-req" aria-hidden="true">*</span>
@@ -526,7 +520,7 @@ export const RecordTransactionModal: React.FC<RecordTransactionModalProps> = ({
                     />
                   </div>
 
-                  <div className="lg:col-span-3">
+                  <div className="min-w-0">
                     <label htmlFor="payment-method" className="ds-field-label mb-1.5 block">
                       Payment channel
                       <span className="ds-field-req" aria-hidden="true">*</span>
@@ -546,7 +540,7 @@ export const RecordTransactionModal: React.FC<RecordTransactionModalProps> = ({
                     />
                   </div>
 
-                  <div className="lg:col-span-3">
+                  <div className="min-w-0">
                     <label htmlFor="payment-date" className="ds-field-label mb-1.5 block">
                       Transaction date
                       <span className="ds-field-req" aria-hidden="true">*</span>
@@ -567,14 +561,14 @@ export const RecordTransactionModal: React.FC<RecordTransactionModalProps> = ({
 
               <div className="my-6 border-t border-slate-200/70" aria-hidden="true" />
 
-              <div className="grid items-start gap-6 xl:grid-cols-[minmax(0,7fr)_minmax(0,5fr)]">
+              <div className="grid items-start gap-6 xl:grid-cols-[minmax(0,5fr)_minmax(0,7fr)]">
 
                 {/* ── 2 · LEFT · WHAT ELSE THE RECEIPT CARRIES ──────────── */}
                 <div className="min-w-0 space-y-6">
                   {/* Reference was the third field on the form and sat behind a
                       collapsed <details> labelled "Optional", so a cheque or
-                      transfer number had to be hunted for. It sits with the
-                      payment facts, not with the notes. */}
+                      transfer number had to be hunted for. It stays open, in
+                      the receipt column, above the optional fold. */}
                   <Field label="Reference / cheque # / deposit slip ID">
                     {(control) => (
                       <input
@@ -772,7 +766,7 @@ export const RecordTransactionModal: React.FC<RecordTransactionModalProps> = ({
                                 /* Rows are separated by one hairline, not one outline
                                    each: the list is a list, and the only thing that
                                    needs a fill is the row currently targeted. */
-                                <div className="max-h-80 overflow-y-auto divide-y divide-slate-100">
+                                <div className="max-h-96 overflow-y-auto divide-y divide-slate-100">
                                   {visibleAllocations.map((inv) => {
                                     const due = invoiceBalanceDue(inv);
                                     const currentAlloc = allocations[inv.id] || 0;
@@ -878,14 +872,13 @@ export const RecordTransactionModal: React.FC<RecordTransactionModalProps> = ({
 
                   {/* ── POSITION & LEDGER ─────────────────────────────────
                       The clinic's standing before the entry and the journal
-                      the engine will build from it. The AFTER figures live in
-                      the sticky footer, with the action that commits them, so
-                      this column never repeats the summary. */}
+                      the engine will build from it. Read-only projections of
+                      state this form already holds — nothing is written. */}
                   <section aria-labelledby="payment-preview" className="space-y-3">
                     <h4 id="payment-preview" className="text-xs font-bold text-slate-800">
                       Position &amp; ledger
                     </h4>
-                    <dl className="grid grid-cols-2 gap-x-4 gap-y-3">
+                    <dl className="flex flex-wrap gap-x-10 gap-y-3">
                       <div className="min-w-0">
                         <dt className="text-[11px] text-slate-500">Net outstanding</dt>
                         <dd className="ds-num truncate text-sm font-semibold text-slate-800">
@@ -945,11 +938,11 @@ export const RecordTransactionModal: React.FC<RecordTransactionModalProps> = ({
             </div>
           </div>
 
-          {/* ── FOOTER · one summary, one primary action ────────────────
-              Pinned to the bottom of the form so the amount, the resulting
-              balance and the submit are all visible without scrolling. */}
-          <div className="shrink-0 border-t border-slate-200/70 bg-[var(--ms-sheet)] px-5 py-4 md:px-8">
-            <div className="mx-auto w-full max-w-7xl space-y-3">
+          {/* ── FOOTER · the actions that commit the entry ──────────────
+              Pinned to the bottom of the form so the submit is always in
+              reach; the figures it would change live in the body above. */}
+          <div className="shrink-0 border-t border-slate-200/70 bg-[var(--ms-sheet)] px-5 py-4 md:px-10">
+            <div className="mx-auto flex w-full max-w-[1400px] flex-col gap-3">
               {/* Inline form/post error (B6) — announced to screen readers, never alert() */}
               {formError && (
                 <div role="alert" className="flex items-start gap-2 rounded-lg border border-rose-200 bg-rose-50 p-3 text-xs text-rose-700">
@@ -958,59 +951,25 @@ export const RecordTransactionModal: React.FC<RecordTransactionModalProps> = ({
                 </div>
               )}
 
-              <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
-                <div className="min-w-0 text-xs">
-                  <div className="flex flex-wrap items-baseline gap-x-2 gap-y-0.5">
-                    <span className="text-slate-500">{mode === 'advance' ? 'Depositing' : 'Receiving'}</span>
-                    <span className="ds-num text-lg font-bold text-slate-900">{formatPKR(amount)}</span>
-                    {selectedClinic && (
-                      <span className="min-w-0 truncate text-slate-500">
-                        from <span className="font-semibold text-slate-700">{selectedClinic.name}</span>
-                      </span>
-                    )}
-                  </div>
-                  <div className="mt-0.5 flex flex-wrap items-center gap-x-2 text-[11px] text-slate-500">
-                    {mode === 'advance' ? (
-                      <span>
-                        Advance credit after:{' '}
-                        <strong className="ds-num text-slate-700">{formatPKR(projectedAdvance)}</strong>
-                      </span>
-                    ) : (
-                      <>
-                        <span>
-                          Outstanding after:{' '}
-                          <strong className="ds-num text-slate-700">{formatPKR(projectedOutstanding)}</strong>
-                        </span>
-                        {unappliedRemainder > 0 && (
-                          <span className={saveRemainingAsAdvance ? 'text-ds-pos-ink' : 'text-ds-warn-ink'}>
-                            · {formatPKR(unappliedRemainder)} {saveRemainingAsAdvance ? 'to advance credit' : 'unapplied'}
-                          </span>
-                        )}
-                      </>
-                    )}
-                  </div>
-                </div>
-
-                {/* The submit is the only filled control on the form; cancel
-                    is a text button, so the two can never read as peers. On a
-                    narrow screen they stack full-width rather than shrink the
-                    primary label. */}
-                <div className="flex w-full flex-col gap-2 sm:w-auto sm:flex-row sm:items-center">
-                  <button
-                    type="button"
-                    onClick={onClose}
-                    className="min-h-11 w-full px-4 rounded-lg text-xs font-semibold text-slate-600 hover:bg-slate-100 transition-colors cursor-pointer sm:w-auto"
-                  >
-                    Cancel
-                  </button>
-                  <button
-                    type="submit"
-                    className="flex min-h-11 w-full items-center justify-center gap-2 rounded-lg bg-slate-900 px-5 text-xs font-semibold text-white hover:bg-slate-800 transition-colors cursor-pointer sm:w-auto"
-                  >
-                    <CheckCircle2 className="w-4 h-4 text-emerald-400" aria-hidden />
-                    {mode === 'advance' ? 'Post Deposit & Issue Receipt' : 'Post Payment & Issue Receipt'}
-                  </button>
-                </div>
+              {/* The submit is the only filled control on the form; cancel
+                  is a text button, so the two can never read as peers. On a
+                  narrow screen they stack full-width rather than shrink the
+                  primary label. */}
+              <div className="flex w-full flex-col gap-2 sm:flex-row sm:items-center sm:justify-end">
+                <button
+                  type="button"
+                  onClick={onClose}
+                  className="min-h-11 w-full px-4 rounded-lg text-xs font-semibold text-slate-600 hover:bg-slate-100 transition-colors cursor-pointer sm:w-auto"
+                >
+                  Cancel
+                </button>
+                <button
+                  type="submit"
+                  className="flex min-h-11 w-full items-center justify-center gap-2 rounded-lg bg-slate-900 px-5 text-xs font-semibold text-white hover:bg-slate-800 transition-colors cursor-pointer sm:w-auto"
+                >
+                  <CheckCircle2 className="w-4 h-4 text-emerald-400" aria-hidden />
+                  {mode === 'advance' ? 'Post Deposit & Issue Receipt' : 'Post Payment & Issue Receipt'}
+                </button>
               </div>
             </div>
           </div>
