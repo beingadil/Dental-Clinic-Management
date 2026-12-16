@@ -37,12 +37,24 @@ export function useNotificationsDomain(
     setNotifications((prev) => prev.map((n) => ({ ...n, is_read: true, read: true })));
   };
 
+  /*
+   * Clear ARCHIVES instead of deleting.
+   *
+   * The reminder sweeps are deterministic: an overdue case or a due invoice
+   * produces the same alert id again on the next data change, and the sweep's
+   * dedupe only skips ids that still exist. Deleting a row therefore brought
+   * it straight back - "every time I clear, they come again". An archived row
+   * keeps its id (so the sweep skips it), leaves the unread badge and every
+   * inbox tab except Archived, and is capped by the retention pass.
+   */
   const clearReadNotifications = () => {
-    setNotifications((prev) => prev.filter((n) => !n.is_read && !n.read));
+    setNotifications((prev) =>
+      prev.map((n) => (!n.is_read && !n.read ? n : { ...n, is_archived: true })),
+    );
   };
 
   const clearAllNotifications = () => {
-    setNotifications([]);
+    setNotifications((prev) => prev.map((n) => ({ ...n, is_archived: true })));
   };
 
   const archiveNotification = (id: string) => {
