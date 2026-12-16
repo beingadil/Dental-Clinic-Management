@@ -2,7 +2,7 @@ import { formatPKR } from '../../services/financeDomain';
 import { invoiceBalanceDue, invoiceSettlementStatus, hasLivePayment } from '../../services/financeDomain';
 import React, { useState, useMemo } from 'react';
 import { useApp } from '../../context/AppContext';
-import { Invoice, PaymentRecord, AccountAdjustment } from '../../types';
+import { Invoice, PaymentRecord, AccountAdjustment, AdvancePayment } from '../../types';
 import { downloadCSV } from '../../services/csvExport';
 import { can, canPost } from '../../services/permissions';
 import { ConfirmDialog } from '../common/ui';
@@ -19,6 +19,8 @@ import {
   type UnifiedTransaction,
 } from '../../services/transactionRegister';
 import { receiptNumberOf, planLegacyAdjustmentRenumbering } from '../../services/ledgerDomain';
+import { buildReceiptIndex, type ReceiptLine } from '../../services/receiptVouchers';
+import { VoucherLineList } from './VoucherLineList';
 import { RecordTransactionModal } from './RecordTransactionModal';
 import { JournalEntryModal } from './JournalEntryModal';
 import { InvoiceDetailDrawer } from './InvoiceDetailDrawer';
@@ -30,20 +32,25 @@ import { BILLING_TABS, labelOf, type BillingTab } from '../common/financeTabs';
 import { getTodayStr } from '../../utils/dateUtils';
 import { formatDoctorName } from '../../utils/doctorName';
 import { findCaseForInvoice } from '../../services/ledgerCaseDetail';
-import { Wallet, Download, Trash2, Pencil, FileSpreadsheet, ArrowDownLeft, RefreshCw } from 'lucide-react';
+import { Wallet, Download, Trash2, Pencil, FileSpreadsheet, ArrowDownLeft, RefreshCw, ChevronRight, ChevronDown, Receipt } from 'lucide-react';
 
 
-/** One payment voucher = one receipt, even when it adjusted several invoices. */
+/** One payment voucher = one receipt, even when it adjusted several invoices
+    and kept the unapplied remainder as an advance deposit. */
 interface BillingVoucher {
   id: string;
   number: string;
+  receiptNumber?: string;
   date: string;
   clinic: string;
   labId: string;
   method: string;
+  /** Net cash received: invoice slices plus the advance deposit of the receipt. */
   amount: number;
   invoices: { number: string; amount: number }[];
   slices: PaymentRecord[];
+  advances: AdvancePayment[];
+  lines: ReceiptLine[];
 }
 
 export const BillingView: React.FC = () => {
@@ -224,36 +231,39 @@ export const BillingView: React.FC = () => {
   /* One row per payment voucher, not per invoice. A 150,000 payment that
      adjusted two invoices is ONE voucher of 150,000; clicking it opens the
      receipt listing the invoices it adjusted. The invoice slices are grouped
-     back by their shared payment number (PAY-YYYY-NNNN-1, -2, …). */
+     back by their shared receipt (PAY-YYYY-NNNN-1, -2, … and the ADV-… deposit
+     the same receipt kept as unapplied credit). */
+  const receiptIndex = useMemo(
+    () => buildReceiptIndex({ invoices, advancePayments }),
+    [invoices, advancePayments],
+  );
+
   const allVouchers = useMemo<BillingVoucher[]>(() => {
-    const groups = new Map<string, PaymentRecord[]>();
-    for (const inv of invoices) {
-      for (const p of inv.payments || []) {
-        const base = receiptNumberOf(p.payment_number || p.id);
-        /* One payment record = one voucher. Group by the receipt/base number
-           so a multi-invoice payment's slices (PAY-2026-0001-1, -2) collapse
-           into one voucher, while independently entered receipts
-           (PAY-2026-0110, PAY-2026-0107) stay separate — they only share the
-           year prefix, not a voucher identity. */
-        if (!groups.has(base)) groups.set(base, []);
-        groups.get(base)!.push(p);
-      }
-    }
-    return Array.from(groups.entries()).map(([base, slices]) => {
-      const primary = slices[0];
+    return receiptIndex.vouchers.map((v) => {
+      const primary = v.slices[0];
       return {
-        id: base,
-        number: base,
-        date: primary.payment_date || '',
-        clinic: primary.lab_name || '',
-        labId: primary.lab_id || '',
-        method: primary.payment_method,
-        amount: slices.reduce((s, p) => s + (p.amount || 0), 0),
-        invoices: slices.map((p) => ({ number: p.invoice_number || '', amount: p.amount || 0 })),
-        slices,
+        id: v.key,
+        number: v.voucherNumber,
+        receiptNumber: v.receiptNumber,
+        date: v.date,
+        clinic: v.labName,
+        labId: v.labId,
+        method: primary?.payment_method || v.advances[0]?.payment_method || '',
+        amount: v.netReceived,
+        invoices: v.slices.map((p) => ({ number: p.invoice_number || '', amount: p.amount || 0 })),
+        slices: v.slices,
+        advances: v.advances,
+        lines: v.lines,
       };
     });
-  }, [invoices]);
+  }, [receiptIndex]);
+
+  /* A receipt's postings stay folded into its one voucher row until the
+     operator opens them: which invoice took how much, and how much went to
+     advance credit. */
+  const [expandedVouchers, setExpandedVouchers] = useState<string[]>([]);
+  const toggleVoucher = (id: string) =>
+    setExpandedVouchers((prev) => (prev.includes(id) ? prev.filter((x) => x !== id) : [...prev, id]));
 
   const filteredVouchers = useMemo(() => {
     return allVouchers.filter((v) => {
@@ -262,7 +272,7 @@ export const BillingView: React.FC = () => {
       if (invToDate && (!day || day > invToDate)) return false;
       if (clinicFilter !== 'all' && v.labId !== clinicFilter) return false;
       if (searchTerm.trim()) {
-        const hay = [v.number, v.clinic, ...v.invoices.map((i) => i.number)].join(' ').toLowerCase();
+        const hay = [v.number, v.clinic, ...v.invoices.map((i) => i.number), ...v.advances.map((a) => a.payment_number)].join(' ').toLowerCase();
         if (!hay.includes(searchTerm.trim().toLowerCase())) return false;
       }
       return true;
@@ -350,6 +360,31 @@ export const BillingView: React.FC = () => {
       `Dental_Solutions_Transactions_${getTodayStr()}`,
       transactionCsvRows(registerTransactions),
     );
+  };
+
+  /* Open one voucher's official receipt. DB-loaded slices are stored without
+     the canonical payment's allocations, but each slice knows its invoice +
+     amount, so the trail is reconstructed from them. */
+  const openReceipt = (v: BillingVoucher) => {
+    const allocations = v.slices.map((s) => ({
+      id: s.id,
+      source_type: 'payment',
+      source_id: s.id,
+      source_ref: v.number,
+      invoice_id: s.invoice_id || '',
+      invoice_number: s.invoice_number || 'INV',
+      amount: s.amount || 0,
+      allocated_at: s.created_at || '',
+      allocated_by: s.recorded_by || '',
+    }));
+    const canonical = {
+      ...(v.slices[0] || v.advances[0]),
+      payment_number: v.number,
+      receipt_number: v.receiptNumber,
+      amount: v.amount,
+      allocations,
+    } as PaymentRecord;
+    setSelectedReceiptPayment({ payment: canonical });
   };
 
   return (
@@ -478,27 +513,11 @@ export const BillingView: React.FC = () => {
             data={visibleVouchers}
             rowKey={(v) => v.id}
             onRowClick={(v) => {
-              /* Reconstruct the adjustment trail from the slices — DB-loaded
-                 slices are stored without the canonical payment's allocations,
-                 but each slice knows its invoice + amount. */
-              const allocations = v.slices.map((s) => ({
-                id: s.id,
-                source_type: 'payment',
-                source_id: s.id,
-                source_ref: v.number,
-                invoice_id: s.invoice_id || '',
-                invoice_number: s.invoice_number || 'INV',
-                amount: s.amount || 0,
-                allocated_at: s.created_at || '',
-                allocated_by: s.recorded_by || '',
-              }));
-              const canonical = {
-                ...v.slices[0],
-                payment_number: v.number,
-                amount: v.amount,
-                allocations,
-              } as PaymentRecord;
-              setSelectedReceiptPayment({ payment: canonical });
+              /* One receipt row: a click unfolds its postings (invoice lines +
+                 advance credit). The receipt itself stays one click away in the
+                 Actions cell. */
+              if (v.lines.length > 1) toggleVoucher(v.id);
+              else openReceipt(v);
             }}
             emptyState={
               <div className="p-6">
@@ -522,7 +541,10 @@ export const BillingView: React.FC = () => {
                 header: 'Voucher #',
                 className: 'font-mono font-bold text-slate-900 whitespace-nowrap',
                 render: (v: BillingVoucher) => (
-                  <span className="text-indigo-700" title="Click the row to see the invoices this voucher adjusted">
+                  <span className="inline-flex items-center gap-1 text-indigo-700" title="Click the row to unfold this voucher's postings">
+                    {v.lines.length > 1 ? (
+                      expandedVouchers.includes(v.id) ? <ChevronDown className="w-3.5 h-3.5 shrink-0" /> : <ChevronRight className="w-3.5 h-3.5 shrink-0" />
+                    ) : null}
                     {v.number}
                   </span>
                 ),
@@ -545,12 +567,25 @@ export const BillingView: React.FC = () => {
               {
                 header: 'Adjusted Invoices',
                 render: (v: BillingVoucher) => (
-                  <div className="flex flex-wrap gap-1">
-                    {v.invoices.map((i) => (
-                      <span key={i.number} className="text-[11px] font-mono bg-slate-100 text-slate-700 px-1.5 py-0.5 rounded">
-                        {i.number} · {formatPKR(i.amount)}
-                      </span>
-                    ))}
+                  <div>
+                    <div className="flex flex-wrap gap-1">
+                      {v.invoices.map((i) => (
+                        <span key={i.number} className="text-[11px] font-mono bg-slate-100 text-slate-700 px-1.5 py-0.5 rounded">
+                          {i.number} · {formatPKR(i.amount)}
+                        </span>
+                      ))}
+                    </div>
+                    {expandedVouchers.includes(v.id) && v.lines.length > 1 && (
+                      <VoucherLineList
+                        lines={v.lines.map((line) => ({
+                          id: line.id,
+                          label: line.label,
+                          detail: line.detail,
+                          amount: line.amount,
+                          direction: line.direction,
+                        }))}
+                      />
+                    )}
                   </div>
                 ),
               },
@@ -566,6 +601,15 @@ export const BillingView: React.FC = () => {
                 className: 'whitespace-nowrap',
                 render: (v: BillingVoucher) => (
                   <div className="flex items-center justify-end gap-1">
+                    <button
+                      type="button"
+                      onClick={(e) => { e.stopPropagation(); openReceipt(v); }}
+                      className="p-1.5 rounded-lg text-slate-400 hover:text-emerald-600 hover:bg-slate-100 active:scale-[0.96] transition-colors cursor-pointer"
+                      title={`View receipt ${v.number}`}
+                      aria-label={`View receipt ${v.number}`}
+                    >
+                      <Receipt className="w-4 h-4" />
+                    </button>
                     <button
                       type="button"
                       onClick={(e) => {

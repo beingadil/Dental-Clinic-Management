@@ -472,6 +472,19 @@ export const InvoiceDetailDrawer: React.FC<InvoiceDetailDrawerProps> = ({
                                 Adjusted {slices.length} invoice{slices.length === 1 ? '' : 's'} of this voucher.
                               </div>
                             )}
+                            {/* The advance deposit the same receipt kept: one
+                                piece of paper, two stored documents. It is a
+                                memo here, never added to this invoice's paid
+                                total. */}
+                            {(advancePayments || [])
+                              .filter((a) => !!primary.receipt_number && a.receipt_number === primary.receipt_number)
+                              .map((a) => (
+                                <div key={a.id} className="text-[11px] text-slate-500 flex items-center gap-2">
+                                  <span className="font-semibold text-slate-600">Advance credit</span>
+                                  <span className="font-mono text-emerald-700">{formatPKR(a.amount || 0)}</span>
+                                  <span className="text-slate-400">{a.payment_number}</span>
+                                </div>
+                              ))}
                           </div>
 
                           <div className="flex items-center gap-3">

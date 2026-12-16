@@ -18,8 +18,15 @@ export const PaymentReceiptModal: React.FC<PaymentReceiptModalProps> = ({
   invoice,
   onClose
 }) => {
-  const { brandingSettings, invoices } = useApp();
+  const { brandingSettings, invoices, advancePayments } = useApp();
   const printRef = useRef<HTMLDivElement>(null);
+
+  /* The advance deposit the SAME receipt kept as unapplied credit. It is a
+     separate stored document (ADV-…) but the same piece of paper, so the
+     receipt shows it beside the invoices it adjusted. */
+  const receiptAdvances = (advancePayments || []).filter(
+    (a) => !!payment.receipt_number && a.receipt_number === payment.receipt_number,
+  );
 
   const invoiceFor = (alloc: { invoice_id?: string; invoice_number?: string }) =>
     (invoices || []).find(
@@ -145,11 +152,11 @@ export const PaymentReceiptModal: React.FC<PaymentReceiptModalProps> = ({
               allocation trail is on the record. A cashier who typed 25,000
               wants to see the invoices it touched and the amounts each
               absorbed, not the payment's summary number alone. */}
-          {(payment.allocations?.length ?? 0) > 0 && (
+          {(payment.allocations?.length ?? 0) > 0 || receiptAdvances.length > 0 ? (
             <div className="bg-slate-50 border border-slate-200 rounded-xl p-4 mb-6 text-xs">
               <p className="font-bold text-slate-800 mb-2">Adjusted Invoices</p>
               <div className="space-y-1">
-                {payment.allocations!.map((alloc) => {
+                {(payment.allocations || []).map((alloc) => {
                   const inv = invoiceFor(alloc);
                   const detail = [
                     inv?.patient_name ? `Patient: ${inv.patient_name}` : '',
@@ -167,6 +174,19 @@ export const PaymentReceiptModal: React.FC<PaymentReceiptModalProps> = ({
                     </div>
                   );
                 })}
+                {receiptAdvances.map((adv) => (
+                  <div key={adv.id} className="flex items-center justify-between gap-3 py-0.5 border-t border-slate-200/70 pt-1">
+                    <div className="min-w-0">
+                      <span className="font-mono font-bold text-slate-800">Advance credit</span>
+                      <div className="text-[11px] text-slate-500 font-medium">
+                        {adv.payment_number} · held on the clinic wallet
+                      </div>
+                    </div>
+                    <span className="font-mono tabular-nums text-ink-success">
+                      {formatPKR(adv.amount || 0)}
+                    </span>
+                  </div>
+                ))}
               </div>
               {payment.unapplied_amount && payment.unapplied_amount > 0 && (
                 <p className="mt-2 text-slate-500">
@@ -174,7 +194,7 @@ export const PaymentReceiptModal: React.FC<PaymentReceiptModalProps> = ({
                 </p>
               )}
             </div>
-          )}
+          ) : null}
 
           {/* Invoice Summary Context if Available */}
           {invoice && (

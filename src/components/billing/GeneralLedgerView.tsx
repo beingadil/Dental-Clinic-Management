@@ -22,6 +22,8 @@ import {
   Building2,
   Scale,
   Paperclip,
+  ChevronRight,
+  ChevronDown,
 } from 'lucide-react';
 import { downloadPdf } from '../../lib/pdf';
 import { buildLedgerReportPdfAsync } from '../../lib/ledgerPdfAsync';
@@ -34,6 +36,8 @@ import { settlementOf } from '../../services/ledgerSettlement';
 import { CaseDetailModal } from '../cases/CaseDetailModal';
 import { InvoiceDetailDrawer } from './InvoiceDetailDrawer';
 import { receiptNumberOf } from '../../services/ledgerDomain';
+import { buildReceiptIndex } from '../../services/receiptVouchers';
+import { VoucherLineList, type VoucherLineView } from './VoucherLineList';
 import { ledgerCaseCapsule } from '../../services/ledgerCaseDetail';
 import { InvoiceStatementModal } from './InvoiceStatementModal';
 import { EditAdjustmentModal } from './EditAdjustmentModal';
@@ -67,6 +71,22 @@ interface GeneralLedgerViewProps {
    those are the cases where the operator would otherwise be left guessing. */
 type ExportNotice = { kind: 'error' | 'warn'; text: string };
 
+/**
+ * A ledger row as the table shows it. A receipt that stored several postings
+ * (an invoice slice, an advance deposit, a 0/0 application memo) is ONE row
+ * carrying them in `voucherGroup`; every other row is unchanged.
+ */
+type LedgerVoucherRow = LedgerReportRow & {
+  voucherGroup?: {
+    key: string;
+    rows: LedgerReportRow[];
+    /** Posted credit minus debit across the receipt's postings. */
+    net: number;
+    debit: number;
+    credit: number;
+  };
+};
+
 /* One wording for both buttons, so "nothing happened" is never ambiguous. */
 const NEEDS_CLINIC: ExportNotice = {
   kind: 'warn',
@@ -89,6 +109,8 @@ export const GeneralLedgerView: React.FC<GeneralLedgerViewProps> = ({ lockedClin
      one voucher, same as the billing register. The voucher chip stays the
      edit affordance, so reading and correcting stay separate intents. */
   const [receiptPayment, setReceiptPayment] = useState<PaymentRecord | null>(null);
+  /* Receipts whose postings are unfolded in the preview table. */
+  const [expandedVouchers, setExpandedVouchers] = useState<string[]>([]);
 
   /* Invoice drill-down from a ledger row: opening the invoice document lets
      the operator void it (delete) or correct its payments/adjustments. */
@@ -126,6 +148,15 @@ export const GeneralLedgerView: React.FC<GeneralLedgerViewProps> = ({ lockedClin
     }
     return byKey;
   }, [invoices]);
+
+  /* Receipt identity shared by the payment slices and the advance deposit the
+     same receipt kept: `receipt_number` (REC-…) is the one field both stored
+     documents carry. Standalone advances are absent from these maps, so they
+     keep their own single row. */
+  const receiptIndex = useMemo(
+    () => buildReceiptIndex({ invoices: invoices || [], advancePayments: advancePayments || [] }),
+    [invoices, advancePayments],
+  );
 
   /* The row's payment voucher, when the row is one. Regular payments and the
      0/0 memos that apply advance credit are both editable vouchers; the
@@ -338,6 +369,107 @@ export const GeneralLedgerView: React.FC<GeneralLedgerViewProps> = ({ lockedClin
       caseNumber: caseFilter.trim() || undefined,
     });
   }, [rawLedgerEntries, caseLookup, invoices, paymentAllocations, startDate, endDate, selectedClinicId, caseFilter]);
+
+  /* Which receipt a report row belongs to, when one is known. Grouping is tied
+     to the explicit receipt identity (`REC-…`) shared by the payment slices and
+     the deposit, never to a voucher number's prefix: PAY-2026-0007 and
+     PAY-2026-0007-1 are one identity, but independently entered receipts must
+     never collapse. */
+  const receiptKeyOfRow = (entry: LedgerReportRow): string | undefined => {
+    if (entry.type === 'payment' || entry.type === 'advance_allocation') {
+      const keys = new Set<string>();
+      const base = receiptNumberOf(entry.voucherNumber || '');
+      const slices = [
+        ...((entry.referenceId !== undefined ? paymentSlices.get(entry.referenceId) : undefined) || []),
+        ...(base ? paymentSlices.get(base) || [] : []),
+      ];
+      for (const slice of slices) {
+        if (slice.payment.receipt_number) keys.add(slice.payment.receipt_number);
+      }
+      return keys.size === 1 ? [...keys][0] : undefined;
+    }
+    if (entry.type === 'advance_payment') {
+      return (
+        (entry.referenceId ? receiptIndex.keyByAdvanceId.get(entry.referenceId) : undefined) ||
+        receiptIndex.keyByAdvanceId.get(entry.voucherNumber)
+      );
+    }
+    return undefined;
+  };
+
+  /* ONE row per receipt in the preview, without touching a single posting.
+     The group's debit/credit are the sums of its rows and its balance is the
+     last row's running balance, so the table still adds up to the same period
+     totals and closing balance as the ungrouped statement. The detail is kept
+     on the row and unfolded on click. */
+  const voucherRows = useMemo<LedgerVoucherRow[]>(() => {
+    const groups = new Map<string, LedgerReportRow[]>();
+    for (const row of reportRows) {
+      const key = receiptKeyOfRow(row);
+      if (!key) continue;
+      const list = groups.get(key);
+      if (list) list.push(row);
+      else groups.set(key, [row]);
+    }
+    for (const key of [...groups.keys()]) {
+      if ((groups.get(key)?.length || 0) < 2) groups.delete(key);
+    }
+    if (!groups.size) return reportRows;
+
+    const lastRowId = new Map<string, string>();
+    for (const [key, rows] of groups) lastRowId.set(key, rows[rows.length - 1].id);
+
+    const out: LedgerVoucherRow[] = [];
+    const emitted = new Set<string>();
+    for (const row of reportRows) {
+      const key = receiptKeyOfRow(row);
+      const group = key ? groups.get(key) : undefined;
+      if (!key || !group) {
+        out.push(row);
+        continue;
+      }
+      if (lastRowId.get(key) !== row.id || emitted.has(key)) continue;
+      emitted.add(key);
+      const primary =
+        group.find((r) => r.type === 'payment') ||
+        group.find((r) => r.type === 'advance_allocation') ||
+        group[0];
+      const debit = group.reduce((sum, r) => sum + r.debit, 0);
+      const credit = group.reduce((sum, r) => sum + r.credit, 0);
+      out.push({
+        ...primary,
+        debit,
+        credit,
+        balance: row.balance,
+        voucherGroup: { key, rows: group, net: credit - debit, debit, credit },
+      });
+    }
+    return out;
+  }, [reportRows, paymentSlices, receiptIndex]);
+
+  /* One line of a receipt's unfolded detail, in the same wording as the
+     voucher list: the invoice it adjusted, or the advance credit it kept. */
+  const ledgerVoucherLine = (entry: LedgerReportRow): VoucherLineView => {
+    const isDebit = entry.debit > 0;
+    const amount = isDebit ? entry.debit : entry.credit;
+    const direction = isDebit ? 'debit' : entry.credit > 0 ? 'credit' : 'memo';
+    let label =
+      entry.relatedInvoiceNumber || entry.allocations?.[0]?.invoiceNumber || '';
+    if (entry.type === 'advance_payment') {
+      label = 'Advance credit';
+    } else if (entry.type === 'advance_allocation') {
+      label = label ? `Advance applied · ${label}` : 'Advance applied';
+    } else if (!label) {
+      label = entry.type === 'payment' ? 'Payment received' : entry.typeLabel || 'Posting';
+    }
+    return {
+      id: entry.id,
+      label,
+      detail: entry.type === 'advance_payment' ? entry.voucherNumber : undefined,
+      amount,
+      direction,
+    };
+  };
 
   /* Long ledgers stay fully available (so totals and exports never truncate),
      while `ledger-row-virtual` lets the browser skip layout/paint for rows
@@ -959,11 +1091,20 @@ export const GeneralLedgerView: React.FC<GeneralLedgerViewProps> = ({ lockedClin
             {/* DataTable owns the <thead>, the ds-th header row and the scroll
                 wrapper; the card above stays put. The <tfoot> totals stay inside
                 the real table so their cells line up with the columns above. */}
-            <DataTable<LedgerReportRow>
-              data={statementRows}
+            <DataTable<LedgerVoucherRow>
+              data={voucherRows}
               virtualize={{ rowHeight: 96, overscan: 6, maxHeight: '70vh' }}
               rowKey={(row) => row.id}
               onRowClick={(row) => {
+                /* A receipt row unfolds into its postings; everything else
+                   keeps its existing drill-down. */
+                if (row.voucherGroup) {
+                  const key = row.voucherGroup.key;
+                  setExpandedVouchers((prev) =>
+                    prev.includes(key) ? prev.filter((k) => k !== key) : [...prev, key],
+                  );
+                  return;
+                }
                 const adjustment = adjustmentForRow(row);
                 if (adjustment) {
                   setAdjustmentToEdit(adjustment);
@@ -1070,6 +1211,19 @@ export const GeneralLedgerView: React.FC<GeneralLedgerViewProps> = ({ lockedClin
                     return (
                       <div className="flex flex-col items-start gap-1">
                         {voucherEl}
+                        {row.voucherGroup && (
+                          <span className="inline-flex items-center gap-1 text-[10px] font-semibold text-slate-500">
+                            {expandedVouchers.includes(row.voucherGroup.key) ? (
+                              <ChevronDown className="w-3 h-3 shrink-0" />
+                            ) : (
+                              <ChevronRight className="w-3 h-3 shrink-0" />
+                            )}
+                            {row.voucherGroup.rows.length} postings
+                          </span>
+                        )}
+                        {row.voucherGroup && row.clinicName && (
+                          <span className="text-[10px] text-slate-500">{row.clinicName}</span>
+                        )}
                         {row.caseNumber ? (
                           <button
                             type="button"
@@ -1095,9 +1249,19 @@ export const GeneralLedgerView: React.FC<GeneralLedgerViewProps> = ({ lockedClin
                   className: 'w-[230px] py-2.5 px-2 align-top',
                   render: (row) => {
                     const details = caseDetailsFor(row);
+                    const group = row.voucherGroup;
+                    const isExpanded = group ? expandedVouchers.includes(group.key) : false;
                     return (
                     <div className="space-y-1.5">
-                      {row.type !== 'invoice' && (
+                      {group ? (
+                        <div>
+                          <p className="whitespace-normal break-words text-[11.5px] leading-5 text-slate-700">
+                            Receipt · {group.rows.length} postings · Net received{' '}
+                            <span className="font-semibold">{formatPKR(group.net)}</span>
+                          </p>
+                          {isExpanded && <VoucherLineList lines={group.rows.map(ledgerVoucherLine)} />}
+                        </div>
+                      ) : row.type !== 'invoice' && (
                         <p className="whitespace-normal break-words text-[11.5px] leading-5 text-slate-700">
                           {row.bodyNarration || row.narration || row.notes || '—'}
                         </p>
