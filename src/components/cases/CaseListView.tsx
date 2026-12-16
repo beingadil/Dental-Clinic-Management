@@ -244,7 +244,15 @@ export const CaseListView: React.FC<CaseListViewProps> = ({ onOpenNewCaseModal }
     if (!rowMenuId) return;
     const close = () => setRowMenuId(null);
     window.addEventListener('click', close);
-    return () => window.removeEventListener('click', close);
+    /* The menu is fixed at the button's rect from the moment it opened: a
+       scroll of the page or the table would leave it floating over unrelated
+       rows, so any scroll dismisses it. Capture, because the scroller is an
+       ancestor, not the window. */
+    window.addEventListener('scroll', close, true);
+    return () => {
+      window.removeEventListener('click', close);
+      window.removeEventListener('scroll', close, true);
+    };
   }, [rowMenuId]);
   const [bulkPrintModalOpen, setBulkPrintModalOpen] = useState(false);
   const [bulkPrintType, setBulkPrintType] = useState<'slips' | 'invoices'>('slips');
