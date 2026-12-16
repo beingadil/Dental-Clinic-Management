@@ -1,9 +1,9 @@
 {
-  "payload_checksum": "sha256:c98e566fbf2e9d3c7ef2c989093fcbf6e8a1b8d6279fbf2969b0189fec4921cc",
-  "notes": "Dental Solutions v2.45.2 installer",
+  "released_at": "2026-12-16T12:14:46Z",
+  "payload_checksum": "sha256:ca5ab44ef54dacef7ed9893c45e55bd4c5b2c75ac6ec3e6ace46449346d3a07c",
+  "notes": "Dental Solutions v2.45.3 installer",
+  "version": "2.45.3",
+  "download_url": "https://github.com/beingadil/Dental-Clinic-Management/releases/download/v2.45.3/Dental.Solutions_2.45.3_x64-setup.exe",
   "channel": "stable",
-  "released_at": "2026-12-15T10:46:29Z",
-  "version": "2.45.2",
-  "magic": "DENTALUPDATE",
-  "download_url": "https://github.com/beingadil/Dental-Clinic-Management/releases/download/v2.45.2/Dental.Solutions_2.45.2_x64-setup.exe"
+  "magic": "DENTALUPDATE"
 }
