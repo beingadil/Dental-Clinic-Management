@@ -235,11 +235,23 @@ function DataTableInner<T>({
   const topPad = windowed ? offsets[start] : 0;
   const bottomPad = windowed ? Math.max(0, offsets[data.length] - offsets[end]) : 0;
 
+  /** Table width the cached row heights belong to (see measureRow). */
+  const measuredWidth = useRef<number | null>(null);
+
   const measureRow = (el: HTMLTableRowElement | null) => {
     if (!windowed || !el) return;
     const index = Number(el.dataset.index);
     const key = keys[index];
     if (!key) return;
+    /* A width change rewraps every cell, so ALL cached heights - including
+       the unmounted rows that cannot re-measure themselves - are suspect.
+       Clearing on the next measurement is the lazy version of watching the
+       container: it happens exactly when stale offsets would be read. */
+    const width = el.getBoundingClientRect().width;
+    if (measuredWidth.current !== null && Math.abs(measuredWidth.current - width) > 1) {
+      heights.current.clear();
+    }
+    measuredWidth.current = width;
     const height = el.getBoundingClientRect().height;
     if (height <= 0 || Math.abs((heights.current.get(key) ?? 0) - height) <= 0.5) return;
     heights.current.set(key, height);

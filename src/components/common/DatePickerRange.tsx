@@ -217,12 +217,26 @@ export const DatePickerRange: React.FC<DatePickerRangeProps> = ({
       const rect = el.getBoundingClientRect();
       const PANEL_W = 316;
       const left = Math.min(rect.right + 10, Math.max(8, window.innerWidth - PANEL_W - 8));
-      const top = Math.min(rect.top, Math.max(8, window.innerHeight - 380));
+      /* The panel's REAL height, not a guess: it carries the presets, the
+         month grid, both inputs and the footer, so a hard-coded 380 could
+         leave the bottom controls off-screen with no way to reach them. */
+      const panelH = panelRef.current?.getBoundingClientRect().height || 380;
+      const top = Math.min(rect.top, Math.max(8, window.innerHeight - panelH - 8));
       setOpenPos({ top, left });
     };
     measure();
+    // One frame later the panel has rendered and has its real height.
+    const raf = requestAnimationFrame(measure);
     window.addEventListener('resize', measure);
-    return () => window.removeEventListener('resize', measure);
+    /* The trigger scrolls with <main>: a fixed panel would otherwise stay
+       behind at the old viewport coordinates. Capture - the scroller is an
+       ancestor, not the window. */
+    window.addEventListener('scroll', measure, true);
+    return () => {
+      cancelAnimationFrame(raf);
+      window.removeEventListener('resize', measure);
+      window.removeEventListener('scroll', measure, true);
+    };
   }, [open]);
 
   // Escape closes the popup without touching the selected range.

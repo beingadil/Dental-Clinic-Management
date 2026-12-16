@@ -120,22 +120,33 @@ export const CaseProgressIndicator: React.FC<CaseProgressIndicatorProps> = ({
   return (
     <div className="w-full space-y-2 select-none">
       {/* Step Stepper Header */}
-      <div className="relative flex items-center justify-between">
-        {/* Background connector line */}
-        <div className="absolute left-3 right-3 top-1/2 -translate-y-1/2 h-1 bg-slate-200 z-0" />
-
-        {/* Active connector progress overlay */}
+      {/* Equal columns, one per stage: a dot centre then sits at exactly
+          (i + 0.5)/n of the width, which is what makes the connector below
+          land on the dots. justify-between with variable-width labels did
+          not - the *92% fill stopped short of the last dot and drifted. */}
+      <div
+        className="relative grid items-center"
+        style={{ gridTemplateColumns: `repeat(${MAIN_STAGES.length}, minmax(0, 1fr))` }}
+      >
+        {/* Background connector line, dot-centre to dot-centre */}
         <div
-          className={`absolute left-3 top-1/2 -translate-y-1/2 h-1 transition-all duration-300 z-0 ${
+          className="absolute top-1/2 -translate-y-1/2 h-1 bg-slate-200 z-0"
+          style={{ left: `${50 / MAIN_STAGES.length}%`, right: `${50 / MAIN_STAGES.length}%` }}
+        />
+
+        {/* Active connector progress overlay: index/(n-1) OF THE TRACK */}
+        <div
+          className={`absolute top-1/2 -translate-y-1/2 h-1 transition-all duration-300 z-0 ${
             isRevision ? 'bg-amber-400' : isCancelled ? 'bg-rose-400' : 'bg-indigo-600'
           }`}
           style={{
+            left: `${50 / MAIN_STAGES.length}%`,
             width: isCancelled
               ? '0%'
               : isRevision
               ? '40%'
               : currentIndex >= 0
-              ? `${(currentIndex / (MAIN_STAGES.length - 1)) * 92}%`
+              ? `${(currentIndex / (MAIN_STAGES.length - 1)) * (100 - 100 / MAIN_STAGES.length)}%`
               : '0%',
           }}
         />

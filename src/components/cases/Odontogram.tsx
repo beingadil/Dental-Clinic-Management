@@ -227,11 +227,6 @@ function createArch(ids: ToothId[], arch: Arch): Tooth[] {
   });
 }
 
-/** Width of the notation strips' viewBox. `getCTM()` reports tooth centres in
- *  the library chart's PIXEL space (it includes the viewBox scale), so measured
- *  x values are divided into strip units by this ratio. */
-const NUMBER_STRIP_WIDTH = 900;
-
 const INITIAL_TEETH: Tooth[] = [
   ...createArch(UPPER_PANORAMIC_TEETH, "upper"),
   ...createArch(LOWER_PANORAMIC_TEETH, "lower"),
@@ -387,9 +382,12 @@ function Odontogram({
      paint the active notation on its crown — same viewBox, so the overlay
      scales exactly like the chart. */
   const chartWrapRef = useRef<HTMLDivElement>(null);
+  /* x values and `width` are CSS pixels of the rendered chart, so the strip's
+     viewBox is 1:1 with the page and the digits are never stretched. */
   const [numberOverlay, setNumberOverlay] = useState<{
     upper: { id: number; x: number }[];
     lower: { id: number; x: number }[];
+    width: number;
   } | null>(null);
 
   useLayoutEffect(() => {
@@ -405,7 +403,7 @@ function Odontogram({
          x values must be inflated into viewBox units or the numbers drift
          progressively leftwards towards the distal teeth. */
       const libWidth = (libSvg as SVGSVGElement).getBoundingClientRect().width;
-      const pxToViewBox = libWidth > 0 ? NUMBER_STRIP_WIDTH / libWidth : 1;
+      if (libWidth <= 0) return;
       const teeth = [...libSvg.querySelectorAll('g[class^="teeth-"]')].map((g) => {
         const el = g as SVGGraphicsElement;
         const cls = el.getAttribute('class') || '';
@@ -416,11 +414,11 @@ function Odontogram({
         const centre = new DOMPoint(bb.x + bb.width / 2, bb.y + bb.height / 2).matrixTransform(
           el.getCTM() as DOMMatrix,
         );
-        return { id: fdi, x: centre.x * pxToViewBox };
+        return { id: fdi, x: centre.x };
       });
       const upper = teeth.filter((t) => t.id < 30).sort((a, b) => a.x - b.x);
       const lower = teeth.filter((t) => t.id >= 30).sort((a, b) => a.x - b.x);
-      setNumberOverlay({ upper, lower });
+      setNumberOverlay({ upper, lower, width: libWidth });
     } catch {
       // jsdom has no getBBox; the chart works without the overlay in tests.
       setNumberOverlay(null);
@@ -813,7 +811,7 @@ function Odontogram({
             <div ref={chartWrapRef} className="flex flex-col">
               {/* Notation strip — upper arch, sits ABOVE the teeth */}
               {numberOverlay && (
-            <svg viewBox={`0 0 ${NUMBER_STRIP_WIDTH} 22`} preserveAspectRatio="none" className="dsp-number-strip" aria-hidden="true">
+            <svg viewBox={`0 0 ${numberOverlay.width} 22`} preserveAspectRatio="none" className="dsp-number-strip" aria-hidden="true">
                   {numberOverlay.upper.map(({ id, x }) => (
                     <text
                       key={id}
@@ -856,7 +854,7 @@ function Odontogram({
               />
               {/* Notation strip — lower arch, sits BELOW the teeth */}
               {numberOverlay && (
-            <svg viewBox={`0 0 ${NUMBER_STRIP_WIDTH} 22`} preserveAspectRatio="none" className="dsp-number-strip" aria-hidden="true">
+            <svg viewBox={`0 0 ${numberOverlay.width} 22`} preserveAspectRatio="none" className="dsp-number-strip" aria-hidden="true">
                   {numberOverlay.lower.map(({ id, x }) => (
                     <text
                       key={id}
