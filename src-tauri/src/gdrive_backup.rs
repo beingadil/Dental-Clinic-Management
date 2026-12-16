@@ -1,15 +1,20 @@
-//! Google Cloud Storage backups - the sealed Google credential store and the
-//! OAuth device-flow commands.
+//! Google Drive backups - the sealed Google credential store, the OAuth
+//! device-flow commands and the Drive folder/object commands.
 //!
 //! Credentials never cross the IPC boundary: the webview starts the device
 //! flow and receives a user code, while the refresh/access tokens are sealed
 //! with DPAPI in the app data directory - the same custody `jarvis_ai` uses for
-//! the provider keys. `gcs_status` answers presence only.
+//! the provider keys. `gdrive_status` answers presence only.
 //!
 //! The device flow is Google's "TV and limited input device" flow: the user
 //! enters a short code at google.com/device while this module polls the token
 //! endpoint. Access tokens are reused until their expiry (minus a 60 s safety
 //! margin) and refreshed with the sealed refresh token, re-sealing the store.
+//!
+//! The backups live in ONE folder in the user's own Drive ("Dental Solutions
+//! Backups"), created on first use - there is no bucket, project or other
+//! infrastructure for the operator to name. The `drive.file` scope is the
+//! narrowest one that allows it: the app can only see the files it created.
 use serde::{Deserialize, Serialize};
 use std::fs;
 use std::path::PathBuf;
@@ -17,14 +22,17 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use tauri::{AppHandle, Manager};
 
 /// Sealed credentials live beside the database in the OS app-data directory.
-const STORE_FILE: &str = "gcs-credentials.bin";
+const STORE_FILE: &str = "gdrive-credentials.bin";
 /// Magic of a sealed credential file, so a foreign file is never mistaken for
 /// (or unsealed as) credentials.
-const SEALED_MAGIC: &[u8; 4] = b"GCS1";
+const SEALED_MAGIC: &[u8; 4] = b"GDRV";
 const DEVICE_CODE_ENDPOINT: &str = "https://oauth2.googleapis.com/device/code";
 const TOKEN_ENDPOINT: &str = "https://oauth2.googleapis.com/token";
-/// The narrowest scope that can read and write backup objects.
-const STORAGE_SCOPE: &str = "https://www.googleapis.com/auth/devstorage.read_write";
+/// The narrowest Drive scope: files this app created, nothing else in the
+/// user's Drive is visible to it.
+const STORAGE_SCOPE: &str = "https://www.googleapis.com/auth/drive.file";
+/// The one folder every backup goes into; created on first use.
+const BACKUP_FOLDER_NAME: &str = "Dental Solutions Backups";
 const DEVICE_GRANT: &str = "urn:ietf:params:oauth:grant-type:device_code";
 /// Every call to Google is bounded; a hung request must not hang the UI.
 const REQUEST_TIMEOUT: Duration = Duration::from_secs(30);
@@ -38,7 +46,7 @@ const EXPIRY_MARGIN_MS: i64 = 60_000;
 /// stores only what it has, and an older file keeps parsing after a field is
 /// added.
 #[derive(Serialize, Deserialize, Default, Clone)]
-pub struct GcsCredentials {
+pub struct GdriveCredentials {
     #[serde(default)]
     pub client_id: String,
     #[serde(default)]
@@ -52,6 +60,10 @@ pub struct GcsCredentials {
     pub expires_at: Option<i64>,
     #[serde(default)]
     pub email: Option<String>,
+    /// The backup folder, resolved once and reused: every call would
+    /// otherwise spend a Drive request finding it again.
+    #[serde(default)]
+    pub folder_id: Option<String>,
 }
 
 fn store_path(app: &AppHandle) -> Result<PathBuf, String> {
@@ -142,27 +154,27 @@ fn unseal(bytes: &[u8]) -> Result<Vec<u8>, String> {
     Ok(bytes.to_vec())
 }
 
-fn read_credentials(app: &AppHandle) -> GcsCredentials {
+fn read_credentials(app: &AppHandle) -> GdriveCredentials {
     let Ok(path) = store_path(app) else {
-        return GcsCredentials::default();
+        return GdriveCredentials::default();
     };
     let Ok(raw) = fs::read(&path) else {
-        return GcsCredentials::default();
+        return GdriveCredentials::default();
     };
     if !raw.starts_with(SEALED_MAGIC) {
-        return GcsCredentials::default();
+        return GdriveCredentials::default();
     }
     match unseal(&raw[SEALED_MAGIC.len()..]) {
         Ok(plain) => serde_json::from_slice(&plain).unwrap_or_default(),
         // Not readable for this user (copied file, other account): the
         // credentials are gone, and the next write replaces the file.
-        Err(_) => GcsCredentials::default(),
+        Err(_) => GdriveCredentials::default(),
     }
 }
 
 /// Replaces the credential file atomically: a crash mid-write must never
 /// leave a half-written file that no sign-in could unseal.
-fn write_credentials(app: &AppHandle, credentials: &GcsCredentials) -> Result<(), String> {
+fn write_credentials(app: &AppHandle, credentials: &GdriveCredentials) -> Result<(), String> {
     let path = store_path(app)?;
     let tmp = path.with_extension("bin.tmp");
     let body = serde_json::to_vec(credentials)
@@ -343,11 +355,11 @@ fn google_http_error(status: u16, body: &str) -> String {
     }
 }
 
-// ---- GCS object API (pure helpers) ----
+// ---- Drive API (pure helpers) ----
 
-/// The JSON API host. Bucket names are DNS-safe, so the bucket is never
-/// percent-encoded; only the object name goes through `path_encode`.
-const GCS_API: &str = "https://storage.googleapis.com";
+/// The Drive v3 JSON API host, and the separate upload host.
+const DRIVE_API: &str = "https://www.googleapis.com/drive/v3";
+const DRIVE_UPLOAD: &str = "https://www.googleapis.com/upload/drive/v3";
 
 /// Percent-encoding for one URL path segment (RFC 3986 unreserved set only).
 ///
@@ -366,59 +378,61 @@ fn path_encode(value: &str) -> String {
     out
 }
 
-/// The JSON API URL of one object (without `?alt=media`).
-fn object_url(bucket: &str, object: &str) -> String {
+/// The URL of one Drive file's metadata or media (without `?alt=media`).
+fn file_url(file_id: &str) -> String {
+    format!("{DRIVE_API}/files/{}", path_encode(file_id.trim()))
+}
+
+/// Finds the backup folder: by name, folder type, and not in the trash.
+fn folder_query() -> String {
     format!(
-        "{GCS_API}/storage/v1/b/{}/o/{}",
-        bucket.trim(),
-        path_encode(object.trim())
+        "name = '{}' and mimeType = 'application/vnd.google-apps.folder' and trashed = false",
+        BACKUP_FOLDER_NAME
     )
 }
 
-/// A bucket name is one DNS-style label: reject the empty field and any
-/// traversal before a request is built.
-fn validate_bucket(bucket: &str) -> Result<&str, String> {
-    let bucket = bucket.trim();
-    if bucket.is_empty() {
-        return Err("Enter the Google Cloud Storage bucket name first.".into());
-    }
-    if bucket.contains('/')
-        || bucket.contains('\\')
-        || bucket.split('.').any(|segment| segment == "..")
-    {
-        return Err("That bucket name is not valid.".into());
-    }
-    Ok(bucket)
+/// Lists this app's backups inside `folder_id`, newest first.
+fn list_query(folder_id: &str) -> String {
+    format!(
+        "'{}' in parents and trashed = false and name contains '.dentalbackup'",
+        folder_id.trim()
+    )
 }
 
-fn validate_object(object: &str) -> Result<&str, String> {
-    let object = object.trim();
-    if object.is_empty() {
-        return Err("The backup object name is missing.".into());
+/// The backup's file name is a display label, not a path: reject the empty
+/// name and anything that would read as a path before a request is built.
+fn validate_file_name(name: &str) -> Result<&str, String> {
+    let name = name.trim();
+    if name.is_empty() {
+        return Err("The backup file name is missing.".into());
     }
-    if object.split(['/', '\\']).any(|segment| segment == "..") {
-        return Err("The object name must not contain a '..' segment.".into());
+    if name.contains('/') || name.contains('\\') || name.split('.').any(|segment| segment == "..") {
+        return Err("That backup file name is not valid.".into());
     }
-    Ok(object)
+    Ok(name)
 }
 
-/// A non-2xx GCS answer, in words an operator can act on. The raw JSON body
+/// The id of one Drive item, as the webview sent it: ids are opaque tokens,
+/// never paths, so only emptiness and length are checked.
+fn validate_file_id(id: &str) -> Result<&str, String> {
+    let id = id.trim();
+    if id.is_empty() || id.len() > 256 || !id.chars().all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_')) {
+        return Err("That is not a Google Drive backup id.".into());
+    }
+    Ok(id)
+}
+
+/// A non-2xx Drive answer, in words an operator can act on. The raw JSON body
 /// is never surfaced.
-fn gcs_http_error(status: u16) -> String {
+fn drive_http_error(status: u16) -> String {
     match status {
-        400 => "Google Cloud Storage did not understand the request (400).".into(),
+        400 => "Google Drive did not understand the request (400).".into(),
         401 => "The Google sign-in expired. Connect the Google account again (401).".into(),
-        403 => "This Google account is not allowed to use the bucket (403).".into(),
-        404 => "The bucket does not exist or this account cannot see it (404).".into(),
-        409 => "Google Cloud Storage is busy with another change. Try again (409).".into(),
-        429 => {
-            "Google Cloud Storage is rate-limiting the requests. Try again in a minute (429)."
-                .into()
-        }
-        500..=599 => {
-            format!("Google Cloud Storage is having trouble (HTTP {status}). Try again later.")
-        }
-        _ => format!("Google Cloud Storage refused the request (HTTP {status})."),
+        403 => "This Google account is not allowed to use Drive (403).".into(),
+        404 => "The backup is no longer in Google Drive (404).".into(),
+        429 => "Google Drive is rate-limiting the requests. Try again in a minute (429).".into(),
+        500..=599 => format!("Google Drive is having trouble (HTTP {status}). Try again later."),
+        _ => format!("Google Drive refused the request (HTTP {status})."),
     }
 }
 
@@ -435,7 +449,7 @@ pub struct DeviceCode {
 }
 
 #[tauri::command]
-pub async fn gcs_connect_start(client_id: String) -> Result<DeviceCode, String> {
+pub async fn gdrive_connect_start(client_id: String) -> Result<DeviceCode, String> {
     let client_id = client_id.trim();
     if client_id.is_empty() || client_id.len() > 512 {
         return Err("Enter the Google OAuth client id first.".into());
@@ -482,7 +496,7 @@ pub struct ConnectPoll {
 }
 
 #[tauri::command]
-pub async fn gcs_connect_poll(
+pub async fn gdrive_connect_poll(
     app: AppHandle,
     client_id: String,
     client_secret: Option<String>,
@@ -525,24 +539,24 @@ pub async fn gcs_connect_poll(
 }
 
 #[derive(Serialize)]
-pub struct GcsStatus {
+pub struct GdriveStatus {
     connected: bool,
 }
 
 /// Presence only - the webview never receives a token or an email.
 #[tauri::command]
-pub fn gcs_status(app: AppHandle) -> Result<GcsStatus, String> {
+pub fn gdrive_status(app: AppHandle) -> Result<GdriveStatus, String> {
     let credentials = read_credentials(&app);
     let connected = credentials
         .refresh_token
         .as_deref()
         .map(|token| !token.trim().is_empty())
         .unwrap_or(false);
-    Ok(GcsStatus { connected })
+    Ok(GdriveStatus { connected })
 }
 
 #[tauri::command]
-pub fn gcs_disconnect(app: AppHandle) -> Result<(), String> {
+pub fn gdrive_disconnect(app: AppHandle) -> Result<(), String> {
     let path = store_path(&app)?;
     match fs::remove_file(&path) {
         Ok(()) => Ok(()),
@@ -551,10 +565,10 @@ pub fn gcs_disconnect(app: AppHandle) -> Result<(), String> {
     }
 }
 
-/// A valid access token for the GCS JSON API.
+/// A valid access token for the Google APIs.
 ///
 /// Reuses the cached token while it is inside its lifetime, otherwise trades
-/// the sealed refresh token for a new one and re-seals the store. The GCS
+/// the sealed refresh token for a new one and re-seals the store. The Drive
 /// object commands call this; nothing in the webview ever sees the token.
 pub(crate) async fn access_token(app: &AppHandle) -> Result<String, String> {
     let mut credentials = read_credentials(app);
@@ -568,7 +582,7 @@ pub(crate) async fn access_token(app: &AppHandle) -> Result<String, String> {
         .refresh_token
         .clone()
         .filter(|token| !token.trim().is_empty())
-        .ok_or_else(|| "Not connected to Google Cloud Storage.".to_string())?;
+        .ok_or_else(|| "Not connected to Google Drive.".to_string())?;
     if credentials.client_id.is_empty() {
         return Err("The Google OAuth client id is missing.".into());
     }
@@ -585,7 +599,24 @@ pub(crate) async fn access_token(app: &AppHandle) -> Result<String, String> {
         .await
         .map_err(|e| format!("Cannot reach Google: {e}"))?;
     let body = response.text().await.unwrap_or_default();
-    let token = parse_token_response(&body)?;
+    let token = match parse_token_response(&body) {
+        Ok(token) => token,
+        Err(err) => {
+            /* `invalid_grant` means the refresh token is dead (revoked, or
+               expired by Google). Keeping it would leave the card saying
+               "Connected" while every action fails, so the store is cleared
+               and the UI asks for a fresh sign-in. A transient error (network,
+               rate limit) keeps the token for the next attempt. */
+            if body.contains("invalid_grant") {
+                let mut cleared = credentials.clone();
+                cleared.refresh_token = None;
+                cleared.access_token = None;
+                cleared.expires_at = None;
+                let _ = write_credentials(app, &cleared);
+            }
+            return Err(err);
+        }
+    };
     credentials.access_token = Some(token.access_token.clone());
     credentials.expires_at = Some(expiry_from(now_ms(), token.expires_in));
     if let Some(refresh_token) = token.refresh_token {
@@ -595,107 +626,141 @@ pub(crate) async fn access_token(app: &AppHandle) -> Result<String, String> {
     Ok(token.access_token)
 }
 
-// ---- GCS object commands ----
-
-/// Bucket reachability for the Settings card.
-#[derive(Serialize)]
-pub struct BucketCheck {
-    ok: bool,
-    message: String,
+/// Drops the cached access token after Google refused it (401).
+///
+/// The refresh token stays: the next call refreshes. Without this a rejected
+/// token sat in the store until its expiry, so every action in that window
+/// failed with the same 401 and nothing ever asked for a new one.
+fn forget_access_token(app: &AppHandle) {
+    let mut credentials = read_credentials(app);
+    if credentials.access_token.is_none() {
+        return;
+    }
+    credentials.access_token = None;
+    credentials.expires_at = None;
+    let _ = write_credentials(app, &credentials);
 }
 
-#[tauri::command]
-pub async fn gcs_check_bucket(app: AppHandle, bucket: String) -> Result<BucketCheck, String> {
-    let bucket = validate_bucket(&bucket)?;
-    let token = access_token(&app).await?;
-    let client = http_client()?;
+// ---- Drive folder and files ----
+
+/// One backup file in the Drive folder.
+#[derive(Serialize)]
+pub struct CloudFile {
+    id: String,
+    name: String,
+    size: u64,
+    updated: String,
+}
+
+#[derive(Serialize)]
+pub struct CloudFileList {
+    files: Vec<CloudFile>,
+}
+
+#[derive(Serialize)]
+pub struct DriveFolder {
+    id: String,
+    name: String,
+}
+
+/// Finds the backup folder, creating it on first use. Shared by every file
+/// command so they all act inside the SAME folder.
+///
+/// The id is cached in the sealed store once found: it changes only if the
+/// user deletes the folder (then the cached id 404s and it is resolved again).
+async fn resolve_folder(app: &AppHandle, client: &reqwest::Client, token: &str) -> Result<String, String> {
+    let cached = read_credentials(app).folder_id.filter(|id| !id.trim().is_empty());
+    if let Some(id) = cached {
+        return Ok(id);
+    }
     let response = client
-        .get(format!("{GCS_API}/storage/v1/b/{bucket}"))
-        .bearer_auth(&token)
+        .get(format!(
+            "{DRIVE_API}/files?fields=files(id)&q={}",
+            form_encode(&folder_query())
+        ))
+        .bearer_auth(token)
         .send()
         .await
-        .map_err(|e| format!("Cannot reach Google Cloud Storage: {e}"))?;
+        .map_err(|e| format!("Cannot reach Google Drive: {e}"))?;
     let status = response.status().as_u16();
-    if (200..300).contains(&status) {
-        return Ok(BucketCheck {
-            ok: true,
-            message: "The bucket is reachable.".into(),
-        });
+    if status == 401 {
+        forget_access_token(app);
     }
-    Ok(BucketCheck {
-        ok: false,
-        message: gcs_http_error(status),
+    if !(200..300).contains(&status) {
+        return Err(drive_http_error(status));
+    }
+    let body = response.text().await.unwrap_or_default();
+    let value: serde_json::Value =
+        serde_json::from_str(&body).unwrap_or(serde_json::Value::Null);
+    if let Some(id) = value["files"]
+        .as_array()
+        .and_then(|files| files.first())
+        .and_then(|file| file["id"].as_str())
+    {
+        let mut credentials = read_credentials(app);
+        credentials.folder_id = Some(id.to_string());
+        let _ = write_credentials(app, &credentials);
+        return Ok(id.to_string());
+    }
+
+    let response = client
+        .post(format!("{DRIVE_API}/files?fields=id"))
+        .bearer_auth(token)
+        .json(&serde_json::json!({
+            "name": BACKUP_FOLDER_NAME,
+            "mimeType": "application/vnd.google-apps.folder",
+        }))
+        .send()
+        .await
+        .map_err(|e| format!("Cannot reach Google Drive: {e}"))?;
+    let status = response.status().as_u16();
+    if status == 401 {
+        forget_access_token(app);
+    }
+    if !(200..300).contains(&status) {
+        return Err(drive_http_error(status));
+    }
+    let body = response.text().await.unwrap_or_default();
+    let value: serde_json::Value =
+        serde_json::from_str(&body).unwrap_or(serde_json::Value::Null);
+    let id = value["id"]
+        .as_str()
+        .map(str::to_string)
+        .ok_or_else(|| "Google Drive did not return the backup folder.".to_string())?;
+    let mut credentials = read_credentials(app);
+    credentials.folder_id = Some(id.clone());
+    let _ = write_credentials(app, &credentials);
+    Ok(id)
+}
+
+/// Ensures the backup folder exists and reports it (the Settings card).
+#[tauri::command]
+pub async fn gdrive_ensure_folder(app: AppHandle) -> Result<DriveFolder, String> {
+    let token = access_token(&app).await?;
+    let client = http_client()?;
+    let id = resolve_folder(&app, &client, &token).await?;
+    Ok(DriveFolder {
+        id,
+        name: BACKUP_FOLDER_NAME.to_string(),
     })
 }
 
-/// Nearest multi-region to the lab. A bucket's location cannot be changed
-/// later, so this is a deliberate one-line decision, not a default.
-const BUCKET_LOCATION: &str = "ASIA";
-
 #[derive(Serialize)]
-pub struct BucketCreation {
-    created: bool,
-}
-
-/// Creates the backup bucket in the operator's Google Cloud project.
-///
-/// `created: false` means the bucket already existed (HTTP 409) - a success
-/// for the caller, which follows this with a reachability check.
-#[tauri::command]
-pub async fn gcs_create_bucket(
-    app: AppHandle,
-    bucket: String,
-    project: String,
-) -> Result<BucketCreation, String> {
-    let bucket = validate_bucket(&bucket)?;
-    let project = project.trim();
-    if project.is_empty()
-        || !project
-            .chars()
-            .all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | ':' | '.'))
-    {
-        return Err("Enter the Google Cloud project id (letters, digits, dashes).".into());
-    }
-    let token = access_token(&app).await?;
-    let client = http_client()?;
-    let body = serde_json::json!({ "name": bucket, "location": BUCKET_LOCATION });
-    let response = client
-        .post(format!(
-            "{GCS_API}/storage/v1/b?project={}",
-            form_encode(project)
-        ))
-        .bearer_auth(&token)
-        .json(&body)
-        .send()
-        .await
-        .map_err(|e| format!("Cannot reach Google Cloud Storage: {e}"))?;
-    let status = response.status().as_u16();
-    if status == 409 {
-        return Ok(BucketCreation { created: false });
-    }
-    if !(200..300).contains(&status) {
-        return Err(gcs_http_error(status));
-    }
-    Ok(BucketCreation { created: true })
-}
-
-#[derive(Serialize)]
-pub struct UploadedObject {
+pub struct UploadedFile {
+    id: String,
     name: String,
     size: u64,
 }
 
 /// Uploads the already-sealed `.dentalbackup` bytes (base64 from the webview)
-/// as a media object: what leaves the machine is ciphertext only.
+/// into the backup folder: what leaves the machine is ciphertext only.
 #[tauri::command]
-pub async fn gcs_upload(
+pub async fn gdrive_upload(
     app: AppHandle,
-    bucket: String,
-    object: String,
+    name: String,
     bytes_b64: String,
-) -> Result<UploadedObject, String> {
-    let bucket = validate_bucket(&bucket)?;
-    let object = validate_object(&object)?;
+) -> Result<UploadedFile, String> {
+    let name = validate_file_name(&name)?;
     let bytes = crate::base64_decode(&bytes_b64)?;
     if bytes.is_empty() {
         return Err("The backup is empty; nothing was uploaded.".into());
@@ -703,27 +768,49 @@ pub async fn gcs_upload(
     let size = bytes.len() as u64;
     let token = access_token(&app).await?;
     let client = http_client()?;
-    let url = format!(
-        "{GCS_API}/upload/storage/v1/b/{bucket}/o?uploadType=media&name={}",
-        path_encode(object)
+    let folder = resolve_folder(&app, &client, &token).await?;
+
+    /* multipart/related: the file's metadata, then its bytes. Drive's media
+       upload takes no metadata, so a plain POST could not say which folder
+       the file belongs in. */
+    let boundary = format!("dsw{}", now_ms());
+    let metadata = serde_json::json!({ "name": name, "parents": [folder] });
+    let mut body: Vec<u8> = Vec::with_capacity(bytes.len() + 512);
+    body.extend_from_slice(
+        format!(
+            "--{boundary}\r\nContent-Type: application/json; charset=UTF-8\r\n\r\n{metadata}\r\n"
+        )
+        .as_bytes(),
     );
+    body.extend_from_slice(
+        format!("--{boundary}\r\nContent-Type: application/octet-stream\r\n\r\n").as_bytes(),
+    );
+    body.extend_from_slice(&bytes);
+    body.extend_from_slice(format!("\r\n--{boundary}--").as_bytes());
+
     let response = client
-        .post(&url)
+        .post(format!(
+            "{DRIVE_UPLOAD}/files?uploadType=multipart&fields=id,name,size"
+        ))
         .bearer_auth(&token)
-        .header("Content-Type", "application/octet-stream")
-        .body(bytes)
+        .header(
+            "Content-Type",
+            format!("multipart/related; boundary={boundary}"),
+        )
+        .body(body)
         .send()
         .await
-        .map_err(|e| format!("Cannot reach Google Cloud Storage: {e}"))?;
+        .map_err(|e| format!("Cannot reach Google Drive: {e}"))?;
     let status = response.status().as_u16();
     if !(200..300).contains(&status) {
-        return Err(gcs_http_error(status));
+        return Err(drive_http_error(status));
     }
     let body = response.text().await.unwrap_or_default();
     let value: serde_json::Value =
         serde_json::from_str(&body).unwrap_or(serde_json::Value::Null);
-    Ok(UploadedObject {
-        name: value["name"].as_str().unwrap_or(object).to_string(),
+    Ok(UploadedFile {
+        id: value["id"].as_str().unwrap_or_default().to_string(),
+        name: value["name"].as_str().unwrap_or(name).to_string(),
         size: value["size"]
             .as_str()
             .and_then(|s| s.parse().ok())
@@ -731,120 +818,98 @@ pub async fn gcs_upload(
     })
 }
 
-#[derive(Serialize)]
-pub struct CloudObject {
-    name: String,
-    size: u64,
-    updated: String,
-}
-
-#[derive(Serialize)]
-pub struct CloudObjectList {
-    objects: Vec<CloudObject>,
-}
-
+/// The backup files in the folder, newest first.
 #[tauri::command]
-pub async fn gcs_list(
-    app: AppHandle,
-    bucket: String,
-    prefix: Option<String>,
-) -> Result<CloudObjectList, String> {
-    let bucket = validate_bucket(&bucket)?;
-    let prefix = prefix.unwrap_or_default();
-    let prefix = prefix.trim();
-    if prefix.split('/').any(|segment| segment == "..") {
-        return Err("The prefix must not contain a '..' segment.".into());
-    }
+pub async fn gdrive_list(app: AppHandle) -> Result<CloudFileList, String> {
     let token = access_token(&app).await?;
     let client = http_client()?;
-    let mut url = format!("{GCS_API}/storage/v1/b/{bucket}/o");
-    if !prefix.is_empty() {
-        url.push_str(&format!("?prefix={}", form_encode(prefix)));
-    }
+    let folder = resolve_folder(&app, &client, &token).await?;
     let response = client
-        .get(&url)
+        .get(format!(
+            "{DRIVE_API}/files?fields=files(id,name,size,modifiedTime)&orderBy=modifiedTime%20desc&pageSize=50&q={}",
+            form_encode(&list_query(&folder))
+        ))
         .bearer_auth(&token)
         .send()
         .await
-        .map_err(|e| format!("Cannot reach Google Cloud Storage: {e}"))?;
+        .map_err(|e| format!("Cannot reach Google Drive: {e}"))?;
     let status = response.status().as_u16();
     if !(200..300).contains(&status) {
-        return Err(gcs_http_error(status));
+        return Err(drive_http_error(status));
     }
     let body = response.text().await.unwrap_or_default();
     let value: serde_json::Value =
         serde_json::from_str(&body).unwrap_or(serde_json::Value::Null);
-    let objects = value["items"]
+    let files = value["files"]
         .as_array()
-        .map(|items| {
-            items
+        .map(|files| {
+            files
                 .iter()
-                .map(|item| CloudObject {
-                    name: item["name"].as_str().unwrap_or_default().to_string(),
-                    size: item["size"]
+                .map(|file| CloudFile {
+                    id: file["id"].as_str().unwrap_or_default().to_string(),
+                    name: file["name"].as_str().unwrap_or_default().to_string(),
+                    size: file["size"]
                         .as_str()
                         .and_then(|s| s.parse().ok())
                         .unwrap_or(0),
-                    updated: item["updated"].as_str().unwrap_or_default().to_string(),
+                    updated: file["modifiedTime"].as_str().unwrap_or_default().to_string(),
                 })
                 .collect()
         })
         .unwrap_or_default();
-    Ok(CloudObjectList { objects })
+    Ok(CloudFileList { files })
 }
 
 #[derive(Serialize)]
-pub struct DownloadedObject {
+pub struct DownloadedFile {
     bytes_b64: String,
 }
 
 #[tauri::command]
-pub async fn gcs_download(
-    app: AppHandle,
-    bucket: String,
-    object: String,
-) -> Result<DownloadedObject, String> {
-    let bucket = validate_bucket(&bucket)?;
-    let object = validate_object(&object)?;
+pub async fn gdrive_download(app: AppHandle, file_id: String) -> Result<DownloadedFile, String> {
+    let file_id = validate_file_id(&file_id)?;
     let token = access_token(&app).await?;
     let client = http_client()?;
     let response = client
-        .get(format!("{}?alt=media", object_url(bucket, object)))
+        .get(format!("{}?alt=media", file_url(file_id)))
         .bearer_auth(&token)
         .send()
         .await
-        .map_err(|e| format!("Cannot reach Google Cloud Storage: {e}"))?;
+        .map_err(|e| format!("Cannot reach Google Drive: {e}"))?;
     let status = response.status().as_u16();
+    if status == 401 {
+        forget_access_token(&app);
+    }
     if !(200..300).contains(&status) {
-        return Err(gcs_http_error(status));
+        return Err(drive_http_error(status));
     }
     let bytes = response
         .bytes()
         .await
-        .map_err(|e| format!("Cannot read the backup from Google Cloud Storage: {e}"))?;
-    Ok(DownloadedObject {
+        .map_err(|e| format!("Cannot read the backup from Google Drive: {e}"))?;
+    Ok(DownloadedFile {
         bytes_b64: crate::base64_encode(&bytes),
     })
 }
 
 #[tauri::command]
-pub async fn gcs_delete(app: AppHandle, bucket: String, object: String) -> Result<(), String> {
-    let bucket = validate_bucket(&bucket)?;
-    let object = validate_object(&object)?;
+pub async fn gdrive_delete(app: AppHandle, file_id: String) -> Result<(), String> {
+    let file_id = validate_file_id(&file_id)?;
     let token = access_token(&app).await?;
     let client = http_client()?;
     let response = client
-        .delete(object_url(bucket, object))
+        .delete(file_url(file_id))
         .bearer_auth(&token)
         .send()
         .await
-        .map_err(|e| format!("Cannot reach Google Cloud Storage: {e}"))?;
+        .map_err(|e| format!("Cannot reach Google Drive: {e}"))?;
     let status = response.status().as_u16();
     if !(200..300).contains(&status) {
-        return Err(gcs_http_error(status));
+        return Err(drive_http_error(status));
     }
     Ok(())
 }
+
 
 #[cfg(test)]
 mod tests {
@@ -856,9 +921,8 @@ mod tests {
         assert!(form.contains("client_id=abc.apps.googleusercontent.com"));
         // The plan's shorthand `scope=devstorage.read_write` cannot appear
         // literally: the real request carries the full scope URL, form-encoded.
-        assert!(form.contains(
-            "scope=https%3A%2F%2Fwww.googleapis.com%2Fauth%2Fdevstorage.read_write"
-        ));
+        // drive.file: only the files this app creates are visible to it.
+        assert!(form.contains("scope=https%3A%2F%2Fwww.googleapis.com%2Fauth%2Fdrive.file"));
     }
 
     #[test]
@@ -898,20 +962,33 @@ mod tests {
     }
 
     #[test]
-    fn an_object_name_is_encoded_for_the_url() {
+    fn a_file_id_is_one_encoded_path_segment() {
         assert_eq!(
-            object_url("my-bucket", "dental-backups/a b/c.dentalbackup"),
-            "https://storage.googleapis.com/storage/v1/b/my-bucket/o/dental-backups%2Fa%20b%2Fc.dentalbackup"
+            file_url("1AbC_d-ef"),
+            "https://www.googleapis.com/drive/v3/files/1AbC_d-ef"
         );
+        // Ids are opaque tokens, never paths: a traversal is refused.
+        assert!(validate_file_id("../../secrets").is_err());
+        assert!(validate_file_id("").is_err());
     }
 
     #[test]
-    fn a_missing_bucket_reads_as_a_missing_bucket() {
-        let message = gcs_http_error(404);
-        assert_eq!(
-            message,
-            "The bucket does not exist or this account cannot see it (404)."
-        );
+    fn the_folder_and_list_queries_stay_inside_our_own_files() {
+        let folder = folder_query();
+        assert!(folder.contains("Dental Solutions Backups"));
+        assert!(folder.contains("application/vnd.google-apps.folder"));
+        assert!(folder.contains("trashed = false"));
+        // The listing is scoped to the folder, so another app's files in the
+        // same Drive can never appear in the restore list.
+        let list = list_query("folder-1");
+        assert!(list.contains("'folder-1' in parents"));
+        assert!(list.contains(".dentalbackup"));
+    }
+
+    #[test]
+    fn a_missing_backup_reads_as_missing() {
+        let message = drive_http_error(404);
+        assert_eq!(message, "The backup is no longer in Google Drive (404).");
         // Never the raw JSON error body.
         assert!(!message.contains('{'));
     }

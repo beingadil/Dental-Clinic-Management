@@ -25,7 +25,6 @@ import {
 } from '../../services/backupScheduler';
 import {
   connectGoogle,
-  createBucketIfMissing,
   disconnectGoogle,
   downloadCloudBackup,
   isCloudConnected,
@@ -57,13 +56,14 @@ import {
   Cloud,
 } from 'lucide-react';
 
-/** `dental-backups/<device>/<stamp>.dentalbackup` -> `<device>`. */
+/** `<device>_<stamp>.dentalbackup` -> `<device>`. */
 function cloudDeviceOf(name: string): string {
-  const segments = name.split('/');
-  return segments.length >= 3 && segments[1] ? segments[1] : 'device';
+  const stem = name.replace(/\.dentalbackup$/i, '');
+  const at = stem.indexOf('_');
+  return at > 0 ? stem.slice(0, at) : 'device';
 }
 
-/** GCS `updated` is an ISO time (a numeric epoch is accepted too). */
+/** Drive `modifiedTime` is an ISO time (a numeric epoch is accepted too). */
 function cloudBackupWhen(updated: string): string {
   const raw = (updated ?? '').trim();
   const ms = /^\d+$/.test(raw) ? Number(raw) : Date.parse(raw);
@@ -335,7 +335,7 @@ export const BackupTab: React.FC<{
       await disconnectGoogle();
       setCloudConnected(false);
       setConnectPrompt(null);
-      setBackupMessage({ type: 'success', text: 'Google Cloud Storage disconnected on this machine.' });
+      setBackupMessage({ type: 'success', text: 'Google Drive disconnected on this machine.' });
     } catch (err) {
       setBackupMessage({ type: 'error', text: `Could not disconnect Google: ${cloudErrorText(err)}` });
     } finally {
@@ -345,18 +345,6 @@ export const BackupTab: React.FC<{
 
   const handleToggleAutoUpload = () => {
     saveCloudField({ autoUpload: !cloudConfig.autoUpload });
-  };
-
-  const handleCreateBucket = async () => {
-    setCloudBusy('bucket');
-    try {
-      const result = await createBucketIfMissing();
-      setBackupMessage({ type: result.ok ? 'success' : 'error', text: result.detail });
-    } catch (err) {
-      setBackupMessage({ type: 'error', text: `Could not prepare the bucket: ${cloudErrorText(err)}` });
-    } finally {
-      setCloudBusy(null);
-    }
   };
 
   const handleUploadNow = async () => {
@@ -393,7 +381,7 @@ export const BackupTab: React.FC<{
     setCloudBusy('download');
     setCloudRestoreName(object.name);
     try {
-      const text = await downloadCloudBackup(object.name);
+      const text = await downloadCloudBackup(object.id);
       // The same entry point as a picked file: validation, password prompt,
       // safety copy and undo all stay exactly as they are.
       await handleSelectRestoreFile(new File([text], object.name, { type: 'application/json' }));
@@ -832,9 +820,10 @@ export const BackupTab: React.FC<{
         </div>
       )}
 
-      {/* CLOUD BACKUP - the sealed package leaves for the operator's own bucket.
-          Credentials never reach this page: Rust seals them, and the card only
-          shows whether a connection exists. */}
+      {/* CLOUD BACKUP - the sealed package leaves for one folder in the
+          operator's own Google Drive, created on first use. Credentials never
+          reach this page: Rust seals them, and the card only shows whether a
+          connection exists. */}
       <div className="space-y-4 border-t border-ds-line pt-5">
         <div className="flex items-center justify-between gap-2 flex-wrap">
           <button
@@ -845,7 +834,7 @@ export const BackupTab: React.FC<{
             className="flex items-center gap-2 cursor-pointer"
           >
             <Cloud className="w-4 h-4 text-indigo-600" />
-            <h3 className="text-xl font-black tracking-tight text-ds-ink">Google Cloud Storage</h3>
+            <h3 className="text-xl font-black tracking-tight text-ds-ink">Google Drive</h3>
             <ChevronDown
               className={`w-4 h-4 text-ds-muted transition-transform duration-200 ${cloudOpen ? 'rotate-180' : ''}`}
               aria-hidden
@@ -872,43 +861,10 @@ export const BackupTab: React.FC<{
           className="text-xs text-slate-600"
           title="Another laptop signed into the same Google account can restore it. Only the encrypted package is uploaded; the Google tokens stay in the desktop backend."
         >
-          Uploads the sealed backup to your own bucket. Only the encrypted package leaves this machine.
+          Uploads the sealed backup to one folder in your Drive, created automatically. Only the encrypted package leaves this machine.
         </p>
 
         <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-          <label className="block">
-            <span className="block text-[10px] font-bold uppercase tracking-wide text-slate-500 mb-1">Bucket name</span>
-            <input
-              value={cloudConfig.bucket}
-              onChange={(e) => setCloudConfig((c) => ({ ...c, bucket: e.target.value }))}
-              onBlur={() => saveCloudField({ bucket: cloudConfig.bucket })}
-              placeholder="my-clinic-backups"
-              className="set-input"
-            />
-            <button
-              type="button"
-              onClick={() => void handleCreateBucket()}
-              disabled={cloudBusy === 'bucket'}
-              className="mt-1.5 text-[11px] font-bold text-indigo-600 hover:text-indigo-800 disabled:opacity-50 cursor-pointer"
-            >
-              {cloudBusy === 'bucket' ? 'Checking the bucket…' : 'Create the bucket if it does not exist'}
-            </button>
-          </label>
-          <label className="block">
-            <span className="block text-[10px] font-bold uppercase tracking-wide text-slate-500 mb-1">
-              Google Cloud project id
-            </span>
-            <input
-              value={cloudConfig.projectId}
-              onChange={(e) => setCloudConfig((c) => ({ ...c, projectId: e.target.value }))}
-              onBlur={() => saveCloudField({ projectId: cloudConfig.projectId })}
-              placeholder="my-lab-project"
-              className="set-input"
-            />
-            <span className="block mt-1 text-[10px] text-slate-500">
-              Only needed to create the bucket - it is the project the bucket will belong to.
-            </span>
-          </label>
           {!CLOUD_CLIENT_CONFIGURED && (
             <>
               <label className="block">

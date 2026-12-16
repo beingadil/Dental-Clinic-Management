@@ -11,16 +11,19 @@
 import { describe, it, expect, afterEach, beforeEach, vi } from 'vitest';
 import { render, screen, cleanup, fireEvent, waitFor } from '@testing-library/react';
 
-/* Two objects, newest first, exactly as listCloudBackups promises them. The
-   device is part of the object path, so the UI has to read it from there. */
+/* Two files, newest first, exactly as listCloudBackups promises them. The
+   device is the prefix of the file name, so the UI has to read it from there;
+   the id is what download and delete address. */
 const CLOUD_BACKUPS = vi.hoisted(() => [
   {
-    name: 'dental-backups/workshop-pc/2026-12-12T18-04-05Z.dentalbackup',
+    id: 'drive-file-1',
+    name: 'workshop-pc_2026-12-12T18-04-05.000Z.dentalbackup',
     size: 2048,
     updated: '2026-12-12T18:04:05Z',
   },
   {
-    name: 'dental-backups/reception-pc/2026-12-11T09-00-00Z.dentalbackup',
+    id: 'drive-file-2',
+    name: 'reception-pc_2026-12-11T09-00-00.000Z.dentalbackup',
     size: 1024,
     updated: '2026-12-11T09:00:00Z',
   },
@@ -182,7 +185,7 @@ describe('the cloud backup card', () => {
 
     fireEvent.click(screen.getAllByText('Restore this backup')[0]);
 
-    await waitFor(() => expect(cloud.download).toHaveBeenCalledWith(CLOUD_BACKUPS[0].name));
+    await waitFor(() => expect(cloud.download).toHaveBeenCalledWith(CLOUD_BACKUPS[0].id));
     // The restore selection receives a File named after the object...
     expect(fileNames).toEqual([CLOUD_BACKUPS[0].name]);
     // ...carrying the downloaded text into the existing pipeline.

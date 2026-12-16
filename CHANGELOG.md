@@ -1,3 +1,25 @@
+## [2.46.0] - 2026-12-16
+
+### Changed
+- **Cloud backup now uses Google Drive, not a Cloud Storage bucket.** There is
+  nothing to name: the app creates one folder ("Dental Solutions Backups") in
+  the signed-in account's Drive on first use and keeps every backup there, so
+  another laptop on the same account restores from the same list. The
+  `drive.file` scope means the app sees only files it created.
+- **The Database & Backup page is foldable**: Backup, Restore and Google Drive
+  are disclosures, both restore sources are equal buttons, and the
+  diagnostics sit collapsed at the end.
+- **The SQL dump export/import is gone** - `.dentalbackup` (and its Drive copy)
+  is the only backup format.
+
+### Fixed
+- A rejected Google access token is dropped instead of being retried until it
+  expires, and a revoked refresh token clears the connection so the page asks
+  for a fresh sign-in instead of claiming it is still connected.
+- The backup folder id is remembered, so a backup no longer spends a Drive
+  request finding the folder each time.
+- Repaired encoding damage in the voice shell and the monthly statement text.
+
 ## [2.45.0] - 2026-12-12
 
 ### Added
