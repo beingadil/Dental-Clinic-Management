@@ -813,7 +813,7 @@ function Odontogram({
             <div ref={chartWrapRef} className="flex flex-col">
               {/* Notation strip — upper arch, sits ABOVE the teeth */}
               {numberOverlay && (
-                <svg viewBox={`0 0 ${NUMBER_STRIP_WIDTH} 22`} className="dsp-number-strip" aria-hidden="true">
+            <svg viewBox={`0 0 ${NUMBER_STRIP_WIDTH} 22`} preserveAspectRatio="none" className="dsp-number-strip" aria-hidden="true">
                   {numberOverlay.upper.map(({ id, x }) => (
                     <text
                       key={id}
@@ -856,7 +856,7 @@ function Odontogram({
               />
               {/* Notation strip — lower arch, sits BELOW the teeth */}
               {numberOverlay && (
-                <svg viewBox={`0 0 ${NUMBER_STRIP_WIDTH} 22`} className="dsp-number-strip" aria-hidden="true">
+            <svg viewBox={`0 0 ${NUMBER_STRIP_WIDTH} 22`} preserveAspectRatio="none" className="dsp-number-strip" aria-hidden="true">
                   {numberOverlay.lower.map(({ id, x }) => (
                     <text
                       key={id}
