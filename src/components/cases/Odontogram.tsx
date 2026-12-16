@@ -397,6 +397,7 @@ function Odontogram({
     if (!wrap) return;
     const libSvg = wrap.querySelector('.Odontogram svg');
     if (!libSvg) return;
+    const measure = () => {
     try {
       /* getCTM maps to the SVG's viewport space, i.e. CSS pixels with the
          viewBox scale already applied — NOT viewBox user units. The strips
@@ -424,6 +425,24 @@ function Odontogram({
       // jsdom has no getBBox; the chart works without the overlay in tests.
       setNumberOverlay(null);
     }
+    };
+
+    /* Measure now AND whenever the chart's box changes. The modal enters with
+       a scale animation and the rail can collapse: the x-scale is derived from
+       the rendered width, so a width measured mid-animation left every number
+       slightly off its tooth - the reported misalignment - until a remount. */
+    let raf = 0;
+    const schedule = () => {
+      cancelAnimationFrame(raf);
+      raf = requestAnimationFrame(measure);
+    };
+    schedule();
+    const ro = typeof ResizeObserver !== 'undefined' ? new ResizeObserver(schedule) : null;
+    ro?.observe(wrap);
+    return () => {
+      ro?.disconnect();
+      cancelAnimationFrame(raf);
+    };
   }, [chartKey, numbering]);
 
   const activeShadeList = useMemo(() => {
