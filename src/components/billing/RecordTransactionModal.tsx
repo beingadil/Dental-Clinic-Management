@@ -413,23 +413,27 @@ export const RecordTransactionModal: React.FC<RecordTransactionModalProps> = ({
       open
       onClose={onClose}
       label={mode === 'advance' ? 'Record advance deposit' : 'Receive payment'}
-      /* A payment form is a column of decisions, not a register: it reads best
-         at a constrained width even on a wide desktop, so the modal stops at
-         4xl and the body constrains again to 3xl. 96vw keeps small screens. */
-      maxWidth="max-w-[96vw] lg:max-w-4xl"
-      backdropClassName="p-2 sm:p-4 md:p-6"
-      cardClassName="bill-surface max-h-[94vh] flex flex-col"
-      headerClassName="px-6 py-4"
+      /* The recorder is a workspace, not a peek: max-w-full + the viewport
+         box is the app's established page-modal pattern (see DailyReportView). */
+      maxWidth="max-w-full"
+      cardClassName="bill-surface ms-sheet h-[calc(100dvh-1.5rem)] md:h-[calc(100dvh-3rem)] flex flex-col"
+      bodyClassName="flex-1 min-h-0 flex flex-col"
+      headerClassName="px-5 py-4 md:px-8"
       header={
-        <div>
-          <h3 className="text-base font-semibold text-slate-900">
-            {mode === 'advance' ? 'Advance Deposit' : 'Receive Payment'}
-          </h3>
-          <p className="text-xs text-slate-500">
-            {mode === 'advance'
-              ? 'Money held on account for this clinic, drawn down against later invoices.'
-              : 'Money received against one or more open invoices.'}
-          </p>
+        <div className="min-w-0 flex-1">
+          <div className="mx-auto w-full max-w-7xl">
+            <div className="text-[10px] font-bold uppercase tracking-wider text-ink-muted">
+              Billing · {mode === 'advance' ? 'Advance deposit' : 'Payment'}
+            </div>
+            <h3 className="text-lg font-bold tracking-tight text-slate-900">
+              {mode === 'advance' ? 'Advance Deposit' : 'Receive Payment'}
+            </h3>
+            <p className="text-xs text-slate-500">
+              {mode === 'advance'
+                ? 'Money held on account for this clinic, drawn down against later invoices.'
+                : 'Money received against one or more open invoices.'}
+            </p>
+          </div>
         </div>
       }
     >
@@ -450,84 +454,79 @@ export const RecordTransactionModal: React.FC<RecordTransactionModalProps> = ({
           className="flex min-h-0 flex-1 flex-col"
         >
           <div className="min-h-0 flex-1 overflow-y-auto">
-            <div className="mx-auto w-full max-w-3xl space-y-6 px-6 py-5">
+            <div className="mx-auto w-full max-w-7xl px-5 py-5 md:px-8 md:py-6">
 
-              {/* ── 1 · WHAT IS BEING RECEIVED ─────────────────────────────
-                  The two fields typed on EVERY entry: how much, and from whom.
-                  They lead the form; method, date and reference are context
-                  for them, and everything below that is allocation or detail. */}
-              <div className="grid gap-4 sm:grid-cols-[minmax(0,0.9fr)_minmax(0,1.1fr)] sm:items-start">
-                {/* v3 money field: digits in, grouped at rest, right-aligned in
-                    tabular figures so the column of amounts lines up with the
-                    allocation rows further down. */}
-                <Field
-                  id="payment-amount"
-                  label="Amount received"
-                  hint="Whole rupees"
-                  error={amountError}
-                  required
-                >
-                  {(control) => (
-                    <MoneyInput
-                      {...control}
-                      value={amount || null}
-                      onValueChange={(v) => {
-                        setAmount(v);
-                        if (amountError) setAmountError('');
-                        if (allocationError) setAllocationError('');
-                      }}
-                      min={1}
-                      required
-                    />
-                  )}
-                </Field>
-
-                <div className="min-w-0">
-                  <label htmlFor="payment-clinic-picker" className="ds-field-label mb-1.5 block">
-                    Received from
-                    <span className="ds-field-req" aria-hidden="true">*</span>
-                  </label>
-                  {/* A <select> listed every clinic as an <option>, which is fine at
-                      five and unusable at fifty — and the front desk usually knows
-                      the clinic by doctor or city, not the stored name. */}
-                  <ClinicPicker
-                    id="payment-clinic-picker"
-                    clinics={labs}
-                    value={clinicId || null}
-                    onChange={(id) => {
-                      setClinicId(id);
-                      setSelectedInvoiceId('');
-                    }}
-                    tone="indigo"
-                    placeholder="Select clinic…"
-                    /* ClinicPicker is shared by three surfaces, so its trigger
-                       keeps its own height. This instance raises it to the
-                       form's 44px floor from the outside. */
-                    className="[&_[role=combobox]]:min-h-11"
-                  />
-                  {/* Context, not input: what this clinic already owes and holds.
-                      The projected position after posting is in the footer. */}
-                  <p className="mt-1.5 flex flex-wrap items-center gap-x-3 gap-y-0.5 text-[11px] text-slate-500">
-                    <span>
-                      Net outstanding{' '}
-                      <strong className="ds-num font-semibold text-slate-700">{formatPKR(clinicTotalDue)}</strong>
-                    </span>
-                    <span aria-hidden className="text-slate-300">·</span>
-                    <span>
-                      Advance credit{' '}
-                      <strong className="ds-num font-semibold text-ds-pos-ink">{formatPKR(clinicAdvanceWallet)}</strong>
-                    </span>
-                  </p>
+              {/* ── 1 · THE FOUR FACTS ─────────────────────────────────────
+                  Amount, clinic, channel and date are one row: together they
+                  are the whole payment before any allocation or note is
+                  touched, so they lead the page. Everything else is below
+                  the divider. */}
+              <section aria-labelledby="payment-facts">
+                <div className="mb-3 flex flex-wrap items-baseline justify-between gap-2">
+                  <h4 id="payment-facts" className="text-xs font-bold text-slate-800">
+                    Payment details
+                  </h4>
+                  <span className="text-[11px] text-slate-500">
+                    Amount, clinic, channel and date.
+                  </span>
                 </div>
-              </div>
 
-              {/* ── 2 · HOW THE MONEY ARRIVED ────────────────────────────── */}
-              <section aria-labelledby="payment-how" className="space-y-4 border-t border-slate-100 pt-5">
-                <h4 id="payment-how" className="text-xs font-bold text-slate-800">
-                  How it was paid
-                </h4>
-                <div className="grid gap-4 sm:grid-cols-2">
-                  <div>
+                <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-12">
+                  {/* v3 money field: digits in, grouped at rest, right-aligned in
+                      tabular figures so the column of amounts lines up with the
+                      allocation rows further down. */}
+                  <Field
+                    id="payment-amount"
+                    label="Amount received"
+                    hint="Whole rupees"
+                    error={amountError}
+                    required
+                    className="lg:col-span-3"
+                  >
+                    {(control) => (
+                      <MoneyInput
+                        {...control}
+                        value={amount || null}
+                        onValueChange={(v) => {
+                          setAmount(v);
+                          if (amountError) setAmountError('');
+                          if (allocationError) setAllocationError('');
+                        }}
+                        min={1}
+                        required
+                        /* The amount is the loudest element on the page: the
+                           field keeps its 44px box, the digits are set large. */
+                        className="[&_.ds-money-input]:text-2xl"
+                      />
+                    )}
+                  </Field>
+
+                  <div className="min-w-0 lg:col-span-3">
+                    <label htmlFor="payment-clinic-picker" className="ds-field-label mb-1.5 block">
+                      Received from
+                      <span className="ds-field-req" aria-hidden="true">*</span>
+                    </label>
+                    {/* A <select> listed every clinic as an <option>, which is fine at
+                        five and unusable at fifty — and the front desk usually knows
+                        the clinic by doctor or city, not the stored name. */}
+                    <ClinicPicker
+                      id="payment-clinic-picker"
+                      clinics={labs}
+                      value={clinicId || null}
+                      onChange={(id) => {
+                        setClinicId(id);
+                        setSelectedInvoiceId('');
+                      }}
+                      tone="indigo"
+                      placeholder="Select clinic…"
+                      /* ClinicPicker is shared by three surfaces, so its trigger
+                         keeps its own height. This instance raises it to the
+                         form's 44px floor from the outside. */
+                      className="[&_[role=combobox]]:min-h-11"
+                    />
+                  </div>
+
+                  <div className="lg:col-span-3">
                     <label htmlFor="payment-method" className="ds-field-label mb-1.5 block">
                       Payment channel
                       <span className="ds-field-req" aria-hidden="true">*</span>
@@ -547,7 +546,7 @@ export const RecordTransactionModal: React.FC<RecordTransactionModalProps> = ({
                     />
                   </div>
 
-                  <div>
+                  <div className="lg:col-span-3">
                     <label htmlFor="payment-date" className="ds-field-label mb-1.5 block">
                       Transaction date
                       <span className="ds-field-req" aria-hidden="true">*</span>
@@ -563,12 +562,20 @@ export const RecordTransactionModal: React.FC<RecordTransactionModalProps> = ({
                       className="w-full [&>button:first-of-type]:min-h-11"
                     />
                   </div>
+                </div>
+              </section>
 
+              <div className="my-6 border-t border-slate-200/70" aria-hidden="true" />
+
+              <div className="grid items-start gap-6 xl:grid-cols-[minmax(0,7fr)_minmax(0,5fr)]">
+
+                {/* ── 2 · LEFT · WHAT ELSE THE RECEIPT CARRIES ──────────── */}
+                <div className="min-w-0 space-y-6">
                   {/* Reference was the third field on the form and sat behind a
                       collapsed <details> labelled "Optional", so a cheque or
-                      transfer number had to be hunted for. It sits with the two
-                      above it. */}
-                  <Field label="Reference / cheque # / deposit slip ID" className="sm:col-span-2">
+                      transfer number had to be hunted for. It sits with the
+                      payment facts, not with the notes. */}
+                  <Field label="Reference / cheque # / deposit slip ID">
                     {(control) => (
                       <input
                         {...control}
@@ -580,339 +587,360 @@ export const RecordTransactionModal: React.FC<RecordTransactionModalProps> = ({
                       />
                     )}
                   </Field>
-                </div>
-              </section>
 
-              {/* ── 3 · APPLY TO INVOICES ────────────────────────────────── */}
-              {mode === 'payment' && (
-                <section aria-labelledby="payment-allocations" className="border-t border-slate-100 pt-5">
-                  {/* Collapsed by default. The common case is a deposit against
-                      a clinic with a long tail of open invoices, and the
-                      operator had to scroll past every one of them to reach the
-                      save button. The header carries the whole story — how many
-                      are open, how much is allocated, what is unapplied — so the
-                      list only has to open when there is genuinely something to
-                      allocate. */}
-                  <div className="flex flex-wrap items-center justify-between gap-2">
-                    <button
-                      type="button"
-                      onClick={() => setShowAllocations((v) => !v)}
-                      aria-expanded={showAllocations}
-                      aria-controls="payment-allocation-list"
-                      className="flex min-h-11 min-w-0 flex-1 items-center gap-2 rounded-lg text-left cursor-pointer"
-                    >
-                      <Split className="w-4 h-4 text-indigo-600 shrink-0" aria-hidden />
-                      <span id="payment-allocations" className="text-xs font-bold text-slate-800">
-                        Invoice Allocations ({clinicInvoices.length} Open Invoices)
+                  {/* ── OPTIONAL DETAIL ─────────────────────────────────── */}
+                  {/* Everything here is genuinely optional, so it stays folded. */}
+                  <details className="group">
+                    <summary className="flex min-h-11 cursor-pointer list-none items-center justify-between gap-3 py-2 text-xs font-bold text-slate-700">
+                      <span className="flex items-center gap-2">
+                        <Paperclip className="w-4 h-4 text-slate-500" aria-hidden />
+                        Notes, proof &amp; reconciliation
                       </span>
-                      <ChevronDown
-                        className={`w-4 h-4 text-slate-500 transition-transform shrink-0 ${showAllocations ? 'rotate-180' : ''}`}
-                        aria-hidden
-                      />
-                    </button>
+                      <span className="flex items-center gap-2 text-[11px] font-semibold text-slate-500">
+                        {detailCount > 0 ? (
+                          <span className="rounded-full bg-slate-100 px-2 py-0.5 text-slate-700">{detailCount} added</span>
+                        ) : (
+                          <span>Optional</span>
+                        )}
+                        <ChevronDown className="w-4 h-4 transition-transform group-open:rotate-180" aria-hidden />
+                      </span>
+                    </summary>
 
-                    <div className="flex flex-wrap items-center gap-2 text-xs">
-                      <span className="text-slate-500">
-                        Allocated: <strong className="text-indigo-700 font-mono">{formatPKR(totalAllocated)}</strong>
-                      </span>
-                      {unappliedRemainder > 0 && (
-                        <span className="text-ds-warn-ink font-medium bg-ds-warn-soft px-2 py-1 rounded-lg">
-                          Unapplied Remainder: <strong className="font-mono">{formatPKR(unappliedRemainder)}</strong>
+                    <div className="grid gap-4 pb-2 pt-2 sm:grid-cols-2">
+                      <Field label="Transaction notes / narration" className="sm:col-span-2">
+                        {(control) => (
+                          <textarea
+                            {...control}
+                            rows={2}
+                            value={notes}
+                            onChange={(e) => setNotes(e.target.value)}
+                            placeholder="Add optional notes for the clinic statement or accountant…"
+                          />
+                        )}
+                      </Field>
+
+                      <div>
+                        <span className="ds-field-label mb-1.5 block">
+                          Deposit slip / cheque image
                         </span>
-                      )}
-                    </div>
-                  </div>
-
-                  {allocationError && (
-                    <p role="alert" className="mt-2 flex items-start gap-2 rounded-lg bg-rose-50 px-3 py-2 text-xs text-rose-700">
-                      <AlertCircle className="w-4 h-4 text-rose-500 shrink-0 mt-0.5" aria-hidden />
-                      <span>{allocationError}</span>
-                    </p>
-                  )}
-
-                  {!showAllocations && unappliedRemainder > 0 && (
-                    <p className="mt-1 text-[11px] text-slate-500">
-                      This deposit is not applied to any invoice yet. Open the list to
-                      choose which invoice it settles.
-                    </p>
-                  )}
-
-                  <div id="payment-allocation-list">
-                    {showAllocations && (
-                      clinicInvoices.length === 0 ? (
-                        <p className="mt-2 rounded-lg bg-slate-50 px-3 py-3 text-xs text-slate-600">
-                          This clinic has <strong>0 open unpaid invoices</strong>. Any collected payment will be credited to their advance wallet as unapplied deposit.
-                        </p>
-                      ) : (
-                        <div className="mt-2 space-y-2">
-                          {/* Search the open invoices. A patient at the counter is
-                              identified by their patient id or their case number far
-                              more often than by an invoice number nobody has read aloud,
-                              so both are searchable here alongside the clinic's own
-                              numbers. */}
-                          <div className="relative">
-                            <Search className="w-4 h-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" aria-hidden />
+                        <div className="flex flex-wrap items-center gap-2">
+                          <label className="flex min-h-11 cursor-pointer items-center gap-2 rounded-lg bg-slate-100 px-3 text-xs font-medium text-slate-700 transition-colors hover:bg-slate-200 focus-within:ring-2 focus-within:ring-indigo-500">
+                            <Upload className="w-3.5 h-3.5 text-slate-500" aria-hidden />
+                            <span>{proofName ? 'Change slip' : 'Upload transfer slip'}</span>
                             <input
-                              type="text"
-                              value={allocationQuery}
-                              onChange={(e) => setAllocationQuery(e.target.value)}
-                              placeholder="Search by patient id, invoice #, case #…"
-                              aria-label="Search open invoices to pay"
-                              className="ds-input pl-9 pr-12"
+                              ref={proofInputRef}
+                              type="file"
+                              accept="image/*,.pdf"
+                              onChange={handleFileUpload}
+                              className="sr-only"
                             />
-                            {allocationQuery && (
+                          </label>
+                          {proofName && (
+                            <span className="flex min-w-0 items-center gap-1 text-xs text-ink-success font-medium">
+                              <CheckCircle2 className="w-3.5 h-3.5 shrink-0" aria-hidden />
+                              <span className="truncate max-w-[14rem]">{proofName}</span>
                               <button
                                 type="button"
-                                onClick={() => setAllocationQuery('')}
-                                className="absolute right-0 top-0 h-11 w-11 flex items-center justify-center rounded-lg text-slate-400 hover:text-slate-600 cursor-pointer"
-                                aria-label="Clear invoice search"
+                                onClick={removeProof}
+                                aria-label="Remove attachment"
+                                className="ml-1 h-11 w-11 shrink-0 flex items-center justify-center rounded-lg text-slate-400 hover:bg-slate-100 hover:text-slate-700 cursor-pointer"
                               >
                                 <X className="w-4 h-4" aria-hidden />
                               </button>
-                            )}
-                          </div>
-
-                          {visibleAllocations.length === 0 ? (
-                            <p className="px-3 py-3 text-center text-xs text-slate-500">
-                              No open invoice matches <strong>{allocationQuery}</strong>.
-                              {clinicInvoices.length > 0 && ' Clear the search to see all of them.'}
-                            </p>
-                          ) : (
-                            /* Rows are separated by one hairline, not one outline
-                               each: the list is a list, and the only thing that
-                               needs a fill is the row currently targeted. */
-                            <div className="max-h-64 overflow-y-auto divide-y divide-slate-100">
-                              {visibleAllocations.map((inv) => {
-                                const due = invoiceBalanceDue(inv);
-                                const currentAlloc = allocations[inv.id] || 0;
-                                const isTarget = selectedInvoiceId === inv.id;
-                                const patientId = (inv as unknown as { patient_id?: string }).patient_id || inv.patient_name;
-                                return (
-                                  <div
-                                    key={inv.id}
-                                    className={`flex flex-wrap items-center gap-x-3 gap-y-2 py-2.5 transition-colors sm:flex-nowrap ${
-                                      isTarget ? 'bg-indigo-50/70' : ''
-                                    }`}
-                                  >
-                                    {/* The row body is the target selector. The amount
-                                        controls are siblings, not children, so a click
-                                        on "Pay Full" or the input never has to be
-                                        stopped from selecting the invoice underneath. */}
-                                    <button
-                                      type="button"
-                                      onClick={() => setSelectedInvoiceId(inv.id)}
-                                      aria-pressed={isTarget}
-                                      title="Click to make this the target invoice"
-                                      className="min-h-11 min-w-0 flex-1 rounded-lg px-1 text-left cursor-pointer"
-                                    >
-                                      <div className="flex items-center gap-2 flex-wrap">
-                                        <span className="font-mono font-bold text-slate-900">{inv.invoice_number}</span>
-                                        {isTarget && (
-                                          <span className="text-[10px] font-bold uppercase tracking-wide bg-indigo-600 text-white px-1.5 py-0.5 rounded">
-                                            Target
-                                          </span>
-                                        )}
-                                        {/* The patient id is what the counter searches on,
-                                            so it is shown rather than buried in the row. */}
-                                        {patientId && (
-                                          <span className="font-mono text-[11px] font-semibold text-indigo-700 bg-indigo-50 border border-indigo-200 px-1.5 py-0.5 rounded">
-                                            Pt {String(patientId)}
-                                          </span>
-                                        )}
-                                        {/* Both dates, so the list's entry order is
-                                            legible: the row is sorted by the day it was
-                                            recorded, not by its due date. */}
-                                        <span className="text-[11px] text-slate-500">
-                                          Recorded: {invoiceEntryDate(inv) || '—'}
-                                        </span>
-                                        <span className="text-[11px] text-slate-500">Due: {inv.due_date || '—'}</span>
-                                      </div>
-                                      <div className="text-[11px] text-slate-500 mt-0.5">
-                                        Total: {formatPKR(inv.final_amount)} | Balance Due: <strong className="text-slate-800 font-mono">{formatPKR(due)}</strong>
-                                      </div>
-                                    </button>
-
-                                    <div className="flex items-center gap-2 shrink-0">
-                                      <button
-                                        type="button"
-                                        onClick={() => handleAllocationChange(inv.id, due)}
-                                        className="min-h-11 px-3 text-[11px] font-semibold bg-slate-100 hover:bg-slate-200 text-slate-700 rounded-lg transition-colors cursor-pointer"
-                                      >
-                                        Pay Full
-                                      </button>
-                                      <input
-                                        type="number"
-                                        min="0"
-                                        max={due}
-                                        value={currentAlloc || ''}
-                                        onChange={(e) => handleAllocationChange(inv.id, parseFloat(e.target.value) || 0)}
-                                        placeholder="0"
-                                        aria-label={`Allocation for invoice ${inv.invoice_number}`}
-                                        className="w-28 h-11 text-xs font-mono font-semibold px-2 text-right border border-slate-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-indigo-500 bg-white"
-                                      />
-                                    </div>
-                                  </div>
-                                );
-                              })}
-                            </div>
+                            </span>
                           )}
                         </div>
-                      )
-                    )}
-                  </div>
+                      </div>
 
-                  {unappliedRemainder > 0 && (
-                    /* One tonal row, not a nested card: this is a decision about
-                       the remainder, and the checkbox is the whole row's target. */
-                    <label className="mt-3 flex min-h-11 cursor-pointer flex-wrap items-center justify-between gap-2 rounded-lg bg-ds-warn-soft px-3 py-2 text-xs">
-                      <span className="text-ds-warn-ink">
-                        Unapplied cash (<strong className="ds-num">{formatPKR(unappliedRemainder)}</strong>) — keep it as a clinic advance deposit?
-                      </span>
-                      <span className="flex items-center gap-2 font-medium text-ds-warn-ink">
-                        <input
-                          type="checkbox"
-                          checked={saveRemainingAsAdvance}
-                          onChange={(e) => {
-                            setSaveRemainingAsAdvance(e.target.checked);
-                            if (allocationError) setAllocationError('');
-                          }}
-                          className="w-5 h-5 text-indigo-600 rounded border-slate-300 focus:ring-2 focus:ring-indigo-500"
-                        />
-                        <span>Yes, Save to Wallet</span>
-                      </span>
-                    </label>
+                      <div>
+                        <span className="ds-field-label mb-1.5 block">Reconciliation</span>
+                        <label className="flex min-h-11 cursor-pointer items-start gap-3 text-xs text-slate-700">
+                          <input
+                            type="checkbox"
+                            checked={isVerified}
+                            onChange={(e) => setIsVerified(e.target.checked)}
+                            className="mt-0.5 w-5 h-5 text-indigo-600 rounded border-slate-300 focus:ring-2 focus:ring-indigo-500"
+                          />
+                          <span>
+                            Mark as verified / settled immediately
+                            <span className="mt-0.5 block text-[11px] font-normal text-slate-500">
+                              Bank and cheque payments still reach reconciliation when this is off.
+                            </span>
+                          </span>
+                        </label>
+                      </div>
+                    </div>
+                  </details>
+                </div>
+
+                {/* ── 3 · RIGHT · ALLOCATION AND PREVIEW ────────────────── */}
+                <aside className="min-w-0 space-y-6">
+                  {mode === 'payment' && (
+                    <section aria-labelledby="payment-allocations" className="space-y-3">
+                      {/* Collapsed by default. The common case is a deposit against
+                          a clinic with a long tail of open invoices, and the
+                          operator had to scroll past every one of them to reach the
+                          save button. The header carries the whole story — how many
+                          are open, how much is allocated, what is unapplied — so the
+                          list only has to open when there is genuinely something to
+                          allocate. */}
+                      <div className="flex flex-wrap items-center justify-between gap-2">
+                        <button
+                          type="button"
+                          onClick={() => setShowAllocations((v) => !v)}
+                          aria-expanded={showAllocations}
+                          aria-controls="payment-allocation-list"
+                          className="flex min-h-11 min-w-0 flex-1 items-center gap-2 rounded-lg text-left cursor-pointer"
+                        >
+                          <Split className="w-4 h-4 text-indigo-600 shrink-0" aria-hidden />
+                          <span id="payment-allocations" className="text-xs font-bold text-slate-800">
+                            Invoice Allocations ({clinicInvoices.length} Open Invoices)
+                          </span>
+                          <ChevronDown
+                            className={`w-4 h-4 text-slate-500 transition-transform shrink-0 ${showAllocations ? 'rotate-180' : ''}`}
+                            aria-hidden
+                          />
+                        </button>
+
+                        <div className="flex flex-wrap items-center gap-2 text-xs">
+                          <span className="text-slate-500">
+                            Allocated: <strong className="text-indigo-700 font-mono">{formatPKR(totalAllocated)}</strong>
+                          </span>
+                          {unappliedRemainder > 0 && (
+                            <span className="text-ds-warn-ink font-medium bg-ds-warn-soft px-2 py-1 rounded-lg">
+                              Unapplied Remainder: <strong className="font-mono">{formatPKR(unappliedRemainder)}</strong>
+                            </span>
+                          )}
+                        </div>
+                      </div>
+
+                      {allocationError && (
+                        <p role="alert" className="flex items-start gap-2 rounded-lg bg-rose-50 px-3 py-2 text-xs text-rose-700">
+                          <AlertCircle className="w-4 h-4 text-rose-500 shrink-0 mt-0.5" aria-hidden />
+                          <span>{allocationError}</span>
+                        </p>
+                      )}
+
+                      {!showAllocations && unappliedRemainder > 0 && (
+                        <p className="text-[11px] text-slate-500">
+                          This deposit is not applied to any invoice yet. Open the list to
+                          choose which invoice it settles.
+                        </p>
+                      )}
+
+                      <div id="payment-allocation-list">
+                        {showAllocations && (
+                          clinicInvoices.length === 0 ? (
+                            <p className="rounded-lg bg-slate-50 px-3 py-3 text-xs text-slate-600">
+                              This clinic has <strong>0 open unpaid invoices</strong>. Any collected payment will be credited to their advance wallet as unapplied deposit.
+                            </p>
+                          ) : (
+                            <div className="space-y-2">
+                              {/* Search the open invoices. A patient at the counter is
+                                  identified by their patient id or their case number far
+                                  more often than by an invoice number nobody has read aloud,
+                                  so both are searchable here alongside the clinic's own
+                                  numbers. */}
+                              <div className="relative">
+                                <Search className="w-4 h-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" aria-hidden />
+                                <input
+                                  type="text"
+                                  value={allocationQuery}
+                                  onChange={(e) => setAllocationQuery(e.target.value)}
+                                  placeholder="Search by patient id, invoice #, case #…"
+                                  aria-label="Search open invoices to pay"
+                                  className="ds-input pl-9 pr-12"
+                                />
+                                {allocationQuery && (
+                                  <button
+                                    type="button"
+                                    onClick={() => setAllocationQuery('')}
+                                    className="absolute right-0 top-0 h-11 w-11 flex items-center justify-center rounded-lg text-slate-400 hover:text-slate-600 cursor-pointer"
+                                    aria-label="Clear invoice search"
+                                  >
+                                    <X className="w-4 h-4" aria-hidden />
+                                  </button>
+                                )}
+                              </div>
+
+                              {visibleAllocations.length === 0 ? (
+                                <p className="px-3 py-3 text-center text-xs text-slate-500">
+                                  No open invoice matches <strong>{allocationQuery}</strong>.
+                                  {clinicInvoices.length > 0 && ' Clear the search to see all of them.'}
+                                </p>
+                              ) : (
+                                /* Rows are separated by one hairline, not one outline
+                                   each: the list is a list, and the only thing that
+                                   needs a fill is the row currently targeted. */
+                                <div className="max-h-80 overflow-y-auto divide-y divide-slate-100">
+                                  {visibleAllocations.map((inv) => {
+                                    const due = invoiceBalanceDue(inv);
+                                    const currentAlloc = allocations[inv.id] || 0;
+                                    const isTarget = selectedInvoiceId === inv.id;
+                                    const patientId = (inv as unknown as { patient_id?: string }).patient_id || inv.patient_name;
+                                    return (
+                                      <div
+                                        key={inv.id}
+                                        className={`flex flex-wrap items-center gap-x-3 gap-y-2 py-2.5 transition-colors sm:flex-nowrap ${
+                                          isTarget ? 'bg-indigo-50/70' : ''
+                                        }`}
+                                      >
+                                        {/* The row body is the target selector. The amount
+                                            controls are siblings, not children, so a click
+                                            on "Pay Full" or the input never has to be
+                                            stopped from selecting the invoice underneath. */}
+                                        <button
+                                          type="button"
+                                          onClick={() => setSelectedInvoiceId(inv.id)}
+                                          aria-pressed={isTarget}
+                                          title="Click to make this the target invoice"
+                                          className="min-h-11 min-w-0 flex-1 rounded-lg px-1 text-left cursor-pointer"
+                                        >
+                                          <div className="flex items-center gap-2 flex-wrap">
+                                            <span className="font-mono font-bold text-slate-900">{inv.invoice_number}</span>
+                                            {isTarget && (
+                                              <span className="text-[10px] font-bold uppercase tracking-wide bg-indigo-600 text-white px-1.5 py-0.5 rounded">
+                                                Target
+                                              </span>
+                                            )}
+                                            {/* The patient id is what the counter searches on,
+                                                so it is shown rather than buried in the row. */}
+                                            {patientId && (
+                                              <span className="font-mono text-[11px] font-semibold text-indigo-700 bg-indigo-50 border border-indigo-200 px-1.5 py-0.5 rounded">
+                                                Pt {String(patientId)}
+                                              </span>
+                                            )}
+                                            {/* Both dates, so the list's entry order is
+                                                legible: the row is sorted by the day it was
+                                                recorded, not by its due date. */}
+                                            <span className="text-[11px] text-slate-500">
+                                              Recorded: {invoiceEntryDate(inv) || '—'}
+                                            </span>
+                                            <span className="text-[11px] text-slate-500">Due: {inv.due_date || '—'}</span>
+                                          </div>
+                                          <div className="text-[11px] text-slate-500 mt-0.5">
+                                            Total: {formatPKR(inv.final_amount)} | Balance Due: <strong className="text-slate-800 font-mono">{formatPKR(due)}</strong>
+                                          </div>
+                                        </button>
+
+                                        <div className="flex items-center gap-2 shrink-0">
+                                          <button
+                                            type="button"
+                                            onClick={() => handleAllocationChange(inv.id, due)}
+                                            className="min-h-11 px-3 text-[11px] font-semibold bg-slate-100 hover:bg-slate-200 text-slate-700 rounded-lg transition-colors cursor-pointer"
+                                          >
+                                            Pay Full
+                                          </button>
+                                          <input
+                                            type="number"
+                                            min="0"
+                                            max={due}
+                                            value={currentAlloc || ''}
+                                            onChange={(e) => handleAllocationChange(inv.id, parseFloat(e.target.value) || 0)}
+                                            placeholder="0"
+                                            aria-label={`Allocation for invoice ${inv.invoice_number}`}
+                                            className="w-28 h-11 text-xs font-mono font-semibold px-2 text-right border border-slate-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-indigo-500 bg-white"
+                                          />
+                                        </div>
+                                      </div>
+                                    );
+                                  })}
+                                </div>
+                              )}
+                            </div>
+                          )
+                        )}
+                      </div>
+
+                      {unappliedRemainder > 0 && (
+                        /* One tonal row, not a nested card: this is a decision about
+                           the remainder, and the checkbox is the whole row's target. */
+                        <label className="flex min-h-11 cursor-pointer flex-wrap items-center justify-between gap-2 rounded-lg bg-ds-warn-soft px-3 py-2 text-xs">
+                          <span className="text-ds-warn-ink">
+                            Unapplied cash (<strong className="ds-num">{formatPKR(unappliedRemainder)}</strong>) — keep it as a clinic advance deposit?
+                          </span>
+                          <span className="flex items-center gap-2 font-medium text-ds-warn-ink">
+                            <input
+                              type="checkbox"
+                              checked={saveRemainingAsAdvance}
+                              onChange={(e) => {
+                                setSaveRemainingAsAdvance(e.target.checked);
+                                if (allocationError) setAllocationError('');
+                              }}
+                              className="w-5 h-5 text-indigo-600 rounded border-slate-300 focus:ring-2 focus:ring-indigo-500"
+                            />
+                            <span>Yes, Save to Wallet</span>
+                          </span>
+                        </label>
+                      )}
+                    </section>
                   )}
-                </section>
-              )}
 
-              {/* ── 4 · OPTIONAL DETAIL ─────────────────────────────────── */}
-              {/* Everything below the allocation is genuinely optional, so it
-                  stays folded. Reference is NOT here any more — see above. */}
-              <details className="group border-t border-slate-100 pt-1">
-                <summary className="flex min-h-11 cursor-pointer list-none items-center justify-between gap-3 py-2 text-xs font-bold text-slate-700">
-                  <span className="flex items-center gap-2">
-                    <Paperclip className="w-4 h-4 text-slate-500" aria-hidden />
-                    Notes, proof &amp; reconciliation
-                  </span>
-                  <span className="flex items-center gap-2 text-[11px] font-semibold text-slate-500">
-                    {detailCount > 0 ? (
-                      <span className="rounded-full bg-slate-100 px-2 py-0.5 text-slate-700">{detailCount} added</span>
-                    ) : (
-                      <span>Optional</span>
-                    )}
-                    <ChevronDown className="w-4 h-4 transition-transform group-open:rotate-180" aria-hidden />
-                  </span>
-                </summary>
+                  {/* ── POSITION & LEDGER ─────────────────────────────────
+                      The clinic's standing before the entry and the journal
+                      the engine will build from it. The AFTER figures live in
+                      the sticky footer, with the action that commits them, so
+                      this column never repeats the summary. */}
+                  <section aria-labelledby="payment-preview" className="space-y-3">
+                    <h4 id="payment-preview" className="text-xs font-bold text-slate-800">
+                      Position &amp; ledger
+                    </h4>
+                    <dl className="grid grid-cols-2 gap-x-4 gap-y-3">
+                      <div className="min-w-0">
+                        <dt className="text-[11px] text-slate-500">Net outstanding</dt>
+                        <dd className="ds-num truncate text-sm font-semibold text-slate-800">
+                          {formatPKR(clinicTotalDue)}
+                        </dd>
+                      </div>
+                      <div className="min-w-0">
+                        <dt className="text-[11px] text-slate-500">Advance credit</dt>
+                        <dd className="ds-num truncate text-sm font-semibold text-ds-pos-ink">
+                          {formatPKR(clinicAdvanceWallet)}
+                        </dd>
+                      </div>
+                    </dl>
 
-                <div className="grid gap-4 pb-2 pt-2 sm:grid-cols-2">
-                  <Field label="Transaction notes / narration" className="sm:col-span-2">
-                    {(control) => (
-                      <textarea
-                        {...control}
-                        rows={2}
-                        value={notes}
-                        onChange={(e) => setNotes(e.target.value)}
-                        placeholder="Add optional notes for the clinic statement or accountant…"
-                      />
-                    )}
-                  </Field>
-
-                  <div>
-                    <span className="ds-field-label mb-1.5 block">
-                      Deposit slip / cheque image
-                    </span>
-                    <div className="flex flex-wrap items-center gap-2">
-                      <label className="flex min-h-11 cursor-pointer items-center gap-2 rounded-lg bg-slate-100 px-3 text-xs font-medium text-slate-700 transition-colors hover:bg-slate-200 focus-within:ring-2 focus-within:ring-indigo-500">
-                        <Upload className="w-3.5 h-3.5 text-slate-500" aria-hidden />
-                        <span>{proofName ? 'Change slip' : 'Upload transfer slip'}</span>
-                        <input
-                          ref={proofInputRef}
-                          type="file"
-                          accept="image/*,.pdf"
-                          onChange={handleFileUpload}
-                          className="sr-only"
-                        />
-                      </label>
-                      {proofName && (
-                        <span className="flex min-w-0 items-center gap-1 text-xs text-ink-success font-medium">
-                          <CheckCircle2 className="w-3.5 h-3.5 shrink-0" aria-hidden />
-                          <span className="truncate max-w-[14rem]">{proofName}</span>
-                          <button
-                            type="button"
-                            onClick={removeProof}
-                            aria-label="Remove attachment"
-                            className="ml-1 h-11 w-11 shrink-0 flex items-center justify-center rounded-lg text-slate-400 hover:bg-slate-100 hover:text-slate-700 cursor-pointer"
-                          >
-                            <X className="w-4 h-4" aria-hidden />
-                          </button>
+                    <div className="flex flex-wrap items-center gap-x-2 gap-y-1 text-[11px] text-slate-500">
+                      <Scale className="w-3.5 h-3.5 text-slate-400" aria-hidden />
+                      <span className="font-semibold text-slate-600">Ledger impact</span>
+                      <span>
+                        Debit Cash/Bank{' '}
+                        <strong className="font-mono text-slate-700">{formatPKR(amount)}</strong>
+                      </span>
+                      <span aria-hidden>·</span>
+                      {mode === 'payment' ? (
+                        <>
+                          <span>
+                            Credit A/R{' '}
+                            <strong className="font-mono text-slate-700">{formatPKR(totalAllocated)}</strong>
+                          </span>
+                          {unappliedRemainder > 0 && (
+                            <>
+                              <span aria-hidden>·</span>
+                              <span>
+                                Credit Advances{' '}
+                                <strong className="font-mono text-slate-700">{formatPKR(unappliedRemainder)}</strong>
+                              </span>
+                            </>
+                          )}
+                        </>
+                      ) : (
+                        <span>
+                          Credit Advance Liability{' '}
+                          <strong className="font-mono text-slate-700">{formatPKR(amount)}</strong>
                         </span>
                       )}
-                    </div>
-                  </div>
-
-                  <div>
-                    <span className="ds-field-label mb-1.5 block">Reconciliation</span>
-                    <label className="flex min-h-11 cursor-pointer items-start gap-3 text-xs text-slate-700">
-                      <input
-                        type="checkbox"
-                        checked={isVerified}
-                        onChange={(e) => setIsVerified(e.target.checked)}
-                        className="mt-0.5 w-5 h-5 text-indigo-600 rounded border-slate-300 focus:ring-2 focus:ring-indigo-500"
-                      />
-                      <span>
-                        Mark as verified / settled immediately
-                        <span className="mt-0.5 block text-[11px] font-normal text-slate-500">
-                          Bank and cheque payments still reach reconciliation when this is off.
-                        </span>
+                      <span
+                        className={`ml-auto inline-flex items-center gap-1 font-semibold ${
+                          ledgerBalanced ? 'text-ink-success' : 'text-amber-700'
+                        }`}
+                      >
+                        <ShieldCheck className="w-3.5 h-3.5" aria-hidden />
+                        {ledgerBalanced ? 'Balanced' : 'Check allocation'}
                       </span>
-                    </label>
-                  </div>
-                </div>
-              </details>
-
-              {/* ── 5 · LEDGER IMPACT ─────────────────────────────────────
-                  The old boxed "Double-entry ledger impact" row, as one quiet
-                  line. It states the same three numbers the journal will carry,
-                  and only claims "Balanced" when the allocation cannot exceed
-                  the cash received. */}
-              <div className="flex flex-wrap items-center gap-x-2 gap-y-1 text-[11px] text-slate-500">
-                <Scale className="w-3.5 h-3.5 text-slate-400" aria-hidden />
-                <span className="font-semibold text-slate-600">Ledger impact</span>
-                <span>
-                  Debit Cash/Bank{' '}
-                  <strong className="font-mono text-slate-700">{formatPKR(amount)}</strong>
-                </span>
-                <span aria-hidden>·</span>
-                {mode === 'payment' ? (
-                  <>
-                    <span>
-                      Credit A/R{' '}
-                      <strong className="font-mono text-slate-700">{formatPKR(totalAllocated)}</strong>
-                    </span>
-                    {unappliedRemainder > 0 && (
-                      <>
-                        <span aria-hidden>·</span>
-                        <span>
-                          Credit Advances{' '}
-                          <strong className="font-mono text-slate-700">{formatPKR(unappliedRemainder)}</strong>
-                        </span>
-                      </>
-                    )}
-                  </>
-                ) : (
-                  <span>
-                    Credit Advance Liability{' '}
-                    <strong className="font-mono text-slate-700">{formatPKR(amount)}</strong>
-                  </span>
-                )}
-                <span
-                  className={`ml-auto inline-flex items-center gap-1 font-semibold ${
-                    ledgerBalanced ? 'text-ink-success' : 'text-amber-700'
-                  }`}
-                >
-                  <ShieldCheck className="w-3.5 h-3.5" aria-hidden />
-                  {ledgerBalanced ? 'Balanced' : 'Check allocation'}
-                </span>
+                    </div>
+                  </section>
+                </aside>
               </div>
             </div>
           </div>
@@ -920,8 +948,8 @@ export const RecordTransactionModal: React.FC<RecordTransactionModalProps> = ({
           {/* ── FOOTER · one summary, one primary action ────────────────
               Pinned to the bottom of the form so the amount, the resulting
               balance and the submit are all visible without scrolling. */}
-          <div className="shrink-0 border-t border-slate-200/70 bg-[var(--ms-sheet)] px-6 py-3.5">
-            <div className="mx-auto w-full max-w-3xl space-y-3">
+          <div className="shrink-0 border-t border-slate-200/70 bg-[var(--ms-sheet)] px-5 py-4 md:px-8">
+            <div className="mx-auto w-full max-w-7xl space-y-3">
               {/* Inline form/post error (B6) — announced to screen readers, never alert() */}
               {formError && (
                 <div role="alert" className="flex items-start gap-2 rounded-lg border border-rose-200 bg-rose-50 p-3 text-xs text-rose-700">
@@ -934,7 +962,7 @@ export const RecordTransactionModal: React.FC<RecordTransactionModalProps> = ({
                 <div className="min-w-0 text-xs">
                   <div className="flex flex-wrap items-baseline gap-x-2 gap-y-0.5">
                     <span className="text-slate-500">{mode === 'advance' ? 'Depositing' : 'Receiving'}</span>
-                    <span className="ds-num text-sm font-bold text-slate-900">{formatPKR(amount)}</span>
+                    <span className="ds-num text-lg font-bold text-slate-900">{formatPKR(amount)}</span>
                     {selectedClinic && (
                       <span className="min-w-0 truncate text-slate-500">
                         from <span className="font-semibold text-slate-700">{selectedClinic.name}</span>
