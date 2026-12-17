@@ -13,6 +13,7 @@ import {
   type SyncPackage,
   pruneSyncPackages,
   publishSyncManifest,
+  runSyncCycle,
   type SyncTransport,
 } from '../../src/services/syncService';
 
@@ -202,6 +203,26 @@ describe('syncService (Phase A: inserts only)', () => {
 
     await applySyncPackage(b, transport.files.get(second!.name)!, dek);
     expect(labName(b, 'lab-a4')).toBe('Edited on B');
+  });
+
+  it('a sync cycle converges both laptops', async () => {
+    const a = await makeEngine();
+    const b = await makeEngine();
+    const transport = new FakeTransport();
+
+    insertLab(a, 'lab-c1', 'From A');
+    insertLab(b, 'lab-c2', 'From B');
+
+    await runSyncCycle(a, transport, dek);
+    await runSyncCycle(b, transport, dek);
+    await runSyncCycle(a, transport, dek);
+
+    expect(labName(b, 'lab-c1')).toBe('From A');
+    expect(labName(a, 'lab-c2')).toBe('From B');
+    // No echo: the log did not grow by re-importing our own changes forever.
+    const logRows = Number(a.scalar('SELECT COUNT(*) FROM __sync_log') ?? 0);
+    await runSyncCycle(a, transport, dek);
+    expect(Number(a.scalar('SELECT COUNT(*) FROM __sync_log') ?? 0)).toBe(logRows);
   });
 
   it('prunes only packages every consumer has applied', async () => {

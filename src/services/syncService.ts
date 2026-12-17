@@ -602,7 +602,8 @@ export async function pullSyncPackages(
   transport: SyncTransport,
   dek: CryptoKey,
 ): Promise<Array<SyncApplyResult & { name: string }>> {
-  const names = (await transport.list()).sort(comparePackages);
+  // Packages only: the retention manifests share the folder and are not sealed.
+  const names = (await transport.list()).filter((n) => n.endsWith('.dsync')).sort(comparePackages);
   const results: Array<SyncApplyResult & { name: string }> = [];
   for (const name of names) {
     const sealed = await transport.download(name);
@@ -689,4 +690,42 @@ export async function pruneSyncPackages(
     removed++;
   }
   return removed;
+}
+
+// ----------------------------------------------------------------- cadence
+
+export interface SyncCycleResult {
+  /** The package uploaded this cycle, if there was anything to send. */
+  sent: string | null;
+  applied: number;
+  pruned: number;
+}
+
+/**
+ * One full exchange - the unit an auto cadence repeats.
+ *
+ * Pull first, then push: a change applied from the peer is logged locally and
+ * has to reach the other laptop as part of the same cycle when it originated
+ * elsewhere; the no-echo filter drops entries that came FROM the destination,
+ * so nothing bounces. Then publish this device's watermark and prune what
+ * every consumer has applied.
+ */
+export async function runSyncCycle(
+  engine: SqliteEngine,
+  transport: SyncTransport,
+  dek: CryptoKey,
+): Promise<SyncCycleResult> {
+  const peer =
+    engine.get<{ peer_device_id: string }>(
+      'SELECT peer_device_id FROM sync_peers ORDER BY applied_through_seq DESC LIMIT 1',
+    )?.peer_device_id ?? '';
+
+  const applied = (await pullSyncPackages(engine, transport, dek)).reduce(
+    (sum, r) => sum + r.applied,
+    0,
+  );
+  const sent = await exportSyncPackage(engine, transport, dek, peer);
+  await publishSyncManifest(transport, engine);
+  const pruned = await pruneSyncPackages(transport, engine);
+  return { sent: sent?.name ?? null, applied, pruned };
 }
