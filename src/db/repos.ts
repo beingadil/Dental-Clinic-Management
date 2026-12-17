@@ -2631,6 +2631,37 @@ export const statsRepo = {
   },
 };
 
+// ─────────────────────────────────────────────────────────── sync archive
+
+/**
+ * The Conflict Log (sync_archive): both versions of every row a sync package
+ * overwrote, plus rows it could not write at all. Read-only on purpose - the
+ * only action is restoring an archived version, which goes through
+ * syncService.restoreSyncArchiveEntry so the normal write path records it as
+ * a fresh local change that propagates to the other laptop.
+ */
+export interface SyncArchiveRow {
+  id: number;
+  table_name: string;
+  row_id: string;
+  loser_json: string | null;
+  winner_json: string | null;
+  origin_device: string;
+  at: string;
+}
+
+export const syncArchiveRepo = {
+  all(): SyncArchiveRow[] {
+    return requireEngine().all<SyncArchiveRow>(
+      `SELECT rowid AS id, table_name, row_id, loser_json, winner_json, origin_device, at
+         FROM sync_archive ORDER BY at DESC, rowid DESC`,
+    );
+  },
+  count(): number {
+    return requireEngine().rowCount('sync_archive');
+  },
+};
+
 // ─────────────────────────────────────────────────────────── quality control (QC)
 
 /**

@@ -2,7 +2,7 @@ import { SqliteEngine, type SqlValue, type TransactionApi } from '../db/engine';
 import { decryptSnapshot, encryptSnapshot } from '../db/atRest';
 
 /**
- * Two-way sync between clinic laptops - PHASE A: inserts only.
+ * Two-way sync between clinic laptops - PHASES A/B: inserts and updates.
  *
  * The change log itself is written by the triggers in migration 040, so this
  * service only moves log rows between databases:
@@ -12,10 +12,10 @@ import { decryptSnapshot, encryptSnapshot } from '../db/atRest';
  *   apply:  open package -> (if unseen) replay its changes in ONE transaction
  *           -> record applied_through_seq for that peer
  *
- * Updates and deletes are deliberately NOT applied yet: they are recorded in
- * `sync_archive` and the package is still marked applied. Phase B adds LWW for
- * updates (with the archive as the Conflict Log), Phase C adds tombstones.
- * Insert-only apply is safe because it can only add rows, never overwrite.
+ * Inserts and updates are both replayed as "the row exactly as received", with
+ * same-row conflicts resolved by last-write-wins on changed_at: the winner is
+ * written, the losing row is kept in `sync_archive` (the Conflict Log). Deletes
+ * are still only archived - Phase C adds tombstones.
  *
  * Sealing reuses the at-rest backup envelope (`encryptSnapshot` from
  * db/atRest.ts) with the clinic data key - no new crypto, and a package is
@@ -73,11 +73,11 @@ export interface SyncExportResult {
 }
 
 export interface SyncApplyResult {
-  /** Insert changes written to this database. */
+  /** Changes written to this database (inserts and LWW-winning updates). */
   applied: number;
-  /** Already present, our own relayed change, or unusable entry. */
+  /** Already present and older, our own relayed change, or unusable entry. */
   skipped: number;
-  /** Non-insert changes recorded for Phase B/C instead of applied. */
+  /** Changes kept for a later phase instead of applied (deletes, Phase C). */
   deferred: number;
   /** True when the package was our own or had already been applied. */
   noop: boolean;
@@ -296,6 +296,8 @@ export async function applySyncPackage(
     // export towards it can drop them (no echo) instead of bouncing forever.
     tx.run(`INSERT OR REPLACE INTO sync_meta (key, value) VALUES ('applying_origin', ?)`, [pkg.deviceId]);
 
+    // The LWW baseline per row, read once before this package touches it.
+    const seen = new Map<string, string | null>();
     for (const change of pkg.changes) {
       // Relayed change of our own: this database already has it.
       if (change.originDevice === deviceId) {
@@ -306,14 +308,14 @@ export async function applySyncPackage(
         result.skipped++;
         continue;
       }
-      if (change.op === 'insert') {
-        const outcome = applyInsert(tx, change);
-        if (outcome === 'applied') result.applied++;
-        else result.skipped++;
-      } else {
+      if (change.op === 'delete') {
         recordDeferred(tx, change);
         result.deferred++;
+        continue;
       }
+      const outcome = applyUpsert(tx, change, seen);
+      if (outcome === 'applied') result.applied++;
+      else result.skipped++;
     }
 
     tx.run(`DELETE FROM sync_meta WHERE key = 'applying_origin'`);
@@ -327,13 +329,61 @@ export async function applySyncPackage(
   return result;
 }
 
-function applyInsert(tx: TransactionApi, change: SyncChange): 'applied' | 'skipped' {
-  const row = change.payload;
-  if (!row) return 'skipped';
-  if (rowExists(tx, change.table, change.rowId)) return 'skipped';
+/** ISO stamps from the triggers sort lexicographically, but a package may
+ *  carry another shape; parsing first keeps the comparison honest. Ties are
+ *  not "newer": the local row stays. */
+function isNewer(incoming: string, local: string | null): boolean {
+  if (!local) return true;
+  const a = Date.parse(incoming);
+  const b = Date.parse(local);
+  if (Number.isFinite(a) && Number.isFinite(b)) return a > b;
+  return incoming > local;
+}
 
-  const known = new Set(tx.all<{ name: string }>(`PRAGMA table_info(${change.table})`).map((c) => c.name));
-  const entries = Object.entries(row).filter(([column]) => known.has(column));
+/**
+ * Replays an insert or update with last-write-wins.
+ *
+ * The local row's latest change is the newest __sync_log stamp for that row -
+ * the log is trigger-written, so a local edit and every relayed peer change
+ * are both in it. `seen` remembers the newest stamp this package already
+ * applied to the row: applying writes a log row stamped "now" (see
+ * restampLogEntry), which must not make the package's own later changes look
+ * old.
+ */
+function applyUpsert(
+  tx: TransactionApi,
+  change: SyncChange,
+  seen: Map<string, string | null>,
+): 'applied' | 'skipped' {
+  const incoming = change.payload;
+  if (!incoming) return 'skipped';
+
+  const local = readLiveRow(tx, change.table, change.rowId);
+  if (!local) return insertRow(tx, change, incoming);
+
+  // An insert for a row that already exists is an update in disguise: same
+  // row, same LWW rule.
+  const key = `${change.table}\u0000${change.rowId}`;
+  let baseline = seen.get(key);
+  if (baseline === undefined) {
+    baseline =
+      tx.get<{ ts: string | null }>(
+        `SELECT MAX(changed_at) AS ts FROM __sync_log WHERE table_name = ? AND row_id = ?`,
+        [change.table, change.rowId],
+      )?.ts ?? null;
+  }
+  if (!isNewer(change.changedAt, baseline)) return 'skipped';
+  if (!overwriteRow(tx, change, incoming, local)) return 'skipped';
+  seen.set(key, change.changedAt);
+  return 'applied';
+}
+
+function insertRow(
+  tx: TransactionApi,
+  change: SyncChange,
+  row: Record<string, unknown>,
+): 'applied' | 'skipped' {
+  const entries = writableEntries(tx, change.table, row);
   if (entries.length === 0) return 'skipped';
 
   // OR IGNORE, not a plain INSERT: a UNIQUE collision between two devices
@@ -344,28 +394,94 @@ function applyInsert(tx: TransactionApi, change: SyncChange): 'applied' | 'skipp
      VALUES (${entries.map(() => '?').join(', ')})`,
     entries.map(([, value]) => value as SqlValue),
   );
-  if (rowExists(tx, change.table, change.rowId)) return 'applied';
-  recordArchive(tx, change, null);
+  if (rowExists(tx, change.table, change.rowId)) {
+    restampLogEntry(tx, change);
+    return 'applied';
+  }
+  archiveConflict(tx, change, row, null);
   return 'skipped';
 }
 
 /**
- * Phase A: non-insert changes are recorded, never applied.
+ * Writes the incoming row over the local one, column for column, through the
+ * same SQL the app's repositories use - no value is recomputed, so a ledger
+ * balance or document number arrives exactly as the origin stored it.
  *
- * TODO(Phase B/C): an update becomes last-write-wins by changed_at with the
- * losing version in sync_archive; a delete applies only when its tombstone is
- * newer than the local row. Until then the incoming change and the current
- * local row are archived so the Conflict Log can show (and restore) exactly
- * what was deferred, and marking the package applied avoids duplicating the
- * record on every retry.
+ * Returns false when the write did not land (a UNIQUE collision with another
+ * row); the incoming version is archived in that case rather than lost.
  */
-function recordDeferred(tx: TransactionApi, change: SyncChange): void {
-  recordArchive(tx, change, readLiveRow(tx, change.table, change.rowId));
-}
-
-function recordArchive(
+function overwriteRow(
   tx: TransactionApi,
   change: SyncChange,
+  row: Record<string, unknown>,
+  local: Record<string, unknown>,
+): boolean {
+  const keys = primaryKeyColumns(tx, change.table);
+  const keyValues = parseRowId(change.rowId);
+  if (!keys.length || !keyValues || keyValues.length !== keys.length) return false;
+
+  const known = new Set(tx.all<{ name: string }>(`PRAGMA table_info(${change.table})`).map((c) => c.name));
+  const entries = Object.entries(row).filter(([column]) => known.has(column) && !keys.includes(column));
+  if (entries.length === 0) return false;
+
+  // OR IGNORE for the same wedge-safety reason as insertRow.
+  tx.run(
+    `UPDATE OR IGNORE ${change.table}
+        SET ${entries.map(([column]) => `${column} = ?`).join(', ')}
+      WHERE ${whereClause(keys)}`,
+    [...entries.map(([, value]) => value as SqlValue), ...keyValues],
+  );
+  const changed = Number(tx.get<{ n: number }>('SELECT changes() AS n')?.n ?? 0);
+  if (changed === 0) {
+    archiveConflict(tx, change, row, readLiveRow(tx, change.table, change.rowId));
+    return false;
+  }
+
+  restampLogEntry(tx, change);
+  archiveConflict(tx, change, local, row);
+  return true;
+}
+
+/**
+ * The trigger stamps a replayed change with THIS device's clock. Writing back
+ * the source's changed_at keeps LWW honest across relays: a later package from
+ * the origin compares against when the change was made, not when it arrived.
+ */
+function restampLogEntry(tx: TransactionApi, change: SyncChange): void {
+  tx.run(
+    `UPDATE __sync_log SET changed_at = ?
+      WHERE seq = (SELECT MAX(seq) FROM __sync_log WHERE table_name = ? AND row_id = ?)`,
+    [change.changedAt, change.table, change.rowId],
+  );
+}
+
+/** Payload entries whose column exists on the table (a package from a newer
+ *  schema may carry columns this one does not). */
+function writableEntries(
+  tx: TransactionApi,
+  table: string,
+  row: Record<string, unknown>,
+): Array<[string, unknown]> {
+  const known = new Set(tx.all<{ name: string }>(`PRAGMA table_info(${table})`).map((c) => c.name));
+  return Object.entries(row).filter(([column]) => known.has(column));
+}
+
+/**
+ * Phase B: deletes are recorded, never applied.
+ *
+ * TODO(Phase C): a delete applies only when its tombstone is newer than the
+ * local row's last change. Until then the incoming tombstone and the current
+ * local row are archived so the Conflict Log can show what was deferred, and
+ * marking the package applied avoids duplicating the record on every retry.
+ */
+function recordDeferred(tx: TransactionApi, change: SyncChange): void {
+  archiveConflict(tx, change, change.payload, readLiveRow(tx, change.table, change.rowId));
+}
+
+function archiveConflict(
+  tx: TransactionApi,
+  change: SyncChange,
+  loser: Record<string, unknown> | null,
   winner: Record<string, unknown> | null,
 ): void {
   tx.run(
@@ -374,12 +490,77 @@ function recordArchive(
     [
       change.table,
       change.rowId,
-      JSON.stringify(change.payload),
+      JSON.stringify(loser),
       JSON.stringify(winner),
       change.originDevice,
       new Date().toISOString(),
     ],
   );
+}
+
+// ------------------------------------------------------------------ restore
+
+export interface SyncArchiveRestore {
+  table: string;
+  rowId: string;
+  outcome: 'updated' | 'inserted';
+}
+
+/**
+ * Puts an archived version back - the Conflict Log's "restore this version".
+ *
+ * Deliberately a NORMAL write: no `applying_origin` is set, so the table
+ * triggers record it as a change of THIS device and it exports to the other
+ * laptop like any edit (which is also why an unreadable archive entry throws
+ * instead of half-writing). The archive row itself is kept: the log is the
+ * audit trail of what happened, not a queue to drain.
+ */
+export function restoreSyncArchiveEntry(engine: SqliteEngine, archiveId: number): SyncArchiveRestore {
+  return engine.transaction((tx) => {
+    const entry = tx.get<{ table_name: string; row_id: string; loser_json: string | null }>(
+      'SELECT table_name, row_id, loser_json FROM sync_archive WHERE rowid = ?',
+      [archiveId],
+    );
+    if (!entry?.loser_json) throw new Error('This conflict has no archived version to restore.');
+    if (!SAFE_TABLE.test(entry.table_name)) throw new Error(`Cannot restore into table ${entry.table_name}.`);
+
+    let row: Record<string, unknown>;
+    try {
+      row = JSON.parse(entry.loser_json) as Record<string, unknown>;
+    } catch {
+      throw new Error('The archived version is unreadable.');
+    }
+    if (!row || typeof row !== 'object') throw new Error('The archived version is unreadable.');
+
+    const keys = primaryKeyColumns(tx, entry.table_name);
+    const keyValues = parseRowId(entry.row_id);
+    if (!keys.length || !keyValues || keyValues.length !== keys.length) {
+      throw new Error('The archived row identity does not match its table.');
+    }
+
+    const entries = writableEntries(tx, entry.table_name, row);
+    if (entries.length === 0) throw new Error('The archived version has no writable columns.');
+
+    if (rowExists(tx, entry.table_name, entry.row_id)) {
+      const sets = entries.filter(([column]) => !keys.includes(column));
+      if (sets.length > 0) {
+        tx.run(
+          `UPDATE ${entry.table_name}
+              SET ${sets.map(([column]) => `${column} = ?`).join(', ')}
+            WHERE ${whereClause(keys)}`,
+          [...sets.map(([, value]) => value as SqlValue), ...keyValues],
+        );
+      }
+      return { table: entry.table_name, rowId: entry.row_id, outcome: 'updated' };
+    }
+
+    tx.run(
+      `INSERT INTO ${entry.table_name} (${entries.map(([column]) => column).join(', ')})
+       VALUES (${entries.map(() => '?').join(', ')})`,
+      entries.map(([, value]) => value as SqlValue),
+    );
+    return { table: entry.table_name, rowId: entry.row_id, outcome: 'inserted' };
+  });
 }
 
 // --------------------------------------------------------------------- pull

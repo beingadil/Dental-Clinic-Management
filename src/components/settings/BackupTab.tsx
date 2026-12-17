@@ -39,6 +39,7 @@ import {
 import { CLOUD_CLIENT_CONFIGURED } from '../../config/cloud';
 
 import { PersistenceHealthPanel } from './PersistenceHealthPanel';
+import { SyncConflictLog } from './SyncConflictLog';
 import { initEngineFromBytes, getDatabase } from '../../db';
 import { getDesktopDatabasePath, getLastSaveError } from '../../db/persistence';
 import {
@@ -986,6 +987,10 @@ export const BackupTab: React.FC<{
         </div>
         </div>
       </div>
+
+      {/* The sync archive: read-only conflict history with a per-row restore.
+          Lives here because it is a database-safety surface, not a setting. */}
+      <SyncConflictLog />
 
       </div>
 

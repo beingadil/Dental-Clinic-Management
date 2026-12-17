@@ -59,6 +59,21 @@ const insertLab = (e: SqliteEngine, id: string, name: string) =>
 
 const labName = (e: SqliteEngine, id: string) => e.scalar('SELECT name FROM labs WHERE id = ?', [id]);
 
+/**
+ * The trigger stamps changed_at with millisecond precision, so two edits made
+ * back-to-back can share one stamp and LWW (strictly newer wins) would see a
+ * tie. A few milliseconds between the two devices' edits makes the order real.
+ */
+const tick = () => new Promise((resolve) => setTimeout(resolve, 10));
+
+/** Inserts a lab on A and ships it to B, so a later edit on either side is a
+ *  genuine second change of the same row (the LWW case), not a first insert. */
+async function shareLab(a: SqliteEngine, b: SqliteEngine, transport: FakeTransport, id: string, name: string) {
+  insertLab(a, id, name);
+  const sent = await exportSyncPackage(a, transport, dek, ensureDeviceId(b));
+  await applySyncPackage(b, transport.files.get(sent!.name)!, dek);
+}
+
 describe('syncService (Phase A: inserts only)', () => {
   it('exports a sealed package whose insert applies on the peer', async () => {
     const a = await makeEngine();
@@ -140,7 +155,7 @@ describe('syncService (Phase A: inserts only)', () => {
     await expect(unsealSyncPackage(sealed, otherKey)).rejects.toThrow();
   });
 
-  it('records a non-insert change without applying it (Phase B/C)', async () => {
+  it('records a delete without applying it (Phase C)', async () => {
     const a = await makeEngine();
     const b = await makeEngine();
     const transport = new FakeTransport();
@@ -149,18 +164,20 @@ describe('syncService (Phase A: inserts only)', () => {
     const first = await exportSyncPackage(a, transport, dek, ensureDeviceId(b));
     await applySyncPackage(b, transport.files.get(first!.name)!, dek);
 
-    a.run(`UPDATE labs SET name = 'After' WHERE id = 'lab-a3'`);
+    a.run(`DELETE FROM labs WHERE id = 'lab-a3'`);
     const second = await exportSyncPackage(a, transport, dek, ensureDeviceId(b));
     const result = await applySyncPackage(b, transport.files.get(second!.name)!, dek);
 
     expect(result.deferred).toBe(1);
+    // Phase C owns tombstones: the row must not vanish before then.
     expect(labName(b, 'lab-a3')).toBe('Before');
-    // Kept in the archive so Phase B's Conflict Log can show/restore it.
-    const archived = b.get<{ row_id: string; origin_device: string }>(
-      `SELECT row_id, origin_device FROM sync_archive WHERE table_name = 'labs'`,
+    // Both sides are kept in the archive so the Conflict Log can show it.
+    const archived = b.get<{ row_id: string; origin_device: string; loser_json: string | null }>(
+      `SELECT row_id, origin_device, loser_json FROM sync_archive WHERE table_name = 'labs'`,
     );
     expect(archived?.row_id).toBe('["lab-a3"]');
     expect(archived?.origin_device).toBe(ensureDeviceId(a));
+    expect(archived?.loser_json).toBe('null');
   });
 
   it('pulls every unseen package through the transport', async () => {
@@ -176,5 +193,116 @@ describe('syncService (Phase A: inserts only)', () => {
     expect(results.filter((r) => r.applied > 0)).toHaveLength(2);
     expect(labName(b, 'lab-p1')).toBe('Pull One');
     expect(labName(b, 'lab-p2')).toBe('Pull Two');
+  });
+});
+
+describe('syncService (Phase B: updates with last-write-wins)', () => {
+  it('applies the newer update and archives the losing row', async () => {
+    const a = await makeEngine();
+    const b = await makeEngine();
+    const transport = new FakeTransport();
+    await shareLab(a, b, transport, 'lab-lww1', 'Original');
+
+    // B edits first, A edits after: A's stamp is the newest.
+    b.run(`UPDATE labs SET name = 'Edited on B' WHERE id = 'lab-lww1'`);
+    await tick();
+    a.run(`UPDATE labs SET name = 'Edited on A' WHERE id = 'lab-lww1'`);
+
+    const sent = await exportSyncPackage(a, transport, dek, ensureDeviceId(b));
+    const result = await applySyncPackage(b, transport.files.get(sent!.name)!, dek);
+
+    expect(result.applied).toBe(1);
+    expect(result.deferred).toBe(0);
+    expect(labName(b, 'lab-lww1')).toBe('Edited on A');
+
+    const archived = b.get<{ loser_json: string; winner_json: string; origin_device: string; at: string }>(
+      `SELECT loser_json, winner_json, origin_device, at FROM sync_archive
+        WHERE table_name = 'labs' AND row_id = '["lab-lww1"]'`,
+    );
+    expect(JSON.parse(archived!.loser_json).name).toBe('Edited on B');
+    expect(JSON.parse(archived!.winner_json).name).toBe('Edited on A');
+    expect(archived!.origin_device).toBe(ensureDeviceId(a));
+    expect(archived!.at).toBeTruthy();
+  });
+
+  it('skips an older update and archives nothing', async () => {
+    const a = await makeEngine();
+    const b = await makeEngine();
+    const transport = new FakeTransport();
+    await shareLab(a, b, transport, 'lab-lww2', 'Original');
+
+    // A edits first and its package is sealed...
+    a.run(`UPDATE labs SET name = 'Stale from A' WHERE id = 'lab-lww2'`);
+    const sent = await exportSyncPackage(a, transport, dek, ensureDeviceId(b));
+    await tick();
+    // ...then B edits the same row: B's local change is newer than the package.
+    b.run(`UPDATE labs SET name = 'Fresh on B' WHERE id = 'lab-lww2'`);
+
+    const result = await applySyncPackage(b, transport.files.get(sent!.name)!, dek);
+
+    expect(result.applied).toBe(0);
+    expect(result.skipped).toBe(1);
+    expect(labName(b, 'lab-lww2')).toBe('Fresh on B');
+    expect(b.rowCount('sync_archive')).toBe(0);
+  });
+
+  it('treats an insert over an existing row as an update (newer wins, loser archived)', async () => {
+    const a = await makeEngine();
+    const b = await makeEngine();
+    const transport = new FakeTransport();
+
+    insertLab(b, 'lab-dup', 'Local on B');
+    await tick();
+    insertLab(a, 'lab-dup', 'Remote on A');
+
+    const sent = await exportSyncPackage(a, transport, dek, ensureDeviceId(b));
+    const result = await applySyncPackage(b, transport.files.get(sent!.name)!, dek);
+
+    expect(result.applied).toBe(1);
+    expect(labName(b, 'lab-dup')).toBe('Remote on A');
+    const archived = b.get<{ loser_json: string; winner_json: string }>(
+      `SELECT loser_json, winner_json FROM sync_archive WHERE table_name = 'labs' AND row_id = '["lab-dup"]'`,
+    );
+    expect(JSON.parse(archived!.loser_json).name).toBe('Local on B');
+    expect(JSON.parse(archived!.winner_json).name).toBe('Remote on A');
+  });
+
+  it('keeps the local row when an insert-over-existing is older', async () => {
+    const a = await makeEngine();
+    const b = await makeEngine();
+    const transport = new FakeTransport();
+
+    insertLab(a, 'lab-dup2', 'Remote on A');
+    const sent = await exportSyncPackage(a, transport, dek, ensureDeviceId(b));
+    await tick();
+    insertLab(b, 'lab-dup2', 'Local on B');
+
+    const result = await applySyncPackage(b, transport.files.get(sent!.name)!, dek);
+
+    expect(result.applied).toBe(0);
+    expect(result.skipped).toBe(1);
+    expect(labName(b, 'lab-dup2')).toBe('Local on B');
+    expect(b.rowCount('sync_archive')).toBe(0);
+  });
+
+  it('writes the winning row exactly as received (no recomputed columns)', async () => {
+    const a = await makeEngine();
+    const b = await makeEngine();
+    const transport = new FakeTransport();
+    await shareLab(a, b, transport, 'lab-lww3', 'Original');
+
+    // A money column and a text column, both written by A.
+    b.run(`UPDATE labs SET name = 'Local' WHERE id = 'lab-lww3'`);
+    await tick();
+    a.run(`UPDATE labs SET name = 'Exact', opening_balance = 1234.56 WHERE id = 'lab-lww3'`);
+
+    const sent = await exportSyncPackage(a, transport, dek, ensureDeviceId(b));
+    await applySyncPackage(b, transport.files.get(sent!.name)!, dek);
+
+    const row = b.get<{ name: string; opening_balance: number }>(
+      'SELECT name, opening_balance FROM labs WHERE id = ?',
+      ['lab-lww3'],
+    );
+    expect(row).toEqual({ name: 'Exact', opening_balance: 1234.56 });
   });
 });
