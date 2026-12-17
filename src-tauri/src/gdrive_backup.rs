@@ -399,6 +399,20 @@ fn list_query(folder_id: &str) -> String {
     )
 }
 
+/// Lists the two-way sync objects inside `folder_id`.
+///
+/// Sync packages (`.dsync`) and retention manifests (`.applied.json`) share
+/// the SAME folder as the backups - there is one folder per install - but
+/// neither name contains `.dentalbackup`, so the backup query can never see
+/// them. Keeping the two queries apart also protects sync history from the
+/// backup retention, which deletes whatever the backup list shows.
+fn sync_list_query(folder_id: &str) -> String {
+    format!(
+        "'{}' in parents and trashed = false and (name contains '.dsync' or name contains '.applied.json')",
+        folder_id.trim()
+    )
+}
+
 /// The backup's file name is a display label, not a path: reject the empty
 /// name and anything that would read as a path before a request is built.
 fn validate_file_name(name: &str) -> Result<&str, String> {
@@ -818,16 +832,22 @@ pub async fn gdrive_upload(
     })
 }
 
-/// The backup files in the folder, newest first.
+/// The files in the folder, newest first. `kind = "sync"` lists the two-way
+/// sync objects instead of the backups (they share the folder); anything else
+/// is the backups. A missing `kind` keeps every existing caller unchanged.
 #[tauri::command]
-pub async fn gdrive_list(app: AppHandle) -> Result<CloudFileList, String> {
+pub async fn gdrive_list(app: AppHandle, kind: Option<String>) -> Result<CloudFileList, String> {
     let token = access_token(&app).await?;
     let client = http_client()?;
     let folder = resolve_folder(&app, &client, &token).await?;
+    let query = match kind.as_deref() {
+        Some("sync") => sync_list_query(&folder),
+        _ => list_query(&folder),
+    };
     let response = client
         .get(format!(
             "{DRIVE_API}/files?fields=files(id,name,size,modifiedTime)&orderBy=modifiedTime%20desc&pageSize=50&q={}",
-            form_encode(&list_query(&folder))
+            form_encode(&query)
         ))
         .bearer_auth(&token)
         .send()
@@ -983,6 +1003,16 @@ mod tests {
         let list = list_query("folder-1");
         assert!(list.contains("'folder-1' in parents"));
         assert!(list.contains(".dentalbackup"));
+    }
+
+    #[test]
+    fn the_sync_listing_is_its_own_family() {
+        let sync = sync_list_query("folder-1");
+        assert!(sync.contains("'folder-1' in parents"));
+        assert!(sync.contains(".dsync"));
+        assert!(sync.contains(".applied.json"));
+        // Never the backups: the backup retention deletes what its list shows.
+        assert!(!sync.contains(".dentalbackup"));
     }
 
     #[test]

@@ -729,3 +729,101 @@ export async function runSyncCycle(
   const pruned = await pruneSyncPackages(transport, engine);
   return { sent: sent?.name ?? null, applied, pruned };
 }
+
+/** Local changes recorded but not exported yet - the card's "pending" count. */
+export function pendingSyncChanges(engine: SqliteEngine): number {
+  return Number(
+    engine.scalar('SELECT COUNT(*) FROM __sync_log WHERE seq > ?', [lastExportSeq(engine)]) ?? 0,
+  );
+}
+
+// ------------------------------------------------------------ auto cadence
+
+export type AutoSyncState = 'running' | 'ok' | 'error';
+
+export interface AutoSyncStatus {
+  state: AutoSyncState;
+  /** When the last run finished (ISO); null before any run. */
+  at: string | null;
+  /** The last successful exchange, kept across a later failure. */
+  result: SyncCycleResult | null;
+  error: string | null;
+}
+
+export interface AutoSyncOptions {
+  /**
+   * One exchange. The app passes `() => runSyncCycle(engine, transport, dek)`:
+   * binding it at the call site keeps the cadence testable without a database.
+   */
+  run: () => Promise<SyncCycleResult>;
+  /** Default: five minutes. */
+  intervalMs?: number;
+  /**
+   * Where 'online' is listened for. Defaults to the browser window when one
+   * exists - tests inject a plain EventTarget.
+   */
+  windowTarget?: EventTarget | null;
+  onStatus?: (status: AutoSyncStatus) => void;
+}
+
+/**
+ * Repeats one sync exchange: immediately, every `intervalMs`, and whenever the
+ * network comes back ('online').
+ *
+ * Runs never overlap: a trigger while one is in flight is dropped, because the
+ * next interval covers whatever it would have done. Failures stay inside this
+ * function - a broken sync must never throw out of a timer - and are reported
+ * through `onStatus` like success is. Returns the stop function.
+ */
+export function startAutoSync(opts: AutoSyncOptions): () => void {
+  const intervalMs = opts.intervalMs ?? 5 * 60_000;
+  const target =
+    opts.windowTarget !== undefined
+      ? opts.windowTarget
+      : typeof window !== 'undefined' && typeof window.addEventListener === 'function'
+        ? window
+        : null;
+
+  let stopped = false;
+  let running = false;
+  let last: AutoSyncStatus = { state: 'ok', at: null, result: null, error: null };
+
+  const report = (next: AutoSyncStatus): void => {
+    last = next;
+    try {
+      opts.onStatus?.(next);
+    } catch {
+      /* A listener's own failure must not break the cadence. */
+    }
+  };
+
+  const runOnce = async (): Promise<void> => {
+    if (stopped || running) return;
+    running = true;
+    report({ ...last, state: 'running', error: null });
+    try {
+      const result = await opts.run();
+      report({ state: 'ok', at: new Date().toISOString(), result, error: null });
+    } catch (err) {
+      report({
+        state: 'error',
+        at: new Date().toISOString(),
+        result: last.result,
+        error: err instanceof Error ? err.message : String(err),
+      });
+    } finally {
+      running = false;
+    }
+  };
+
+  void runOnce();
+  const timer = setInterval(() => void runOnce(), intervalMs);
+  const onOnline = () => void runOnce();
+  target?.addEventListener('online', onOnline);
+
+  return () => {
+    stopped = true;
+    clearInterval(timer);
+    target?.removeEventListener('online', onOnline);
+  };
+}

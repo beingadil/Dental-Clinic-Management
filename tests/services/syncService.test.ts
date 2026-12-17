@@ -1,4 +1,4 @@
-import { describe, it, expect, beforeAll } from 'vitest';
+import { describe, it, expect, beforeAll, beforeEach, afterEach, vi } from 'vitest';
 import initSqlJs from 'sql.js';
 import { SqliteEngine } from '../../src/db/engine';
 import { generateDek, isEncryptedSnapshot } from '../../src/db/atRest';
@@ -14,6 +14,8 @@ import {
   pruneSyncPackages,
   publishSyncManifest,
   runSyncCycle,
+  startAutoSync,
+  type AutoSyncStatus,
   type SyncTransport,
 } from '../../src/services/syncService';
 
@@ -368,5 +370,81 @@ describe('syncService (Phase B: updates with last-write-wins)', () => {
       ['lab-lww3'],
     );
     expect(row).toEqual({ name: 'Exact', opening_balance: 1234.56 });
+  });
+});
+
+describe('startAutoSync (Phase D cadence)', () => {
+  beforeEach(() => vi.useFakeTimers());
+  afterEach(() => vi.useRealTimers());
+
+  const cycle = { sent: null, applied: 0, pruned: 0 };
+
+  it('runs immediately, then on the interval and on reconnect, without overlap', async () => {
+    let release!: () => void;
+    const gate = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    const run = vi.fn(async () => {
+      await gate;
+      return cycle;
+    });
+    const target = new EventTarget();
+    const states: string[] = [];
+
+    const stop = startAutoSync({
+      run,
+      intervalMs: 1000,
+      windowTarget: target,
+      onStatus: (status: AutoSyncStatus) => states.push(status.state),
+    });
+
+    // Immediate run, held open by the gate.
+    expect(run).toHaveBeenCalledTimes(1);
+    expect(states).toEqual(['running']);
+
+    // An interval tick while it is still running is dropped: no overlap.
+    await vi.advanceTimersByTimeAsync(1000);
+    expect(run).toHaveBeenCalledTimes(1);
+
+    // Reconnect is dropped for the same reason.
+    target.dispatchEvent(new Event('online'));
+    await vi.advanceTimersByTimeAsync(0);
+    expect(run).toHaveBeenCalledTimes(1);
+
+    // Finish the first run: the next tick starts a second one.
+    release();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(states).toContain('ok');
+    await vi.advanceTimersByTimeAsync(1000);
+    expect(run).toHaveBeenCalledTimes(2);
+
+    // Stop cancels both the interval and the online listener.
+    stop();
+    await vi.advanceTimersByTimeAsync(5000);
+    target.dispatchEvent(new Event('online'));
+    await vi.advanceTimersByTimeAsync(0);
+    expect(run).toHaveBeenCalledTimes(2);
+  });
+
+  it('reports a failed run instead of throwing out of the timer', async () => {
+    const run = vi.fn(async () => {
+      throw new Error('offline');
+    });
+    const statuses: AutoSyncStatus[] = [];
+
+    startAutoSync({
+      run,
+      intervalMs: 1000,
+      windowTarget: null,
+      onStatus: (status) => statuses.push(status),
+    });
+
+    await vi.advanceTimersByTimeAsync(0);
+    expect(statuses.at(-1)?.state).toBe('error');
+    expect(statuses.at(-1)?.error).toBe('offline');
+
+    // The cadence keeps going after a failure.
+    await vi.advanceTimersByTimeAsync(1000);
+    expect(run).toHaveBeenCalledTimes(2);
   });
 });
