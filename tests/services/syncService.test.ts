@@ -11,6 +11,8 @@ import {
   unsealSyncPackage,
   SYNC_PACKAGE_MAGIC,
   type SyncPackage,
+  pruneSyncPackages,
+  publishSyncManifest,
   type SyncTransport,
 } from '../../src/services/syncService';
 
@@ -37,6 +39,10 @@ class FakeTransport implements SyncTransport {
     const file = this.files.get(name);
     if (!file) throw new Error(`No such package: ${name}`);
     return file;
+  }
+
+  async remove(name: string): Promise<void> {
+    this.files.delete(name);
   }
 }
 
@@ -155,7 +161,7 @@ describe('syncService (Phase A: inserts only)', () => {
     await expect(unsealSyncPackage(sealed, otherKey)).rejects.toThrow();
   });
 
-  it('records a delete without applying it (Phase C)', async () => {
+  it('applies a newer delete and archives the removed row (Phase C)', async () => {
     const a = await makeEngine();
     const b = await makeEngine();
     const transport = new FakeTransport();
@@ -168,16 +174,53 @@ describe('syncService (Phase A: inserts only)', () => {
     const second = await exportSyncPackage(a, transport, dek, ensureDeviceId(b));
     const result = await applySyncPackage(b, transport.files.get(second!.name)!, dek);
 
-    expect(result.deferred).toBe(1);
-    // Phase C owns tombstones: the row must not vanish before then.
-    expect(labName(b, 'lab-a3')).toBe('Before');
-    // Both sides are kept in the archive so the Conflict Log can show it.
+    expect(result.applied).toBe(1);
+    expect(labName(b, 'lab-a3')).toBeFalsy();
+    // The removed row is kept in the archive so the Conflict Log can show it.
     const archived = b.get<{ row_id: string; origin_device: string; loser_json: string | null }>(
       `SELECT row_id, origin_device, loser_json FROM sync_archive WHERE table_name = 'labs'`,
     );
     expect(archived?.row_id).toBe('["lab-a3"]');
     expect(archived?.origin_device).toBe(ensureDeviceId(a));
-    expect(archived?.loser_json).toBe('null');
+  });
+
+  it('keeps a newer local edit when an older delete arrives', async () => {
+    const a = await makeEngine();
+    const b = await makeEngine();
+    const transport = new FakeTransport();
+
+    insertLab(a, 'lab-a4', 'Original');
+    const first = await exportSyncPackage(a, transport, dek, ensureDeviceId(b));
+    await applySyncPackage(b, transport.files.get(first!.name)!, dek);
+
+    a.run(`DELETE FROM labs WHERE id = 'lab-a4'`);
+    const second = await exportSyncPackage(a, transport, dek, ensureDeviceId(b));
+
+    // B edits the same row AFTER A made the tombstone.
+    await new Promise((r) => setTimeout(r, 5));
+    b.run(`UPDATE labs SET name = 'Edited on B' WHERE id = 'lab-a4'`);
+
+    await applySyncPackage(b, transport.files.get(second!.name)!, dek);
+    expect(labName(b, 'lab-a4')).toBe('Edited on B');
+  });
+
+  it('prunes only packages every consumer has applied', async () => {
+    const a = await makeEngine();
+    const b = await makeEngine();
+    const transport = new FakeTransport();
+
+    insertLab(a, 'lab-p9', 'Keep me');
+    const sent = await exportSyncPackage(a, transport, dek, ensureDeviceId(b));
+
+    // B has not applied it: nothing may be pruned.
+    expect(await pruneSyncPackages(transport, b)).toBe(0);
+    expect(transport.files.has(sent!.name)).toBe(true);
+
+    await applySyncPackage(b, transport.files.get(sent!.name)!, dek);
+    await publishSyncManifest(transport, b);
+
+    expect(await pruneSyncPackages(transport, b)).toBe(1);
+    expect(transport.files.has(sent!.name)).toBe(false);
   });
 
   it('pulls every unseen package through the transport', async () => {

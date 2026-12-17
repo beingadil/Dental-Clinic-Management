@@ -63,6 +63,8 @@ export interface SyncTransport {
   upload(name: string, data: Uint8Array): Promise<void>;
   list(): Promise<string[]>;
   download(name: string): Promise<Uint8Array>;
+  /** Deletes one object - used only by retention, for fully-consumed packages. */
+  remove(name: string): Promise<void>;
 }
 
 export interface SyncExportResult {
@@ -308,12 +310,8 @@ export async function applySyncPackage(
         result.skipped++;
         continue;
       }
-      if (change.op === 'delete') {
-        recordDeferred(tx, change);
-        result.deferred++;
-        continue;
-      }
-      const outcome = applyUpsert(tx, change, seen);
+      const outcome =
+        change.op === 'delete' ? applyDelete(tx, change, seen) : applyUpsert(tx, change, seen);
       if (outcome === 'applied') result.applied++;
       else result.skipped++;
     }
@@ -359,23 +357,35 @@ function applyUpsert(
   if (!incoming) return 'skipped';
 
   const local = readLiveRow(tx, change.table, change.rowId);
-  if (!local) return insertRow(tx, change, incoming);
-
-  // An insert for a row that already exists is an update in disguise: same
-  // row, same LWW rule.
-  const key = `${change.table}\u0000${change.rowId}`;
-  let baseline = seen.get(key);
-  if (baseline === undefined) {
-    baseline =
-      tx.get<{ ts: string | null }>(
-        `SELECT MAX(changed_at) AS ts FROM __sync_log WHERE table_name = ? AND row_id = ?`,
-        [change.table, change.rowId],
-      )?.ts ?? null;
-  }
+  /* The clock is consulted even when the row is ABSENT: a row deleted by a
+     peer leaves a tombstone in the log, and an older insert/update package
+     must not resurrect it. (A never-seen row has no baseline and goes in.)
+     An insert for a row that already exists is an update in disguise: same
+     row, same LWW rule. */
+  const baseline = baselineFor(tx, change, seen);
   if (!isNewer(change.changedAt, baseline)) return 'skipped';
+  if (!local) return insertRow(tx, change, incoming);
   if (!overwriteRow(tx, change, incoming, local)) return 'skipped';
-  seen.set(key, change.changedAt);
+  seen.set(`${change.table}\u0000${change.rowId}`, change.changedAt);
   return 'applied';
+}
+
+/** The local row's latest change stamp (see applyUpsert), cached per package. */
+function baselineFor(
+  tx: TransactionApi,
+  change: SyncChange,
+  seen: Map<string, string | null>,
+): string | null {
+  const key = `${change.table}\u0000${change.rowId}`;
+  const cached = seen.get(key);
+  if (cached !== undefined) return cached;
+  const ts =
+    tx.get<{ ts: string | null }>(
+      `SELECT MAX(changed_at) AS ts FROM __sync_log WHERE table_name = ? AND row_id = ?`,
+      [change.table, change.rowId],
+    )?.ts ?? null;
+  seen.set(key, ts);
+  return ts;
 }
 
 function insertRow(
@@ -467,15 +477,33 @@ function writableEntries(
 }
 
 /**
- * Phase B: deletes are recorded, never applied.
- *
- * TODO(Phase C): a delete applies only when its tombstone is newer than the
- * local row's last change. Until then the incoming tombstone and the current
- * local row are archived so the Conflict Log can show what was deferred, and
- * marking the package applied avoids duplicating the record on every retry.
+ * Phase C: a tombstone applies only when it is newer than the local row's
+ * last change - an old delete may never erase a newer local edit. Either way
+ * both sides are archived, so the Conflict Log shows what was removed or what
+ * was kept instead.
  */
-function recordDeferred(tx: TransactionApi, change: SyncChange): void {
-  archiveConflict(tx, change, change.payload, readLiveRow(tx, change.table, change.rowId));
+function applyDelete(
+  tx: TransactionApi,
+  change: SyncChange,
+  seen: Map<string, string | null>,
+): 'applied' | 'skipped' {
+  const local = readLiveRow(tx, change.table, change.rowId);
+  if (!local) return 'skipped'; // already gone
+  if (!isNewer(change.changedAt, baselineFor(tx, change, seen))) {
+    archiveConflict(tx, change, change.payload, local); // kept the newer local edit
+    return 'skipped';
+  }
+  const keys = primaryKeyColumns(tx, change.table);
+  const keyValues = parseRowId(change.rowId);
+  if (!keys.length || !keyValues || keyValues.length !== keys.length) return 'skipped';
+
+  tx.run(`DELETE FROM ${change.table} WHERE ${whereClause(keys)}`, keyValues);
+  // The delete trigger logged it with OUR clock; keep the source's stamp so
+  // LWW stays honest across relays.
+  restampLogEntry(tx, change);
+  archiveConflict(tx, change, local, null);
+  seen.set(`${change.table}\u0000${change.rowId}`, change.changedAt);
+  return 'applied';
 }
 
 function archiveConflict(
@@ -588,4 +616,77 @@ function comparePackages(a: string, b: string): number {
   const pb = /^(.*)-(\d+)-(\d+)\.dsync$/.exec(b);
   if (!pa || !pb) return a.localeCompare(b);
   return pa[1] === pb[1] ? Number(pa[2]) - Number(pb[2]) : pa[1].localeCompare(pb[1]);
+}
+
+// ---------------------------------------------------------------- retention
+
+/** Applied watermark per ORIGIN device, as each device publishes it. */
+export type SyncManifest = Record<string, number>;
+
+const MANIFEST_SUFFIX = '.applied.json';
+const manifestName = (deviceId: string): string => `${deviceId}${MANIFEST_SUFFIX}`;
+
+/** This device's applied watermarks, from its own peer table. */
+function localManifest(engine: SqliteEngine): SyncManifest {
+  const rows = engine.all<{ peer_device_id: string; applied_through_seq: number }>(
+    'SELECT peer_device_id, applied_through_seq FROM sync_peers',
+  );
+  return Object.fromEntries(rows.map((r) => [r.peer_device_id, Number(r.applied_through_seq) || 0]));
+}
+
+/**
+ * Publishes this device's watermark file so peers can decide what is safe to
+ * prune. Call it after applying packages.
+ */
+export async function publishSyncManifest(
+  transport: SyncTransport,
+  engine: SqliteEngine,
+): Promise<void> {
+  const deviceId = ensureDeviceId(engine);
+  const body = new TextEncoder().encode(JSON.stringify(localManifest(engine)));
+  await transport.upload(manifestName(deviceId), body);
+}
+
+/**
+ * Deletes only packages EVERY consumer has applied - never one a peer has not
+ * consumed yet. A package `A-from-to` is consumable once every device other
+ * than A reports `applied[A] >= to` in its manifest; an unreadable or missing
+ * manifest keeps everything (fail safe: leaking a file beats losing history).
+ */
+export async function pruneSyncPackages(
+  transport: SyncTransport,
+  engine: SqliteEngine,
+): Promise<number> {
+  const deviceId = ensureDeviceId(engine);
+  const names = await transport.list();
+
+  const manifests = new Map<string, SyncManifest>();
+  manifests.set(deviceId, localManifest(engine));
+  for (const name of names.filter((n) => n.endsWith(MANIFEST_SUFFIX))) {
+    const device = name.slice(0, -MANIFEST_SUFFIX.length);
+    if (device === deviceId) continue; // ours is the live one above
+    try {
+      const parsed = JSON.parse(new TextDecoder().decode(await transport.download(name))) as SyncManifest;
+      if (!parsed || typeof parsed !== 'object') return 0;
+      manifests.set(device, parsed);
+    } catch {
+      return 0;
+    }
+  }
+
+  let removed = 0;
+  for (const name of names.filter((n) => n.endsWith('.dsync'))) {
+    const match = /^(.+)-(\d+)-(\d+)\.dsync$/.exec(name);
+    if (!match) continue;
+    const origin = match[1];
+    const toSeq = Number(match[3]);
+    // The origin is the producer, not a consumer of its own package.
+    const consumers = [...manifests.keys()].filter((device) => device !== origin);
+    if (consumers.length === 0) continue;
+    const consumed = consumers.every((device) => (manifests.get(device)?.[origin] ?? -1) >= toSeq);
+    if (!consumed) continue;
+    await transport.remove(name);
+    removed++;
+  }
+  return removed;
 }
