@@ -16,6 +16,7 @@ import { loadAuthIndex, saveAuthIndex } from '../db/authIndexStore';
 import { flushNow, installAutoPersistence, persistEngineNow, rearmAutoPersistence } from '../db/persistence';
 import { saveSafetySnapshot } from './safetySnapshotStore';
 import { canManageSystem } from './permissions';
+import { resetSyncIdentity } from './syncService';
 
 /**
  * Phase 8 — `.dentalbackup` package format.
@@ -464,6 +465,11 @@ export async function applyRestoredBytes(
   try { engine.run('DELETE FROM sessions'); } catch { /* table absent in old payload */ }
   try { localStorage.removeItem('dsw_session_token'); } catch { /* storage unavailable */ }
   try { sessionStorage.removeItem('dsw_session_token'); } catch { /* storage unavailable */ }
+
+  /* Same reasoning for the sync identity: it belongs to the machine the
+     backup came from. Re-derive it BEFORE the persist below, so the restored
+     file on disk already carries this install's identity. */
+  try { resetSyncIdentity(engine); } catch { /* table absent in old payload */ }
 
   const persisted = await persistEngineNow(engine);
   if (!persisted) {

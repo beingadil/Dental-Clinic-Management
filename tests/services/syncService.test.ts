@@ -113,7 +113,6 @@ describe('syncService (Phase A: inserts only)', () => {
 
     const replay = await applySyncPackage(b, sealed, dek);
     expect(replay.applied).toBe(0);
-    expect(replay.deferred).toBe(0);
     expect(b.rowCount('__sync_log')).toBe(logBefore);
     expect(b.scalar('SELECT COUNT(*) FROM labs WHERE id = ?', ['lab-a2'])).toBe(1);
   });
@@ -278,7 +277,6 @@ describe('syncService (Phase B: updates with last-write-wins)', () => {
     const result = await applySyncPackage(b, transport.files.get(sent!.name)!, dek);
 
     expect(result.applied).toBe(1);
-    expect(result.deferred).toBe(0);
     expect(labName(b, 'lab-lww1')).toBe('Edited on A');
 
     const archived = b.get<{ loser_json: string; winner_json: string; origin_device: string; at: string }>(

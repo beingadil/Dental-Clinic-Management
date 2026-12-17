@@ -79,8 +79,6 @@ export interface SyncApplyResult {
   applied: number;
   /** Already present and older, our own relayed change, or unusable entry. */
   skipped: number;
-  /** Changes kept for a later phase instead of applied (deletes, Phase C). */
-  deferred: number;
   /** True when the package was our own or had already been applied. */
   noop: boolean;
 }
@@ -113,6 +111,22 @@ export function ensureDeviceId(engine: SqliteEngine): string {
   if (typeof existing === 'string' && existing) return existing;
   const id = randomDeviceId();
   engine.run(`INSERT OR REPLACE INTO sync_meta (key, value) VALUES ('device_id', ?)`, [id]);
+  return id;
+}
+
+/**
+ * A restored database carries the OTHER install's sync identity (device id,
+ * peer watermarks, export watermark). Re-derive a fresh one so this install
+ * does not keep exporting the old device's history under its name: a new
+ * device id, no peer watermarks, and the export watermark at the current head
+ * (the restored history already lives on the peers that produced it).
+ */
+export function resetSyncIdentity(engine: SqliteEngine): string {
+  const id = randomDeviceId();
+  const head = Number(engine.scalar('SELECT COALESCE(MAX(seq), 0) FROM __sync_log') ?? 0);
+  engine.run(`INSERT OR REPLACE INTO sync_meta (key, value) VALUES ('device_id', ?)`, [id]);
+  engine.run(`INSERT OR REPLACE INTO sync_meta (key, value) VALUES ('last_export_seq', ?)`, [String(head)]);
+  engine.run('DELETE FROM sync_peers');
   return id;
 }
 
@@ -269,7 +283,7 @@ export async function exportSyncPackage(
 
 // -------------------------------------------------------------------- apply
 
-const noopResult = (): SyncApplyResult => ({ applied: 0, skipped: 0, deferred: 0, noop: true });
+const noopResult = (): SyncApplyResult => ({ applied: 0, skipped: 0, noop: true });
 
 /**
  * Applies one sealed package. Replaying the same package is a no-op:
@@ -289,7 +303,7 @@ export async function applySyncPackage(
   );
   if (pkg.toSeq <= appliedThrough) return noopResult();
 
-  const result: SyncApplyResult = { applied: 0, skipped: 0, deferred: 0, noop: false };
+  const result: SyncApplyResult = { applied: 0, skipped: 0, noop: false };
   engine.transaction((tx) => {
     // A package can list a child before its parent is reachable; check FKs at
     // COMMIT against the final state instead of per statement.
