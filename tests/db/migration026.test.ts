@@ -41,7 +41,10 @@ describe('migration 026 — RBAC v2 roles + user clinic scope', () => {
     const SQL = await initSqlJs();
     const eng = await SqliteEngine.create(SQL, null);
     const { MIGRATIONS } = await import('../../src/db/migrations');
-    eng.migrate(MIGRATIONS.filter((m: any) => m.version !== 26));
+    // Build the v25 world first, then upgrade it in order - migrations replay
+    // exactly as on a real database (an out-of-order subset breaks any later
+    // migration that references a table an earlier one creates).
+    eng.migrate(MIGRATIONS.filter((m: any) => m.version <= 25));
 
     // A v25 database: realistic live rows in the old four-role schema.
     const seed = (id: string, username: string, role: string) =>
@@ -56,7 +59,7 @@ describe('migration 026 — RBAC v2 roles + user clinic scope', () => {
     seed('a4', 'sana', 'Lab Admin');
     seed('a5', 'hidden', 'Super Admin');
 
-    eng.migrate([MIGRATIONS.find((m: any) => m.version === 26)!]);
+    eng.migrate(MIGRATIONS.filter((m: any) => m.version >= 26));
 
     const rows = eng.all<{ id: string; role: string }>('SELECT id, role FROM users ORDER BY id');
     expect(rows.map((r) => r.role)).toEqual([
@@ -73,10 +76,10 @@ describe('migration 026 — RBAC v2 roles + user clinic scope', () => {
     expect(adil?.password_hash).toBe('h');
     expect(adil?.is_super_admin).toBe(0);
 
-    // Schema version advanced.
+    // Schema version advanced to the latest migration.
     const meta = eng.get<{ value: string }>(
       `SELECT value FROM app_meta WHERE key = 'schema_version'`
     );
-    expect(meta?.value).toBe('26');
+    expect(meta?.value).toBe(String(Math.max(...MIGRATIONS.map((m: any) => m.version))));
   });
 });
