@@ -1,7 +1,7 @@
 {
   "name": "dental-solutions",
   "private": true,
-  "version": "2.46.1",
+  "version": "2.46.2",
   "type": "module",
   "scripts": {
     "dev": "node scripts/verify-binaries.mjs && npm run role:check && vite --port=3000 --host=0.0.0.0",
@@ -60,7 +60,7 @@
     "sharp": "^0.35.5",
     "tailwindcss": "^4.1.14",
     "typescript": "~5.8.2",
-    "vite": "^6.4.5",
+    "vite": "^6.4.6",
     "vitest": "^5.0.3"
   },
   "overrides": {
