@@ -4,7 +4,7 @@ import React, { useState, useMemo } from 'react';
 import { useApp } from '../../context/AppContext';
 import { Invoice, PaymentRecord, AccountAdjustment, AdvancePayment } from '../../types';
 import { downloadCSV } from '../../services/csvExport';
-import { can, canPost } from '../../services/permissions';
+import { can, canPost, deniedTooltip } from '../../services/permissions';
 import { ConfirmDialog } from '../common/ui';
 import { InvoiceStatementModal } from './InvoiceStatementModal';
 import { CaseJobSlipModal } from '../cases/CaseJobSlipModal';
@@ -124,6 +124,10 @@ export const BillingView: React.FC = () => {
     canPost(user, 'credit:issue') || canPost(user, 'debit:issue') || canPost(user, 'refund:issue');
   const canDeleteAdjustments = canPost(user, 'payment:edit');
   const canEditClinic = can(user, 'clinic:edit');
+  /* A voucher is a receipt: correcting or deleting one is a payment edit, and
+     the row's controls must say so instead of accepting a click the command
+     will silently deny (BILL-18). */
+  const canEditVouchers = canPost(user, 'payment:edit');
   const renumberPlan = useMemo(() => {
     /* Preview exactly what the context command is allowed to change: the
        per-type issue permission that governs correcting that document. */
@@ -427,7 +431,7 @@ export const BillingView: React.FC = () => {
                 (sidebar → Print Invoices), so the duplicate entry point that
                 used to sit in this header is gone. */}
 
-            {clinicFilter !== 'all' && (
+            {clinicFilter !== 'all' && can(user, 'ledger:view') && (
               <button
                 type="button"
                 onClick={() => setClinicStatementModalId(clinicFilter)}
@@ -614,6 +618,7 @@ export const BillingView: React.FC = () => {
                       type="button"
                       onClick={(e) => {
                         e.stopPropagation();
+                        if (!canEditVouchers) return;
                         const primary = v.slices[0];
                         setVoucherToEdit({
                           ...primary,
@@ -632,18 +637,24 @@ export const BillingView: React.FC = () => {
                           })),
                         } as PaymentRecord);
                       }}
-                      className="p-1.5 rounded-lg text-slate-400 hover:text-indigo-600 hover:bg-slate-100 active:scale-[0.96] transition-colors cursor-pointer"
-                      title={`Edit voucher ${v.number}`}
+                      disabled={!canEditVouchers}
+                      title={canEditVouchers ? `Edit voucher ${v.number}` : deniedTooltip}
                       aria-label={`Edit voucher ${v.number}`}
+                      className="p-1.5 rounded-lg text-slate-400 hover:text-indigo-600 hover:bg-slate-100 active:scale-[0.96] transition-colors cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed disabled:hover:bg-transparent disabled:hover:text-slate-400"
                     >
                       <Pencil className="w-4 h-4" />
                     </button>
                     <button
                       type="button"
-                      onClick={(e) => { e.stopPropagation(); setPaymentGroupToDelete(v.slices); }}
-                      className="p-1.5 rounded-lg text-rose-600 hover:text-rose-700 hover:bg-rose-50 active:scale-[0.96] transition-colors cursor-pointer"
-                      title={`Delete voucher ${v.number}`}
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        if (!canEditVouchers) return;
+                        setPaymentGroupToDelete(v.slices);
+                      }}
+                      disabled={!canEditVouchers}
+                      title={canEditVouchers ? `Delete voucher ${v.number}` : deniedTooltip}
                       aria-label={`Delete voucher ${v.number}`}
+                      className="p-1.5 rounded-lg text-rose-600 hover:text-rose-700 hover:bg-rose-50 active:scale-[0.96] transition-colors cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed disabled:hover:bg-transparent"
                     >
                       <Trash2 className="w-4 h-4" />
                     </button>
@@ -867,6 +878,8 @@ export const BillingView: React.FC = () => {
         canVoid={canPost(user, 'invoice:void')}
         canEditAdjustments={canEditAdjustments}
         canDeleteAdjustments={canDeleteAdjustments}
+        canRecordPayment={canPost(user, 'payment:record')}
+        canEditPayments={canPost(user, 'payment:edit')}
       />
 
       {/* Correcting a voucher: amount, method, date and reference. Saving

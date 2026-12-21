@@ -26,9 +26,11 @@
  * of it up here makes the test read the scrim's class list instead and fail on
  * a class the rail genuinely carries.
  */
-import React, { useState, useMemo } from 'react';
+import React, { useState, useMemo, useRef } from 'react';
 import '../../theme/rail.css';
-import { useApp } from '../../context/AppContext';
+import { useApp, navActionFor } from '../../context/AppContext';
+import { useMediaQuery } from './useMediaQuery';
+import { useDialogBehavior } from './ui/useDialogBehavior';
 import { can, deniedTooltip } from '../../services/permissions';
 import { invoiceBalanceDue } from '../../services/financeDomain';
 import { currentVersion } from '../../services/updateService';
@@ -51,28 +53,12 @@ import {
   Wallet,
 } from 'lucide-react';
 
-const NAV_ACTION: Record<string, string> = {
-  dashboard: 'dashboard:view',
-  cases: 'cases:view',
-  labs: 'clinics:view',
-  billing: 'billing:view',
-  'print-invoices': 'billing:view',
-  expenses: 'billing:view',
-  catalog: 'catalog:view',
-  notifications: 'notifications:view',
-  settings: 'settings:view',
-};
-
 /**
- * View ids the Reports group owns.
- *
- * Built from the declaration rather than written out here: the ownership guard
- * (tests/components/financeTabOwnership.test.ts) forbids each finance tab id
- * anywhere but its home module and ReportsView, and a second copy in the rail
- * is exactly the drift it exists to stop. Both children take the same
- * permission as the group did.
+ * View → permission now lives with the navigation guard in AppContext: the
+ * rail is one caller among many (header, dashboard, notifications, Jarvis,
+ * voice), and a map kept here could only ever gate the rail. The rail still
+ * renders the disabled state, but it asks the same shared function.
  */
-const REPORT_VIEW_IDS = new Set<string>(REPORTS_NAV.map((entry) => entry.id));
 
 export const Sidebar: React.FC = () => {
   const { currentView, setCurrentView, sidebarOpen, setSidebarOpen, unreadCount, overdueCount, invoices, brandingSettings, user } =
@@ -80,6 +66,16 @@ export const Sidebar: React.FC = () => {
 
   const [isCollapsed, setIsCollapsed] = useState(false);
   const [expanded, setExpanded] = useState<Record<string, boolean>>({});
+
+  /* Below `lg` the rail is a DRAWER, and a drawer that is merely translated
+     off-screen is still in the tab order and the accessibility tree. It gets
+     `inert` while closed and real dialog behaviour (focus in, Tab trapped,
+     Escape closes, focus restored) while open. At desktop widths the rail is
+     always visible in flow, so none of this applies. */
+  const isDesktop = useMediaQuery('(min-width: 1024px)', true);
+  const drawerOpen = !isDesktop && sidebarOpen;
+  const asideRef = useRef<HTMLElement>(null);
+  useDialogBehavior(asideRef, drawerOpen, () => setSidebarOpen(false));
 
   /* Money still owed, not the denormalised `payment_status` — the same number
      the ledger badge and the invoice register read, so a credit note that
@@ -168,6 +164,7 @@ export const Sidebar: React.FC = () => {
       {sidebarOpen && (
         <div
           onClick={() => setSidebarOpen(false)}
+          aria-hidden="true"
           className="fixed inset-0 bg-ds-inverse/40 z-40 lg:hidden transition-opacity duration-[280ms] [transition-timing-function:cubic-bezier(.32,.72,0,1)]"
         />
       )}
@@ -180,7 +177,13 @@ export const Sidebar: React.FC = () => {
           drawer genuinely needs z-50 on mobile, where it is `fixed` over the
           backdrop; on desktop it is in flow and must not outrank modals. */}
       <aside
+        ref={asideRef}
         data-collapsed={isCollapsed}
+        /* `inert` is a boolean attribute, so React omits it when false. While
+           closed on mobile it removes the whole drawer from the tab order and
+           from assistive tech; at `lg` it is never applied. */
+        inert={!isDesktop && !sidebarOpen}
+        aria-hidden={!isDesktop && !sidebarOpen ? true : undefined}
         className={`ds-rail m3-nav fixed lg:static top-0 left-0 z-50 lg:z-auto h-screen shrink-0 flex flex-col will-change-[width,transform] motion-reduce:transition-none transition-[width,transform] duration-[280ms] [transition-timing-function:cubic-bezier(.32,.72,0,1)] ${
           isCollapsed ? 'w-[var(--ds-rail-w-collapsed)]' : 'w-[var(--ds-rail-w)]'
         } ${sidebarOpen ? 'translate-x-0' : '-translate-x-full lg:translate-x-0'}`}
@@ -272,9 +275,7 @@ export const Sidebar: React.FC = () => {
                             {item.children!.map((child) => {
                               const ChildIcon = child.icon;
                               const childActive = currentView === child.id;
-                              const childAction =
-                                NAV_ACTION[child.id] ??
-                                (REPORT_VIEW_IDS.has(child.id) ? 'reports:view' : 'dashboard:view');
+                              const childAction = navActionFor(child.id);
                               const childDisabled = !can(user, childAction as any);
                               return (
                                 <button
@@ -300,7 +301,7 @@ export const Sidebar: React.FC = () => {
                 }
 
                 const isActive = currentView === item.id;
-                const navAction = NAV_ACTION[item.id] ?? 'dashboard:view';
+                const navAction = navActionFor(item.id);
                 const disabled = !can(user, navAction as any);
                 return (
                   <button

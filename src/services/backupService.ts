@@ -1,5 +1,5 @@
 import { exportDatabaseBytes, getDatabase, isDatabaseReady, setDatabase } from '../db/core';
-import { createScratchEngine } from '../db';
+import { createScratchEngine, createTransientEngine } from '../db';
 import { SqliteEngine } from '../db/engine';
 import { MIGRATIONS } from '../db/migrations';
 import { sha256Hex } from '../db/crypto';
@@ -14,6 +14,7 @@ import {
 import { adoptDek, currentDek } from '../db/atRestSession';
 import { loadAuthIndex, saveAuthIndex } from '../db/authIndexStore';
 import { flushNow, installAutoPersistence, persistEngineNow, rearmAutoPersistence } from '../db/persistence';
+import * as syncCore from '../db/syncCore';
 import { saveSafetySnapshot } from './safetySnapshotStore';
 import { canManageSystem } from './permissions';
 
@@ -201,7 +202,15 @@ export async function validateBackup(pkg: BackupPackage): Promise<RestoreValidat
   if (m.format_version < BACKUP_FORMAT_VERSION) {
     warnings.push(`Backup uses older format v${m.format_version}; it will be upgraded automatically.`);
   }
-  if (typeof m.schema_version === 'number' && m.schema_version > LATEST_SCHEMA_VERSION) {
+  if (typeof m.schema_version !== 'number' || !Number.isFinite(m.schema_version) || m.schema_version < 0) {
+    /*
+     * The manifest is a plain JSON field the user can edit, but the version it
+     * claims is the only thing the UI can check before the payload is opened.
+     * Treating "absent" as "old enough" let a hand-edited manifest smuggle a
+     * newer database in (DATA-11).
+     */
+    errors.push('Backup manifest has no valid schema version - it cannot be checked against this app. Restore is blocked.');
+  } else if (m.schema_version > LATEST_SCHEMA_VERSION) {
     errors.push(
       `This backup was created with a newer version of Dental Management ` +
       `(database schema v${m.schema_version}, this app supports v${LATEST_SCHEMA_VERSION}). ` +
@@ -216,7 +225,12 @@ export async function validateBackup(pkg: BackupPackage): Promise<RestoreValidat
   try {
     payload = b64ToBytes(pkg.database_b64);
     const expected = 'sha256:' + (await sha256Hex(payload));
-    if (m.db_checksum && m.db_checksum !== expected) {
+    if (typeof m.db_checksum !== 'string' || !/^sha256:[0-9a-f]{64}$/i.test(m.db_checksum)) {
+      // Same reasoning as the schema version: an absent checksum used to skip
+      // the comparison entirely, so any file that omitted it was accepted as
+      // intact without ever being hashed (DATA-11).
+      errors.push('Backup manifest has no valid SHA-256 checksum - corruption cannot be ruled out. Restore is blocked.');
+    } else if (m.db_checksum.toLowerCase() !== expected) {
       errors.push('Integrity checksum mismatch — the backup is corrupt or was modified.');
     }
     if (m.db_size_bytes && m.db_size_bytes !== payload.length) {
@@ -307,6 +321,117 @@ const restoreFailed = (reason: RestoreFailureReason): RestoreOutcome => ({
 });
 
 /**
+ * Every table a freshly migrated database has, computed once per session.
+ *
+ * Derived from the real migration set instead of a hand-kept list so it can
+ * never drift from the schema: a payload migrated by this build must contain
+ * every one of them. Missing tables are the signature of a truncated or
+ * hand-made file whose migration ledger still looks complete.
+ */
+let requiredTablesCache: string[] | null = null;
+async function requiredTables(): Promise<string[]> {
+  if (requiredTablesCache) return requiredTablesCache;
+  const reference = await createTransientEngine();
+  try {
+    requiredTablesCache = reference
+      .all<{ name: string }>("SELECT name FROM sqlite_master WHERE type = 'table' AND name NOT LIKE 'sqlite_%'")
+      .map((row) => row.name);
+  } finally {
+    closeQuietly(reference);
+  }
+  return requiredTablesCache;
+}
+
+/**
+ * Structural gate on the restored payload - the migration ledger and
+ * `integrity_check` alone accept a file that is missing most of its tables
+ * (a damaged ledger is not) or one whose child rows point nowhere (DATA-10).
+ *
+ * Foreign-key violations block the restore by default: the payload is an
+ * untrusted file, and orphaned children can silently drop rows through later
+ * cascades. `allowForeignKeyViolations` exists for the Undo path, which puts
+ * back a database that was already running on this machine.
+ */
+async function assertRestorableStructure(engine: SqliteEngine, allowForeignKeyViolations: boolean): Promise<void> {
+  const required = await requiredTables();
+  const present = new Set(
+    engine.all<{ name: string }>('SELECT name FROM sqlite_master').map((row) => row.name),
+  );
+  const missing = required.filter((table) => !present.has(table));
+  if (missing.length > 0) {
+    const shown = missing.slice(0, 8).join(', ');
+    throw new Error(
+      `backup database is missing ${missing.length} table(s) this app requires (${shown}${missing.length > 8 ? ', …' : ''}) - ` +
+      'the file is truncated or was not produced by this application',
+    );
+  }
+
+  const dangling = engine.foreignKeyCheck();
+  if (dangling.length > 0 && !allowForeignKeyViolations) {
+    const tables = [...new Set(dangling.map((row) => row.table))].slice(0, 8).join(', ');
+    throw new Error(
+      `backup database has ${dangling.length} dangling foreign-key reference(s) in: ${tables}. ` +
+      'The backup is internally inconsistent, so it was not restored over the live data.',
+    );
+  }
+}
+
+/**
+ * Sync control exposed by the collection syncer.
+ *
+ * Structural and optional on purpose: restore only needs to stop the syncer,
+ * and it must keep working (and stay testable) independently of how the sync
+ * layer is implemented. When the syncer exposes these, a restore can never be
+ * overwritten by a debounced sync that was scheduled before it.
+ */
+interface SyncControl {
+  cancelPendingSync?: () => void;
+  suspendSync?: () => void;
+  resumeSync?: () => void;
+}
+
+const syncControl = syncCore as unknown as SyncControl;
+
+function suspendCollectionSync(): void {
+  syncControl.cancelPendingSync?.();
+  syncControl.suspendSync?.();
+}
+
+function resumeCollectionSync(): void {
+  syncControl.resumeSync?.();
+}
+
+/**
+ * Restore entry point. Suspends the collection syncer around the swap
+ * (DATA-02), then delegates.
+ *
+ * React still holds the collections from BEFORE the restore while this runs.
+ * A debounced sync that fires between the engine swap and the reload deletes
+ * the restored rows and re-inserts the old ones, and autosave persists them -
+ * the restore reports success while the clinic is back on the old database.
+ *
+ * A failed restore resumes the syncer, because the previous database is live
+ * again. A successful one stays suspended until the page reloads: the React
+ * mirror is stale until then, and not syncing is the safe direction.
+ */
+export async function applyRestoredBytes(
+  pkg: BackupPackage,
+  engineFactory: (bytes: Uint8Array) => Promise<SqliteEngine>,
+  credentials?: RestoreCredentials,
+  options: { allowForeignKeyViolations?: boolean } = {},
+): Promise<RestoreOutcome> {
+  suspendCollectionSync();
+  try {
+    const outcome = await applyRestoredBytesNow(pkg, engineFactory, credentials, options);
+    if (!outcome.ok) resumeCollectionSync();
+    return outcome;
+  } catch (err) {
+    resumeCollectionSync();
+    throw err;
+  }
+}
+
+/**
  * Swaps the live engine to the restored bytes, verifies the result is a real,
  * readable database, and — the part that used to be missing — writes it through
  * to persistent storage BEFORE returning.
@@ -327,10 +452,11 @@ const restoreFailed = (reason: RestoreFailureReason): RestoreOutcome => ({
  * and key back and throw, so a failed restore leaves the clinic's data
  * untouched. The pre-restore copy is never deleted here: it is the way back.
  */
-export async function applyRestoredBytes(
+async function applyRestoredBytesNow(
   pkg: BackupPackage,
   engineFactory: (bytes: Uint8Array) => Promise<SqliteEngine>,
   credentials?: RestoreCredentials,
+  options: { allowForeignKeyViolations?: boolean } = {},
 ): Promise<RestoreOutcome> {
   const payload = b64ToBytes(pkg.database_b64);
   // No registered user means no authority to destroy data (tests and the
@@ -432,10 +558,23 @@ export async function applyRestoredBytes(
       throw new Error('backup database has no migration ledger (schema_migrations missing)');
     }
     schemaVersion = Number(engine.scalar('SELECT MAX(version) FROM schema_migrations') ?? 0);
+    // The same ceiling the boot path enforces (engine.migrate), re-checked on
+    // the payload itself: a factory that does not migrate must not be able to
+    // load a newer database and have the next sync drop its newer columns.
+    if (schemaVersion > LATEST_SCHEMA_VERSION) {
+      throw new Error(
+        `this backup was created by a newer version of Dental Management ` +
+        `(database schema v${schemaVersion}; this build supports up to v${LATEST_SCHEMA_VERSION}). ` +
+        'Install the newer version to restore it.',
+      );
+    }
     const integrity = String(engine.scalar('PRAGMA integrity_check') ?? '');
     if (integrity !== 'ok') {
       throw new Error(`SQLite integrity_check reported: ${integrity}`);
     }
+    // Last gate before the payload can become the live database: the full
+    // table set and a referential check (DATA-10).
+    await assertRestorableStructure(engine, options.allowForeignKeyViolations === true);
   } catch (err: any) {
     setDatabase(previous);
     // The engine swap reset the autosave state; restore it or the previous

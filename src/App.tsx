@@ -11,6 +11,7 @@ import { AtRestMigrationDialog } from './components/auth/AtRestMigrationDialog';
 import { GlobalToast } from './components/common/GlobalToast';
 import { VoiceShell } from './components/voice/VoiceShell';
 import { ErrorBoundary } from './components/common/ErrorBoundary';
+import { UnknownView, ViewLoadingFallback } from './components/common/ViewFallbacks';
 import { reportsTabForView } from './components/common/financeTabs';
 import { ModuleAccessGate } from './components/common/ModuleAccessGate';
 import { lockAllModules, lockModule, moduleForView } from './services/moduleSecurity';
@@ -18,9 +19,9 @@ import { JarvisProvider } from './context/JarvisProvider';
 
 // View modules are code-split: each mounts only when its tab is opened. The
 // app shell (auth, sidebar, header, toasts) stays in the eager chunk so first
-// paint doesn't download every screen. Fallback is an empty block on purpose —
-// chunks are local files and resolve in milliseconds; a spinner here would
-// flash on every tab switch.
+// paint doesn't download every screen. The Suspense fallback is a lightweight
+// skeleton (ViewFallbacks) rather than null: on a slow disk or during an update
+// a chunk can take visibly long, and a blank page reads as a failed click.
 const DashboardView = lazy(() =>
   import('./components/dashboard/DashboardView').then((m) => ({ default: m.DashboardView }))
 );
@@ -62,7 +63,16 @@ const MainAppContent: React.FC = () => {
   // re-render and always sees the current state — `addCase` numbers cases from
   // the render closure it was created in, so a stale handle books duplicates.
   const app = useApp();
-  const { user, signingIn, currentView, selectedCaseForModal, setSelectedCaseForModal, atRestMigration, acknowledgeAtRestMigration } = app;
+  const {
+    user,
+    signingIn,
+    currentView,
+    selectedCaseForModal,
+    setSelectedCaseForModal,
+    atRestMigration,
+    acknowledgeAtRestMigration,
+    setCurrentView,
+  } = app;
   // Analytics & Reports is a nav GROUP of two views; the rail (and the role
   // login redirect) hands over a view id, this resolves which surface it is.
   const reportsTab = reportsTabForView(currentView);
@@ -111,6 +121,90 @@ const MainAppContent: React.FC = () => {
       return () => uninstall?.();
     }
   }, []);
+
+  /**
+   * One branch per view id, with a real default.
+   *
+   * This used to be a pile of independent `currentView === '...'` conditions
+   * and no else: an id the shell did not know (a Jarvis `navigate` target, a
+   * stale saved view, a renamed id) rendered a blank content area with no
+   * error - which a non-technical operator reads as a hang. A `switch` makes
+   * the fallback structural instead of something each new view has to
+   * remember to preserve.
+   *
+   * Reports is a GROUP of view ids resolved from its own declaration, so it is
+   * checked first rather than being a literal case here.
+   */
+  const renderCurrentView = () => {
+    if (reportsTab) {
+      /* The gate receives the active tab id, so a Reports password can cover
+         the whole group or only the views chosen in Settings. Once one covered
+         tab is unlocked the module-wide session unlock covers the rest of the
+         group; navigating out is what makes the shell close it again. */
+      return (
+        <ModuleAccessGate key={currentView} module="reports" view={reportsTab}>
+          <ReportsView activeTab={reportsTab} />
+        </ModuleAccessGate>
+      );
+    }
+
+    switch (currentView) {
+      case 'dashboard':
+        return (
+          <ModuleAccessGate module="dashboard" view={currentView}>
+            <DashboardView onOpenNewCaseModal={() => setIsNewCaseModalOpen(true)} />
+          </ModuleAccessGate>
+        );
+      case 'cases':
+        /* The same shell-level create dialog the dashboard asks for: a view's
+           own dialog would be positioned by `<main>`, not by the window. */
+        return (
+          <ModuleAccessGate module="cases" view={currentView}>
+            <CaseListView onOpenNewCaseModal={() => setIsNewCaseModalOpen(true)} />
+          </ModuleAccessGate>
+        );
+      case 'labs':
+        return (
+          <ModuleAccessGate module="labs" view={currentView}>
+            <LabListView />
+          </ModuleAccessGate>
+        );
+      case 'billing':
+        return (
+          <ModuleAccessGate module="billing" view={currentView}>
+            <BillingView />
+          </ModuleAccessGate>
+        );
+      case 'print-invoices':
+        return (
+          <ModuleAccessGate module="billing" view={currentView}>
+            <PrintInvoicesView />
+          </ModuleAccessGate>
+        );
+      case 'catalog':
+        return (
+          <ModuleAccessGate module="catalog" view={currentView}>
+            <CatalogView />
+          </ModuleAccessGate>
+        );
+      case 'expenses':
+        return (
+          <ModuleAccessGate module="billing" view={currentView}>
+            <ExpensesView />
+          </ModuleAccessGate>
+        );
+      case 'notifications':
+        return (
+          <ModuleAccessGate module="notifications" view={currentView}>
+            <NotificationsView />
+          </ModuleAccessGate>
+        );
+      case 'settings':
+        return <SettingsView />;
+      default:
+        return <UnknownView view={currentView} onGoHome={() => setCurrentView('dashboard')} />;
+    }
+  };
 
   /* The locked screen's credentials are still being signed in: keep the boot
      splash up instead of flashing the login page between unlock and routing. */
@@ -217,77 +311,10 @@ const MainAppContent: React.FC = () => {
         >
           <div className="w-full max-w-[1880px] 2xl:max-w-[2100px] mx-auto space-y-6">
             <ErrorBoundary>
-              <Suspense fallback={null}>
-                {currentView === 'dashboard' && (
-                  <ModuleAccessGate module="dashboard" view={currentView}>
-                    <DashboardView onOpenNewCaseModal={() => setIsNewCaseModalOpen(true)} />
-                  </ModuleAccessGate>
-                )}
-
-                {/* The same shell-level create dialog the dashboard asks for:
-                    a view's own dialog would be positioned by `<main>`, not by
-                    the window, so it opened inside the content column instead of
-                    full screen. */}
-                {currentView === 'cases' && (
-                  <ModuleAccessGate module="cases" view={currentView}>
-                    <CaseListView onOpenNewCaseModal={() => setIsNewCaseModalOpen(true)} />
-                  </ModuleAccessGate>
-                )}
-
-                {currentView === 'labs' && (
-                  <ModuleAccessGate module="labs" view={currentView}>
-                    <LabListView />
-                  </ModuleAccessGate>
-                )}
-
-                {currentView === 'billing' && (
-                  <ModuleAccessGate module="billing" view={currentView}>
-                    <BillingView />
-                  </ModuleAccessGate>
-                )}
-
-                {currentView === 'print-invoices' && (
-                  <ModuleAccessGate module="billing" view={currentView}>
-                    <PrintInvoicesView />
-                  </ModuleAccessGate>
-                )}
-
-                {currentView === 'catalog' && (
-                  <ModuleAccessGate module="catalog" view={currentView}>
-                    <CatalogView />
-                  </ModuleAccessGate>
-                )}
-
-                {currentView === 'expenses' && (
-                  <ModuleAccessGate module="billing" view={currentView}>
-                    <ExpensesView />
-                  </ModuleAccessGate>
-                )}
-
-                {/* Analytics & Reports is a GROUP now, the way Billing & Invoices
-                    is: each of its tabs is its own view id, so the rail opens
-                    the ledger or the statements directly instead of landing on
-                    a page that then has to be told which tab to show. Resolved
-                    from the declaration so no view id is spelled here. */}
-                {/* The gate receives the active tab id, so a Reports password
-                    can cover the whole group or only the views chosen in
-                    Settings. Once one covered tab is unlocked the module-wide
-                    session unlock covers the rest of the group; navigating out
-                    is what makes the shell close it again. */}
-                {reportsTab && (
-                  <ModuleAccessGate key={currentView} module="reports" view={reportsTab}>
-                    <ReportsView activeTab={reportsTab} />
-                  </ModuleAccessGate>
-                )}
-
-                {currentView === 'notifications' && (
-                  <ModuleAccessGate module="notifications" view={currentView}>
-                    <NotificationsView />
-                  </ModuleAccessGate>
-                )}
-
-                {currentView === 'settings' && <SettingsView />}
-              </Suspense>
+              {/* A lazy chunk resolving is a real gap: the previous view is
+                  already unmounted, so `null` paints an empty page that reads
+                  as a failed navigation. The skeleton is cheap and announced. */}
+              <Suspense fallback={<ViewLoadingFallback />}>{renderCurrentView()}</Suspense>
             </ErrorBoundary>
           </div>
         </main>

@@ -1,0 +1,110 @@
+// @vitest-environment jsdom
+/**
+ * QC-01 remainder · the kanban must not accept an illegal drop.
+ *
+ * `updateCase` already refuses illegal transitions, but a board that lets the
+ * card land and then silently snaps back is a lie about what happened. The
+ * drop target itself has to ask `nextCaseStatus` first: terminal cases cannot
+ * be dragged back, and `ready` needs a passing inspection.
+ */
+import { describe, it, expect, afterEach, beforeEach, vi } from 'vitest';
+import { render, cleanup, fireEvent } from '@testing-library/react';
+
+const store = vi.hoisted(() => ({
+  cases: [] as unknown[],
+  updateCase: vi.fn(),
+  showToast: vi.fn(),
+}));
+
+vi.mock('../../src/context/AppContext', () => ({
+  useApp: () => ({
+    cases: store.cases,
+    labs: [{ id: 'lab-1', name: 'Alpha Dental', phone: '0300-1234567' }],
+    caseTypes: [],
+    searchTerm: '',
+    setSearchTerm: () => {},
+    updateCase: store.updateCase,
+    brandingSettings: {},
+    todayStr: '2026-10-10',
+    archiveCase: () => {},
+    restoreCase: () => {},
+    deleteCasePermanently: () => {},
+    showToast: store.showToast,
+    qcInspections: [],
+    user: { id: 'u1', name: 'Tester', role: 'Super Admin', permissions: [] },
+  }),
+}));
+
+import { CaseListView } from '../../src/components/cases/CaseListView';
+import { DentalCase } from '../../src/types';
+
+const makeCase = (overrides: Partial<DentalCase> & { id: string }): DentalCase =>
+  ({
+    case_number: 'DS-0001',
+    patient_name: 'Patient',
+    lab_id: 'lab-1',
+    lab_name: 'Alpha Dental',
+    case_type_id: 'ct-1',
+    case_type_name: 'Zirconia',
+    doctor_name: 'Tariq Mahmood',
+    selected_teeth: [11],
+    delivery_date: '2026-10-20',
+    received_date: '2026-09-20',
+    priority: 'normal',
+    price: 100,
+    discount: 0,
+    final_price: 100,
+    status: 'received',
+    created_at: '2026-09-20 09:00',
+    updated_at: '2026-09-20 09:00',
+    history: [],
+    ...overrides,
+  }) as DentalCase;
+
+beforeEach(() => {
+  localStorage.setItem('dentlab_workstation_view_mode', 'kanban');
+});
+
+afterEach(() => {
+  cleanup();
+  localStorage.clear();
+  store.updateCase.mockClear();
+  store.showToast.mockClear();
+});
+
+/** Column order matches KANBAN_STAGES: received, in_progress, qc, ready, delivered, revision. */
+const columns = (container: HTMLElement) => container.querySelectorAll('.cas-col');
+
+describe('kanban drops obey the case workflow (QC-01)', () => {
+  it('refuses to drag a delivered case back to received', () => {
+    store.cases = [makeCase({ id: 'c1', status: 'delivered' })];
+    const { container } = render(<CaseListView />);
+
+    fireEvent.drop(columns(container)[0], { dataTransfer: { getData: () => 'c1' } });
+
+    expect(store.updateCase).not.toHaveBeenCalled();
+  });
+
+  it('refuses ready without a passing inspection', () => {
+    store.cases = [makeCase({ id: 'c1', status: 'qc' })];
+    const { container } = render(<CaseListView />);
+
+    // Ready column (index 3): no QC event exists for this case.
+    fireEvent.drop(columns(container)[3], { dataTransfer: { getData: () => 'c1' } });
+
+    expect(store.updateCase).not.toHaveBeenCalled();
+  });
+
+  it('still accepts a legal forward move', () => {
+    store.cases = [makeCase({ id: 'c1', status: 'received' })];
+    const { container } = render(<CaseListView />);
+
+    fireEvent.drop(columns(container)[1], { dataTransfer: { getData: () => 'c1' } });
+
+    expect(store.updateCase).toHaveBeenCalledWith(
+      'c1',
+      { status: 'in_progress' },
+      expect.stringContaining('in progress'),
+    );
+  });
+});

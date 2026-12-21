@@ -2,9 +2,12 @@
  * Scheduled automatic backups. On a configurable cadence (off / daily /
  * weekly) the app writes a verified backup without anyone clicking anything:
  *
- * - Desktop: copies the live SQLite file (`db_backup_file`) into the app data
- *   directory as `dental_solutions.sqlite.<stamp>.bak`, then prunes old
- *   copies beyond the retention count. Cheap, exact, no base64.
+ * - Desktop: flushes pending writes and refuses the run while persistence is
+ *   failing (a copy of a stale file that reports success is worse than no
+ *   copy), then copies the live SQLite file (`db_backup_file`) into the app
+ *   data directory as `dental_solutions.sqlite.<stamp>.bak`, and prunes old
+ *   copies beyond the retention count. Cheap, exact, no base64. The
+ *   pre-migration safety copy is pinned out of that pruning.
  * - Browser: serializes a checksummed `.dentalbackup` JSON package and keeps
  *   the newest one in localStorage (the only headless-capable store there).
  *
@@ -12,6 +15,8 @@
  * settingsRepo, so it rides the normal backup/restore path.
  */
 import { settingsRepo } from '../db/repos';
+import { flushNow, getLastSaveError } from '../db/persistence';
+import { pinnedBackupFiles } from './backupPins';
 import { createBackup, serializeBackup } from './backupService';
 import { loadCloudBackupConfig, uploadBackupNow } from './cloudBackup';
 
@@ -98,11 +103,38 @@ async function pruneDesktopBackups(keep: number): Promise<void> {
   if (!api || keep < 1) return;
   try {
     const files: Array<{ name: string; modified: string }> = await api.invoke('backup_list');
-    const sorted = files.sort((a, b) => (b.modified || '').localeCompare(a.modified || ''));
+    /* The pre-migration safety copy is not part of the rotation: it is the
+       only copy of the database from before a migration and must survive the
+       sweep however old it is (DATA-08). */
+    const pinned = pinnedBackupFiles();
+    const sorted = files
+      .filter((f) => !pinned.has(f.name))
+      .sort((a, b) => (b.modified || '').localeCompare(a.modified || ''));
     for (const f of sorted.slice(keep)) {
       await api.invoke('backup_delete', { name: f.name });
     }
   } catch { /* non-fatal: rotation is best-effort */ }
+}
+
+/**
+ * Why a scheduled backup must not run right now, or null when it may.
+ *
+ * A desktop backup copies the file on disk, not the engine in memory: while
+ * autosave is failing (disk full, permissions, hung IPC) that file can be days
+ * old. Recording the run as successful would show a green "last backup: today"
+ * over backups that are all equally stale, and the prune step would then delete
+ * the older ones (DATA-07).
+ */
+async function unsavedWorkBlocker(): Promise<string | null> {
+  try {
+    const flushed = await flushNow();
+    const saveError = getLastSaveError();
+    if (!flushed) return saveError || 'pending changes could not be written to storage';
+    if (saveError) return saveError;
+    return null;
+  } catch (err: any) {
+    return String(err?.message || err);
+  }
 }
 
 /**
@@ -117,13 +149,24 @@ export async function runScheduledBackup(reason: 'boot' | 'interval' | 'manual',
   const api = tauri();
   let run: BackupRun;
   if (api) {
-    try {
-      const path: string = await api.invoke('db_backup_file');
-      const name = path.split(/[\\/]/).pop() || path;
-      run = { at: new Date().toISOString(), reason, kind: 'file', ok: true, detail: name };
-      await pruneDesktopBackups(state.keep);
-    } catch (err: any) {
-      run = { at: new Date().toISOString(), reason, kind: 'file', ok: false, detail: String(err?.message || err) };
+    const blocker = await unsavedWorkBlocker();
+    if (blocker) {
+      run = {
+        at: new Date().toISOString(),
+        reason,
+        kind: 'file',
+        ok: false,
+        detail: `not backed up - changes are not saved to disk: ${blocker}`,
+      };
+    } else {
+      try {
+        const path: string = await api.invoke('db_backup_file');
+        const name = path.split(/[\\/]/).pop() || path;
+        run = { at: new Date().toISOString(), reason, kind: 'file', ok: true, detail: name };
+        await pruneDesktopBackups(state.keep);
+      } catch (err: any) {
+        run = { at: new Date().toISOString(), reason, kind: 'file', ok: false, detail: String(err?.message || err) };
+      }
     }
   } else {
     try {

@@ -33,4 +33,16 @@ describe('csvExport (B9 RFC-4180)', () => {
   it('returns empty string for no rows', () => {
     expect(toCSV([])).toBe('');
   });
+
+  it('does not prefix numeric negatives with an apostrophe', () => {
+    // A signed balance is a NUMBER: Excel must keep summing it. The formula
+    // guard is for text that a spreadsheet would evaluate, not for -500.
+    expect(toCSV([[-500, -1000.5]])).toBe('-500,-1000.5\r\n');
+  });
+
+  it('still escapes formula-looking strings', () => {
+    expect(toCSV([['=SUM(A1)'], ['+92 300 4412 880'], ['-42']])).toBe(
+      "'=SUM(A1)\r\n'+92 300 4412 880\r\n'-42\r\n",
+    );
+  });
 });

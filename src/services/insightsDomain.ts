@@ -1,5 +1,6 @@
-import type { DentalCase, DentalLab, Invoice, CaseType } from '../types';
-import { formatPKR } from './financeDomain';
+import type { DentalCase, DentalLab, Invoice, CaseType, PaymentRecord } from '../types';
+import { formatPKR, invoiceBalanceDue } from './financeDomain';
+import { collectAllPayments } from './ledgerDomain';
 import { billableUnits } from '../utils/catalogToothRequirement';
 
 /* ─────────────────────────────────────────────────────────────────────── */
@@ -225,9 +226,28 @@ function invoiceDate(inv: Invoice): number {
   return d ? d.getTime() : 0;
 }
 
-function caseTypeOf(c: DentalCase, caseTypes: CaseType[]): string {
-  const ct = caseTypes.find((t) => t.id === c.case_type_id);
-  return ct?.name || c.case_type_name || 'Other';
+/**
+ * When a case first reached `delivered`, from its recorded history.
+ *
+ * `updated_at` moves on every edit (a note, an archive, a reopen), so using it
+ * put deliveries in whatever bucket the last edit fell into. A case that was
+ * delivered and later reopened still delivered, and a case edited this month
+ * but delivered last month did not.
+ */
+function deliveredAt(c: DentalCase): number {
+  const entry = (c.history || []).find((h) => h.status === 'delivered');
+  if (entry) return toLocalDate(entry.timestamp)?.getTime() ?? 0;
+  return c.status === 'delivered' ? (toLocalDate(c.updated_at)?.getTime() ?? 0) : 0;
+}
+
+/** The day cash actually moved. `amount_paid` has no date, so it cannot say. */
+function paymentDate(p: PaymentRecord): number {
+  const d = toLocalDate(p.payment_date);
+  return d ? d.getTime() : 0;
+}
+
+function caseTypeOf(c: DentalCase, caseTypeNames: Map<string, string>): string {
+  return caseTypeNames.get(c.case_type_id) || c.case_type_name || 'Other';
 }
 
 function matchesFilters(
@@ -237,6 +257,61 @@ function matchesFilters(
   if (filters.clinicIds.length && !filters.clinicIds.includes(c.lab_id)) return false;
   if (filters.doctorNames.length && !filters.doctorNames.includes(c.doctor_name)) return false;
   if (filters.caseTypeIds.length && !filters.caseTypeIds.includes(c.case_type_id)) return false;
+  return true;
+}
+
+/**
+ * The KPI's clinic/doctor/case-type rules for one invoice.
+ *
+ * An invoice with no resolvable case cannot be shown to belong to a filtered
+ * doctor or case type, so while one of those filters is active it is left out.
+ * Silently keeping it (the old `if (c) { ... }` shape) widened every filtered
+ * card with money from invoices the filter could not attribute.
+ */
+function invoiceMatchesFilters(
+  inv: Invoice,
+  filters: InsightsFilters,
+  caseForInvoice: (inv: Invoice) => DentalCase | undefined,
+): boolean {
+  if (filters.clinicIds.length && !filters.clinicIds.includes(inv.lab_id)) return false;
+  if (filters.doctorNames.length || filters.caseTypeIds.length) {
+    const c = caseForInvoice(inv);
+    if (!c) return false;
+    if (filters.doctorNames.length && !filters.doctorNames.includes(c.doctor_name)) return false;
+    if (filters.caseTypeIds.length && !filters.caseTypeIds.includes(c.case_type_id)) return false;
+  }
+  return true;
+}
+
+/** Resolve the invoice a payment settled, by id first and number second. */
+function paymentInvoiceLookup(invoices: Invoice[]): (p: PaymentRecord) => Invoice | undefined {
+  const byId = new Map<string, Invoice>();
+  const byNumber = new Map<string, Invoice>();
+  for (const inv of invoices) {
+    byId.set(inv.id, inv);
+    if (inv.invoice_number) byNumber.set(inv.invoice_number, inv);
+  }
+  return (p) =>
+    (p.invoice_id ? byId.get(p.invoice_id) : undefined) ||
+    (p.invoice_number ? byNumber.get(p.invoice_number) : undefined);
+}
+
+/** The KPI's clinic/doctor/case-type rules, read through the payment's invoice. */
+function paymentMatchesFilters(
+  p: PaymentRecord,
+  inv: Invoice | undefined,
+  filters: InsightsFilters,
+  caseForInvoice: (inv: Invoice) => DentalCase | undefined,
+): boolean {
+  const labId = p.lab_id || inv?.lab_id;
+  if (filters.clinicIds.length && (!labId || !filters.clinicIds.includes(labId))) return false;
+  if (filters.doctorNames.length || filters.caseTypeIds.length) {
+    const c = inv ? caseForInvoice(inv) : undefined;
+    // Same rule as invoices: unattributable cash does not survive a filter.
+    if (!c) return false;
+    if (filters.doctorNames.length && !filters.doctorNames.includes(c.doctor_name)) return false;
+    if (filters.caseTypeIds.length && !filters.caseTypeIds.includes(c.case_type_id)) return false;
+  }
   return true;
 }
 
@@ -267,6 +342,13 @@ export function buildInsightsSnapshot(
     invoices: Invoice[];
     labs: DentalLab[];
     caseTypes: CaseType[];
+    /**
+     * Dated cash receipts. `amount_paid` on an invoice has no date, so it can
+     * only say how much was paid, never when - a payment register is the only
+     * honest source for "collected in this period". Defaults to the payments
+     * embedded on the invoices.
+     */
+    payments?: PaymentRecord[];
   },
   spec: PeriodSpec,
   filters: InsightsFilters = { clinicIds: [], doctorNames: [], caseTypeIds: [] },
@@ -278,59 +360,49 @@ export function buildInsightsSnapshot(
   const invoices = input.invoices || [];
   const labs = input.labs || [];
   const caseTypes = input.caseTypes || [];
-
-  // invoices by case id for joins
-  const invoicesByCase = new Map<string, Invoice[]>();
-  for (const inv of invoices) {
-    if (!inv.case_id) continue;
-    const arr = invoicesByCase.get(inv.case_id) || [];
-    arr.push(inv);
-    invoicesByCase.set(inv.case_id, arr);
-  }
+  // One map for the whole board: the product mix used to scan this list once
+  // per case, which is quadratic on a mature catalog.
+  const caseTypeNames = new Map(caseTypes.map((t) => [t.id, t.name]));
 
   const filteredCases = cases.filter((c) => matchesFilters(c, filters));
   const caseForInvoice = buildCaseLookup(cases);
 
+  // The payment register, with the invoice each receipt settled resolvable by
+  // id or number (older receipts may only carry the number).
+  const payments = input.payments ?? collectAllPayments(invoices);
+  const invoiceOfPayment = paymentInvoiceLookup(invoices);
+  /** Same clinic/doctor/case-type rules the invoice KPI uses. */
+  const paymentMatches = (p: PaymentRecord): boolean =>
+    paymentMatchesFilters(p, invoiceOfPayment(p), filters, caseForInvoice);
+
   // ── KPI ──
-  const kpiInvoices = invoices.filter((inv) => {
-    const ts = invoiceDate(inv);
-    if (!inRange(ts, period)) return false;
-    if (filters.clinicIds.length && !filters.clinicIds.includes(inv.lab_id)) return false;
-    // doctor/caseType filters via case lookup
-    const c = caseForInvoice(inv);
-    if (c) {
-      if (filters.doctorNames.length && !filters.doctorNames.includes(c.doctor_name)) return false;
-      if (filters.caseTypeIds.length && !filters.caseTypeIds.includes(c.case_type_id)) return false;
-    }
-    return true;
-  });
+  // One filter rule for the current and the previous window, so the two KPI
+  // columns can never disagree about which invoices are in scope.
+  const kpiInvoices = invoices.filter(
+    (inv) => inRange(invoiceDate(inv), period) && invoiceMatchesFilters(inv, filters, caseForInvoice),
+  );
 
   const sumInvoiced = (list: Invoice[]) => list.reduce((s, i) => s + (i.final_amount || 0), 0);
-  const sumCollected = (list: Invoice[]) => list.reduce((s, i) => s + (i.amount_paid || 0), 0);
+  const sumPayments = (list: PaymentRecord[]) => list.reduce((s, p) => s + (p.amount || 0), 0);
+
+  const periodPayments = payments.filter((p) => inRange(paymentDate(p), period) && paymentMatches(p));
 
   const invoiced = sumInvoiced(kpiInvoices);
-  const collected = sumCollected(kpiInvoices);
-  const outstanding = Math.max(0, invoiced - collected);
+  const collected = sumPayments(periodPayments);
+  const outstanding = kpiInvoices.reduce((s, inv) => s + invoiceBalanceDue(inv), 0);
 
   const periodCases = filteredCases.filter((c) => inRange(caseDate(c), period));
   const casesCount = periodCases.length;
 
   // prev
-  const prevInvoices = invoices.filter((inv) => {
-    const ts = invoiceDate(inv);
-    if (!inRange(ts, prev)) return false;
-    if (filters.clinicIds.length && !filters.clinicIds.includes(inv.lab_id)) return false;
-    const c = caseForInvoice(inv);
-    if (c) {
-      if (filters.doctorNames.length && !filters.doctorNames.includes(c.doctor_name)) return false;
-      if (filters.caseTypeIds.length && !filters.caseTypeIds.includes(c.case_type_id)) return false;
-    }
-    return true;
-  });
+  const prevInvoices = invoices.filter(
+    (inv) => inRange(invoiceDate(inv), prev) && invoiceMatchesFilters(inv, filters, caseForInvoice),
+  );
   const prevCases = filteredCases.filter((c) => inRange(caseDate(c), prev));
+  const prevPayments = payments.filter((p) => inRange(paymentDate(p), prev) && paymentMatches(p));
   const invoicedPrev = sumInvoiced(prevInvoices);
-  const collectedPrev = sumCollected(prevInvoices);
-  const outstandingPrev = Math.max(0, invoicedPrev - collectedPrev);
+  const collectedPrev = sumPayments(prevPayments);
+  const outstandingPrev = prevInvoices.reduce((s, inv) => s + invoiceBalanceDue(inv), 0);
 
   const kpi: KpiMetrics = {
     invoiced, collected, outstanding, cases: casesCount,
@@ -353,20 +425,72 @@ export function buildInsightsSnapshot(
     return `W${key.slice(1)}`;
   };
 
+  const WEEK_MS = 7 * 24 * 60 * 60 * 1000;
+  /**
+   * Every bucket key between two instants, in chronological order.
+   *
+   * Charts plot the points they are given, so a quiet week that is simply
+   * absent gets drawn as a straight line from its neighbours - continuous
+   * activity that never happened. Filling the gap with zeros keeps the axis
+   * honest. The range is first→last observed, never the whole period, so an
+   * all-time view of one old invoice does not generate decades of buckets.
+   */
+  const bucketKeysBetween = (minTs: number, maxTs: number): string[] => {
+    const keys: string[] = [];
+    if (monthly) {
+      const d = new Date(minTs);
+      d.setDate(1);
+      while (d.getTime() <= maxTs) {
+        keys.push(`${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}`);
+        d.setMonth(d.getMonth() + 1);
+      }
+    } else {
+      const first = Math.floor((minTs - period.start) / WEEK_MS) + 1;
+      const last = Math.floor((maxTs - period.start) / WEEK_MS) + 1;
+      for (let w = first; w <= last; w++) keys.push(`W${w}`);
+    }
+    return keys;
+  };
+  /** A timestamp inside a bucket, so an empty bucket still gets its label. */
+  const bucketTs = (key: string): number => {
+    if (monthly) {
+      const [y, m] = key.split('-').map(Number);
+      return new Date(y, m - 1, 1).getTime();
+    }
+    return period.start + (Number(key.slice(1)) - 1) * WEEK_MS;
+  };
+  const spanOf = (values: { firstTs: number }[]): { min: number; max: number } => ({
+    min: Math.min(...values.map((v) => v.firstTs)),
+    max: Math.max(...values.map((v) => v.firstTs)),
+  });
+
   const flowMap = new Map<string, { invoiced: number; collected: number; firstTs: number }>();
-  for (const inv of kpiInvoices) {
-    const ts = invoiceDate(inv);
-    if (ts === 0) continue;
+  const addFlow = (ts: number, invoicedAmount: number, collectedAmount: number) => {
+    if (ts === 0) return;
     const key = bucketKey(ts);
     const e = flowMap.get(key) || { invoiced: 0, collected: 0, firstTs: ts };
-    e.invoiced += inv.final_amount || 0;
-    e.collected += inv.amount_paid || 0;
+    e.invoiced += invoicedAmount;
+    e.collected += collectedAmount;
     if (ts < e.firstTs) e.firstTs = ts;
     flowMap.set(key, e);
-  }
-  const flowPoints: FlowPoint[] = Array.from(flowMap.entries())
-    .map(([key, v]) => ({ label: bucketLabel(key, v.firstTs), invoiced: v.invoiced, collected: v.collected, ts: v.firstTs }))
-    .sort((a, b) => a.ts - b.ts);
+  };
+  // Invoiced by booking day, collected by the day the cash landed: the two
+  // halves of the chart answer different questions and must not share a date.
+  for (const inv of kpiInvoices) addFlow(invoiceDate(inv), inv.final_amount || 0, 0);
+  for (const p of periodPayments) addFlow(paymentDate(p), 0, p.amount || 0);
+  const flowSpan = flowMap.size ? spanOf([...flowMap.values()]) : null;
+  const flowPoints: FlowPoint[] = flowSpan
+    ? bucketKeysBetween(flowSpan.min, flowSpan.max).map((key) => {
+        const v = flowMap.get(key);
+        const ts = v?.firstTs ?? bucketTs(key);
+        return {
+          label: bucketLabel(key, ts),
+          invoiced: v?.invoiced ?? 0,
+          collected: v?.collected ?? 0,
+          ts,
+        };
+      })
+    : [];
   const flow: FlowSeries = { points: flowPoints };
 
   // ── Product mix (CASES and UNITS by case type) ──
@@ -375,7 +499,7 @@ export function buildInsightsSnapshot(
      revenue. Units come from the same billable-unit rule the invoices use. */
   const mixMap = new Map<string, { cases: number; units: number }>();
   for (const c of periodCases) {
-    const name = caseTypeOf(c, caseTypes);
+    const name = caseTypeOf(c, caseTypeNames);
     const e = mixMap.get(name) || { cases: 0, units: 0 };
     e.cases += 1;
     e.units += billableUnits(c);
@@ -402,7 +526,7 @@ export function buildInsightsSnapshot(
   }
   for (const inv of kpiInvoices) {
     const e = standingMap.get(inv.lab_id);
-    if (e) { e.revenue += inv.final_amount || 0; e.balance += Math.max(0, (inv.final_amount || 0) - (inv.amount_paid || 0)); }
+    if (e) { e.revenue += inv.final_amount || 0; e.balance += invoiceBalanceDue(inv); }
   }
   for (const c of periodCases) {
     const e = standingMap.get(c.lab_id);
@@ -425,32 +549,48 @@ export function buildInsightsSnapshot(
       if (rts < e.firstTs) e.firstTs = rts;
       tpMap.set(key, e);
     }
-    // delivered: cases whose status is delivered — count in the week they were delivered (use updated_at)
-    if (c.status === 'delivered') {
-      const dts = toLocalDate(c.updated_at)?.getTime() ?? 0;
-      if (dts > 0 && inRange(dts, period)) {
-        const key = bucketKey(dts);
-        const e = tpMap.get(key) || { received: 0, delivered: 0, firstTs: dts };
-        e.delivered += 1;
-        if (dts < e.firstTs) e.firstTs = dts;
-        tpMap.set(key, e);
-      }
+    // Delivered in the bucket the delivery happened, from the recorded
+    // transition - not from `updated_at`, which any later edit moves.
+    const dts = deliveredAt(c);
+    if (dts > 0 && inRange(dts, period)) {
+      const key = bucketKey(dts);
+      const e = tpMap.get(key) || { received: 0, delivered: 0, firstTs: dts };
+      e.delivered += 1;
+      if (dts < e.firstTs) e.firstTs = dts;
+      tpMap.set(key, e);
     }
   }
-  const tpPoints: ThroughputPoint[] = Array.from(tpMap.entries())
-    .map(([key, v]) => ({ label: bucketLabel(key, v.firstTs), received: v.received, delivered: v.delivered }))
-    .sort((a, b) => a.label.localeCompare(b.label));
-  // sort by firstTs not available after map; re-sort by label index fallback — keep insertion order via array
+  // Chronological by the bucket's own timestamp. Sorting the display labels
+  // put W10 between W1 and W2 and every month in alphabetical order.
+  const tpSpan = tpMap.size ? spanOf([...tpMap.values()]) : null;
+  const tpPoints: ThroughputPoint[] = tpSpan
+    ? bucketKeysBetween(tpSpan.min, tpSpan.max).map((key) => {
+        const v = tpMap.get(key);
+        return {
+          label: bucketLabel(key, v?.firstTs ?? bucketTs(key)),
+          received: v?.received ?? 0,
+          delivered: v?.delivered ?? 0,
+        };
+      })
+    : [];
   const throughput: ThroughputSeries = { points: tpPoints };
 
   // ── Rings ──
+  /* Outcomes over the intake cohort, not a snapshot of current status.
+     "Currently delivered / cases received" falls when ten open cases arrive
+     and never counts a case delivered after the period or a revision that was
+     repaired - it measures intake, not delivery or rework. */
   const totalCases = periodCases.length;
-  const deliveredCount = periodCases.filter((c) => c.status === 'delivered').length;
-  const revisionCount = periodCases.filter((c) => c.status === 'revision').length;
+  const everDelivered = periodCases.filter(
+    (c) => c.status === 'delivered' || (c.history || []).some((h) => h.status === 'delivered'),
+  ).length;
+  const everRevised = periodCases.filter(
+    (c) => c.status === 'revision' || (c.history || []).some((h) => h.status === 'revision'),
+  ).length;
   const rings: RingMetrics = {
     collectionRate: invoiced > 0 ? Math.round((collected / invoiced) * 100) : 0,
-    deliveryRate: totalCases > 0 ? Math.round((deliveredCount / totalCases) * 100) : 0,
-    revisionRate: totalCases > 0 ? Math.round((revisionCount / totalCases) * 100) : 0,
+    deliveryRate: totalCases > 0 ? Math.round((everDelivered / totalCases) * 100) : 0,
+    revisionRate: totalCases > 0 ? Math.round((everRevised / totalCases) * 100) : 0,
     totalCases,
   };
 
@@ -491,12 +631,13 @@ export function buildInsightsSnapshot(
 
 /**
  * Cheap emptiness probe for the Insight board's period fallback: true when
- * the KPI row would read zero cases AND zero invoiced money for this window,
- * without building the rest of the snapshot. It shares the KPI's own lookup
- * and filter rules, so it can never disagree with buildInsightsSnapshot.
+ * the KPI row would read zero cases, zero invoiced money AND zero collected
+ * cash for this window, without building the rest of the snapshot. It shares
+ * the KPI's own lookup and filter rules, so it can never disagree with
+ * buildInsightsSnapshot.
  */
 export function isInsightsPeriodEmpty(
-  input: { cases: DentalCase[]; invoices: Invoice[] },
+  input: { cases: DentalCase[]; invoices: Invoice[]; payments?: PaymentRecord[] },
   spec: PeriodSpec,
   filters: InsightsFilters = { clinicIds: [], doctorNames: [], caseTypeIds: [] },
 ): boolean {
@@ -508,15 +649,22 @@ export function isInsightsPeriodEmpty(
   let invoiced = 0;
   for (const inv of invoices) {
     if (!inRange(invoiceDate(inv), period)) continue;
-    if (filters.clinicIds.length && !filters.clinicIds.includes(inv.lab_id)) continue;
-    const c = caseForInvoice(inv);
-    if (c) {
-      if (filters.doctorNames.length && !filters.doctorNames.includes(c.doctor_name)) continue;
-      if (filters.caseTypeIds.length && !filters.caseTypeIds.includes(c.case_type_id)) continue;
-    }
+    // The snapshot's own invoice rule, so the probe cannot disagree with it.
+    if (!invoiceMatchesFilters(inv, filters, caseForInvoice)) continue;
     invoiced += inv.final_amount || 0;
   }
   if (invoiced !== 0) return false;
+
+  // Cash-only months are not empty: an invoice booked in September can be
+  // paid in October, and the board must stay on October to show it.
+  const payments = input.payments ?? collectAllPayments(invoices);
+  const invoiceOfPayment = paymentInvoiceLookup(invoices);
+  for (const p of payments) {
+    if (!inRange(paymentDate(p), period)) continue;
+    if (!paymentMatchesFilters(p, invoiceOfPayment(p), filters, caseForInvoice)) continue;
+    if (p.amount) return false;
+  }
+
   return !cases.some((c) => matchesFilters(c, filters) && inRange(caseDate(c), period));
 }
 

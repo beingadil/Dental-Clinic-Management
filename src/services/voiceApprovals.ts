@@ -134,13 +134,20 @@ export const requestConfirmation = (next: ConfirmationHandoff): void => {
   for (const listener of handoffListeners) listener();
 };
 
-/** The shell takes it once. A queued proposal leaves the queue as it returns. */
+/** The shell takes it once. The proposal stays held until the gate applies
+    (J-24): cancelling the card must not lose it. The command carries the queue
+    id so the applied write can settle it with `settleApproval`. */
 export const takeConfirmation = (): ConfirmationHandoff | null => {
   const taken = handoff;
   handoff = null;
   if (!taken) return null;
-  removeApproval(taken.id);
-  return taken;
+  return { ...taken, cmd: { ...taken.cmd, approvalId: taken.id } };
+};
+
+/** Remove a held proposal once its gate actually applied. A cancelled or
+    replaced gate leaves it in the queue. */
+export const settleApproval = (cmd: { approvalId?: string } | null | undefined): void => {
+  if (cmd?.approvalId) removeApproval(cmd.approvalId);
 };
 
 export const clearConfirmation = (): void => {

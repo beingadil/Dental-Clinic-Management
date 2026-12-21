@@ -2,7 +2,7 @@ import React, { useEffect, useMemo, useState } from 'react';
 import { createPortal } from 'react-dom';
 import { useApp } from '../../context/AppContext';
 import { can, deniedTooltip } from '../../services/permissions';
-import { deriveQcStates } from '../../services/qcDomain';
+import { deriveQcStates, nextCaseStatus } from '../../services/qcDomain';
 import { DentalCase, CaseStatus, PriorityLevel, QcCaseState } from '../../types';
 import { CaseDetailModal } from './CaseDetailModal';
 import { formatDoctorName } from '../../utils/doctorName';
@@ -172,7 +172,7 @@ export interface CaseListViewProps {
 }
 
 export const CaseListView: React.FC<CaseListViewProps> = ({ onOpenNewCaseModal }) => {
-  const { cases, labs, qcInspections, searchTerm: globalSearchTerm, updateCase, brandingSettings, todayStr, archiveCase, restoreCase, deleteCasePermanently, user } = useApp();
+  const { cases, labs, qcInspections, searchTerm: globalSearchTerm, updateCase, brandingSettings, todayStr, archiveCase, restoreCase, deleteCasePermanently, user, showToast } = useApp();
 
   /*
    * The workstation keeps its OWN search string.
@@ -342,6 +342,18 @@ export const CaseListView: React.FC<CaseListViewProps> = ({ onOpenNewCaseModal }
 
   const handleDragOver = (e: React.DragEvent, status: CaseStatus) => {
     e.preventDefault();
+    /* QC-01: the same rule the context enforces decides whether the column
+       may take the card, so an illegal target is disabled (no highlight, no
+       drop cursor) instead of accepting the drop and snapping back. */
+    const dragged = draggedCaseId ? cases.find((c) => c.id === draggedCaseId) : undefined;
+    if (dragged && dragged.status !== status) {
+      const decision = nextCaseStatus(dragged.status, status, qcStateByCase.get(dragged.id));
+      if (!decision.allowed) {
+        e.dataTransfer.dropEffect = 'none';
+        if (dragOverColumn !== null) setDragOverColumn(null);
+        return;
+      }
+    }
     e.dataTransfer.dropEffect = 'move';
     if (dragOverColumn !== status) {
       setDragOverColumn(status);
@@ -359,8 +371,15 @@ export const CaseListView: React.FC<CaseListViewProps> = ({ onOpenNewCaseModal }
     if (caseId) {
       const targetCase = cases.find(c => c.id === caseId);
       if (targetCase && targetStatus && targetCase.status !== targetStatus) {
-        const formattedStatus = typeof targetStatus === 'string' ? targetStatus.replace('_', ' ') : String(targetStatus);
-        updateCase(caseId, { status: targetStatus }, `Moved to ${formattedStatus} via Drag & Drop`);
+        /* QC-01: refuse the illegal drop here (the context would also refuse
+           it, but the board must not animate a move that never happened). */
+        const decision = nextCaseStatus(targetCase.status, targetStatus, qcStateByCase.get(caseId));
+        if (!decision.allowed) {
+          showToast(decision.reason || 'That status change is not allowed.', 'warning');
+        } else {
+          const formattedStatus = typeof targetStatus === 'string' ? targetStatus.replace('_', ' ') : String(targetStatus);
+          updateCase(caseId, { status: targetStatus }, `Moved to ${formattedStatus} via Drag & Drop`);
+        }
       }
     }
     setDraggedCaseId(null);
@@ -845,8 +864,9 @@ export const CaseListView: React.FC<CaseListViewProps> = ({ onOpenNewCaseModal }
                       <button
                         type="button"
                         onClick={() => restoreCase(c.id)}
-                        className="p-1.5 hover:bg-indigo-50 text-indigo-600 rounded-lg transition-colors cursor-pointer"
-                        title="Restore to the active workstation"
+                        disabled={!can(user, 'case:edit')}
+                        title={!can(user, 'case:edit') ? deniedTooltip : 'Restore to the active workstation'}
+                        className="p-1.5 hover:bg-indigo-50 text-indigo-600 rounded-lg transition-colors cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed"
                       >
                         <ArchiveRestore className="w-4 h-4" />
                       </button>
@@ -1134,7 +1154,9 @@ export const CaseListView: React.FC<CaseListViewProps> = ({ onOpenNewCaseModal }
                                           setRowMenuId(null);
                                           archiveCase(c.id);
                                         }}
-                                        className="flex w-full items-center gap-2 px-3 py-1.5 text-left text-[11px] font-semibold text-ds-ink hover:bg-ds-sunken"
+                                        disabled={!can(user, 'case:edit')}
+                                        title={!can(user, 'case:edit') ? deniedTooltip : undefined}
+                                        className="flex w-full items-center gap-2 px-3 py-1.5 text-left text-[11px] font-semibold text-ds-ink hover:bg-ds-sunken disabled:opacity-40 disabled:cursor-not-allowed"
                                       >
                                         <Archive className="h-3.5 w-3.5" /> Move to archive
                                       </button>
@@ -1410,7 +1432,9 @@ export const CaseListView: React.FC<CaseListViewProps> = ({ onOpenNewCaseModal }
                                     setRowMenuId(null);
                                     archiveCase(c.id);
                                   }}
-                                  className="flex w-full items-center gap-2 px-3 py-1.5 text-[11px] font-semibold text-ds-ink hover:bg-ds-sunken"
+                                  disabled={!can(user, 'case:edit')}
+                                  title={!can(user, 'case:edit') ? deniedTooltip : undefined}
+                                  className="flex w-full items-center gap-2 px-3 py-1.5 text-[11px] font-semibold text-ds-ink hover:bg-ds-sunken disabled:opacity-40 disabled:cursor-not-allowed"
                                 >
                                   <Archive className="h-3.5 w-3.5" /> Move to archive
                                 </button>

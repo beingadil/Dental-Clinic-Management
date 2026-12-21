@@ -19,6 +19,7 @@ import { DEFAULT_BRANDING_SETTINGS } from '../../db/defaults';
 import { currentDek, ensureUserKey, lockAtRest, rewrapAtRest, unlockAtRest } from '../../db/atRestSession';
 import { migrateToEncryptedAtRest } from '../../db/atRestMigration';
 import { loadAuthIndex } from '../../db/authIndexStore';
+import { nextAuditId } from '../../services/transactionDomain';
 
 /**
  * D3 — the tables a full wipe has to delete explicitly, because the collection
@@ -130,18 +131,43 @@ export function useAuthDomain(deps: {
   }
 
   /**
-   * Session hygiene (audit S5): a privilege change — role, super-admin flag or
-   * a password reset — must invalidate tokens minted under the old authority.
-   * Deleting the rows covers every session; for the signed-in user the cached
-   * token goes too, so AppContext's session effect mints a fresh one instead of
-   * leaving a token that no longer resolves to a session row. A self-service
-   * password change drops the token without re-minting, which simply means the
-   * operator re-authenticates after the next restart.
+   * Durable record of a security event (AUTH-13).
+   *
+   * Unlike the best-effort audit lines next to user edits, a failure here is
+   * reported: these are the events an investigator needs after a restart, and
+   * a silently swallowed write is exactly how they go missing.
+   */
+  const logSecurityEvent = (event: Parameters<typeof auditRepo.log>[0]): void => {
+    try {
+      auditRepo.log(event);
+    } catch (err: any) {
+      // eslint-disable-next-line no-console
+      console.error('[audit] security event was not recorded:', event.action, err?.message || err);
+    }
+  };
+
+  /**
+   * Session hygiene (audit S5): a privilege change — role, super-admin flag,
+   * a password reset or disabling the account — must invalidate tokens minted
+   * under the old authority. Deleting the rows covers every session; for the
+   * signed-in user the cached token goes too, so AppContext's session effect
+   * mints a fresh one instead of leaving a token that no longer resolves to a
+   * session row. A self-service password change drops the token without
+   * re-minting, which simply means the operator re-authenticates after the
+   * next restart. The revocation itself is a security event, so it is
+   * recorded durably (AUTH-13).
    */
   const revokeSessions = (userId: string): void => {
     try {
       if (!isDatabaseReady()) return;
       sessionsRepo.deleteForUser(userId);
+      logSecurityEvent({
+        actor: user?.username || 'System',
+        action: 'auth.sessions_revoked',
+        entity_type: 'user',
+        entity_id: userId,
+        entity_ref: users.find((u) => u.id === userId)?.username || userId,
+      });
       if (user?.id === userId) {
         safeRemoveItem('dsw_session_token');
         try { sessionStorage.removeItem('dsw_session_token'); } catch { /* storage unavailable */ }
@@ -199,10 +225,72 @@ export function useAuthDomain(deps: {
       ...prev,
       { id, username, email, name, role: 'Super Admin' as const, isSuperAdmin: true, created_at: getTodayStr() },
     ]);
+    /* First-run provisioning is a security event like any other account
+       creation: record it durably (AUTH-13), but only once the row exists -
+       dbWrite swallows a failed insert and an audit line must not claim an
+       account that was never created. */
+    if (isDatabaseReady() && usersRepo.byId(id)) {
+      logSecurityEvent({
+        actor: username,
+        action: 'user.created',
+        entity_type: 'user',
+        entity_id: id,
+        entity_ref: username,
+        new_state: { role: 'Super Admin', is_super_admin: true, username, source: 'first-run' },
+      });
+    }
     /* The password just typed is the only plaintext copy that will ever
        exist: wrap the data key for this administrator NOW, or the database
        they are about to create could never be opened again. */
     await ensureUserKey(id, username, password);
+  };
+
+  /**
+   * One-time quarantine scrub (AUTH-12).
+   *
+   * `legacy_backup` keeps the raw record of anything the legacy importer
+   * could not import - and a user record is kept with its plaintext
+   * password. The table lives in the database and therefore in every
+   * restored copy, so a rejected credential would outlive the migration
+   * forever. Sign-in is the moment the database is unlocked and the boot
+   * migration has already run: the records are kept (the report still points
+   * at them), only credential fields are removed.
+   */
+  const scrubLegacyBackupCredentials = (): void => {
+    if (!isDatabaseReady()) return;
+    const SECRET_FIELDS = ['password', 'password_hash', 'password_salt', 'pin', 'secret', 'token'];
+    try {
+      const db = getDatabase();
+      const rows = db.all<{ table_name: string; record_id: string; record_json: string }>(
+        'SELECT table_name, record_id, record_json FROM legacy_backup',
+      );
+      for (const row of rows) {
+        let record: Record<string, unknown>;
+        try {
+          record = JSON.parse(row.record_json);
+        } catch {
+          continue; // not JSON we wrote - leave it untouched
+        }
+        if (!record || typeof record !== 'object') continue;
+        let changed = false;
+        for (const field of SECRET_FIELDS) {
+          if (field in record) {
+            delete record[field];
+            changed = true;
+          }
+        }
+        if (changed) {
+          db.run('UPDATE legacy_backup SET record_json = ? WHERE table_name = ? AND record_id = ?', [
+            JSON.stringify(record),
+            row.table_name,
+            row.record_id,
+          ]);
+        }
+      }
+    } catch (err: any) {
+      // eslint-disable-next-line no-console
+      console.error('[auth] legacy quarantine could not be scrubbed:', err?.message || err);
+    }
   };
 
   // Authentication & User Management Methods (async — PBKDF2 verification)
@@ -296,6 +384,10 @@ export function useAuthDomain(deps: {
             lockAtRest();
             return false;
           }
+          /* AUTH-12: the quarantine table may hold raw legacy records with
+             plaintext passwords. Cleaned here because this is when the
+             database is unlocked and the boot migration has already run. */
+          scrubLegacyBackupCredentials();
           /* Upgrade a hash made with an older (cheaper) cost now that the
              password proved correct - the only moment it can be replaced
              without asking the user for anything. A failed upgrade must never
@@ -396,6 +488,17 @@ export function useAuthDomain(deps: {
   };
 
   const logout = () => {
+    // Sign-out is a security event: record who left before the identity is
+    // cleared (AUTH-13).
+    if (user) {
+      logSecurityEvent({
+        actor: user.username,
+        action: 'auth.logout',
+        entity_type: 'user',
+        entity_id: user.id,
+        entity_ref: user.username,
+      });
+    }
     // The data key dies with the session: a signed-out window must not keep
     // the database readable in memory.
     lockAtRest();
@@ -463,7 +566,7 @@ export function useAuthDomain(deps: {
       });
       setAuditEvents((prev) => [
         {
-          id: `aud-${Date.now()}`,
+          id: nextAuditId(),
           timestamp: new Date().toISOString(),
           actor: user?.name || 'System',
           action: 'user.created',
@@ -482,7 +585,10 @@ export function useAuthDomain(deps: {
     /* Self-service (own profile/password, from Account) needs no admin right;
        changing anyone else - or granting yourself a role - does. */
     const isSelf = id === user?.id;
-    const changesAuthority = updates.role !== undefined || updates.isSuperAdmin !== undefined;
+    const changesAuthority =
+      updates.role !== undefined ||
+      updates.isSuperAdmin !== undefined ||
+      updates.is_active !== undefined;
     if ((!isSelf || changesAuthority) && !requireUserAdmin()) return;
     /* An admin password reset is a password SET, so it obeys the same rule as
        creating an account. It did not: the reset dialog only disabled its
@@ -496,8 +602,13 @@ export function useAuthDomain(deps: {
       }
     }
     // Revoke before the state update: a role / super-admin / password change
-    // makes every existing token stale.
-    if (updates.role !== undefined || updates.isSuperAdmin !== undefined || !!updates.password) {
+    // - or disabling the account - makes every existing token stale.
+    if (
+      updates.role !== undefined ||
+      updates.isSuperAdmin !== undefined ||
+      !!updates.password ||
+      updates.is_active === false
+    ) {
       revokeSessions(id);
     }
     setUsers((prev) =>
@@ -515,6 +626,7 @@ export function useAuthDomain(deps: {
     if (updates.name !== undefined) persisted.name = updates.name;
     if (updates.role !== undefined) persisted.role = updates.role;
     if (updates.isSuperAdmin !== undefined) persisted.is_super_admin = updates.isSuperAdmin ? 1 : 0;
+    if (updates.is_active !== undefined) persisted.is_active = updates.is_active ? 1 : 0;
     if (updates.password) {
       const hash = await hashPassword(updates.password);
       persisted.password_hash = hash;
@@ -550,7 +662,7 @@ export function useAuthDomain(deps: {
       });
       setAuditEvents((prev) => [
         {
-          id: `aud-${Date.now()}`,
+          id: nextAuditId(),
           timestamp: new Date().toISOString(),
           actor: user?.name || 'System',
           action,
@@ -583,7 +695,7 @@ export function useAuthDomain(deps: {
           });
           setAuditEvents((prev) => [
             {
-              id: `aud-${Date.now()}`,
+              id: nextAuditId(),
               timestamp: new Date().toISOString(),
               actor: user?.name || 'System',
               action: 'user.deleted',
@@ -623,7 +735,7 @@ export function useAuthDomain(deps: {
       });
       setAuditEvents((prev) => [
         {
-          id: `aud-${Date.now()}`,
+          id: nextAuditId(),
           timestamp: new Date().toISOString(),
           actor: user?.name || 'System',
           action: 'user.permissions_changed',
@@ -657,7 +769,7 @@ export function useAuthDomain(deps: {
       });
       setAuditEvents((prev) => [
         {
-          id: `aud-${Date.now()}`,
+          id: nextAuditId(),
           timestamp: new Date().toISOString(),
           actor: user?.name || 'System',
           action: 'user.clinic_scope_changed',
@@ -714,7 +826,7 @@ export function useAuthDomain(deps: {
       });
       setAuditEvents((prev) => [
         {
-          id: `aud-${Date.now()}`,
+          id: nextAuditId(),
           timestamp: new Date().toISOString(),
           actor: user?.name || targetUser.name,
           action: 'user.password_changed',

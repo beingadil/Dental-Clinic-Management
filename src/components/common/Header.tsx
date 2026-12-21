@@ -346,10 +346,14 @@ export const Header: React.FC = () => {
           </div>
         </div>
 
+        {/* The results panel is a dialog, not a listbox: it holds section
+            headings, suggestion buttons and grouped result rows, and a
+            listbox may only contain options/groups. The input keeps the
+            combobox role and points here with aria-controls. */}
         {showGlobalResults && (
           <div
             id="global-search-results"
-            role="listbox"
+            role="dialog"
             aria-label="Search results"
             className="ds-popover ds-glass absolute left-0 right-0 mt-2 py-2 z-50 max-h-[520px] overflow-y-auto"
           >
@@ -598,9 +602,9 @@ export const Header: React.FC = () => {
           same hover, so the eye reads a toolbar rather than three unrelated
           buttons. */}
       <div className="flex items-center gap-1.5 sm:gap-2 shrink-0">
-        <div className="hidden sm:block">
-          <ThemeToggle />
-        </div>
+        {/* Always rendered: hiding it below `sm` removed the only theme switch
+            from phone-width windows (and from the keyboard there). */}
+        <ThemeToggle />
 
         <div ref={notifContainerRef} className="relative shrink-0">
           <button

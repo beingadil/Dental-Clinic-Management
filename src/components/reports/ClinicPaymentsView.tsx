@@ -21,7 +21,8 @@ import {
   FileDown,
   Sheet,
 } from 'lucide-react';
-import { can } from '../../services/permissions';
+import { can, deniedTooltip } from '../../services/permissions';
+import { isAdvanceAllocation } from '../../services/transactionDomain';
 import { buildClinicPaymentsPdf, downloadPdf, type ClinicPaymentPdfRow } from '../../lib/pdf';
 import { buildXlsx, XL, type XlsxCell, type XlsxSheet } from '../../lib/xlsx';
 import { saveFile } from '../../lib/saveFile';
@@ -61,8 +62,16 @@ interface PaymentRow {
   reference: string;
   amount: number;
   direction: 'in' | 'out' | 'memo';
-  /** Sign prefix shown on memo rows that move the balance, not cash. */
-  memoSign?: '−' | '+';
+  /**
+   * The one signed money effect of this row, computed where the row is built:
+   * + cash in, − cash out, the signed account movement for adjustments and
+   * opening balances, and 0 for an advance application (a 0/0 memo).
+   *
+   * Everything downstream reads this: the screen string, the PDF, the
+   * workbook and the column total. It used to be re-derived per surface, and
+   * the advance memo came out positive on screen and negative in Excel.
+   */
+  effect: number;
   recordedBy: string;
   notes: string;
 }
@@ -91,9 +100,6 @@ const ADJUSTMENT_LABEL: Record<string, string> = {
   debit_adjustment: 'Debit adjustment',
   write_off: 'Write-off',
 };
-
-const isAdvanceAllocation = (payment: { payment_method?: string; payment_type?: string }): boolean =>
-  payment.payment_method === 'advance' || payment.payment_type === 'advance_allocation';
 
 /** Day clamp: '' dates sort last instead of crashing the comparator. */
 const dayOf = (value?: string): string => String(value || '').slice(0, 10);
@@ -140,6 +146,7 @@ export const ClinicPaymentsView: React.FC = () => {
         reference: p.reference_number || '',
         amount: p.amount || 0,
         direction: applied ? 'memo' : 'in',
+        effect: applied ? 0 : p.amount || 0,
         recordedBy: p.recorded_by || '',
         notes: p.notes || '',
       });
@@ -161,6 +168,7 @@ export const ClinicPaymentsView: React.FC = () => {
         reference: adv.reference_number || '',
         amount: adv.amount || 0,
         direction: 'in',
+        effect: adv.amount || 0,
         recordedBy: adv.recorded_by || '',
         notes: adv.notes || '',
       });
@@ -188,6 +196,7 @@ export const ClinicPaymentsView: React.FC = () => {
           reference: adj.reference_number || '',
           amount: adj.amount || 0,
           direction: 'out',
+          effect: -(adj.amount || 0),
           recordedBy: adj.recorded_by || '',
           notes: adj.reason || adj.notes || '',
         });
@@ -208,7 +217,7 @@ export const ClinicPaymentsView: React.FC = () => {
         reference: adj.reference_number || '',
         amount: adj.amount || 0,
         direction: 'memo',
-        memoSign: isDebit ? '+' : '−',
+        effect: isDebit ? adj.amount || 0 : -(adj.amount || 0),
         recordedBy: adj.recorded_by || '',
         notes: adj.reason || adj.notes || '',
       });
@@ -237,7 +246,7 @@ export const ClinicPaymentsView: React.FC = () => {
         reference: '',
         amount,
         direction: 'memo',
-        memoSign: isCredit ? '−' : '+',
+        effect: isCredit ? -amount : amount,
         recordedBy: 'System',
         notes: isCredit ? 'Opening credit balance brought forward' : 'Opening balance brought forward',
       });
@@ -278,19 +287,30 @@ export const ClinicPaymentsView: React.FC = () => {
     let deposits = 0;
     let creditNotes = 0;
     let debitAdjustments = 0;
+    let opening = 0;
+    let advanceApplied = 0;
+    let total = 0;
     filtered.forEach((row) => {
-      if (row.direction === 'in') {
+      total += row.effect;
+      if (row.kind === 'advance_applied') {
+        // Held credit moved between accounts: no cash, no column effect.
+        advanceApplied += row.amount;
+      } else if (row.direction === 'in') {
         received += row.amount;
         if (row.kind === 'advance_deposit') deposits += row.amount;
       } else if (row.direction === 'out') {
         refunds += row.amount;
+      } else if (row.kind === 'opening') {
+        opening += row.effect;
       } else if (row.kind === 'adjustment') {
-        if (row.typeLabel === 'Debit adjustment') debitAdjustments += row.amount;
+        if (row.effect > 0) debitAdjustments += row.amount;
         else creditNotes += row.amount;
       }
-      // Advance-applied memos carry no cash; they are not totals.
     });
-    return { received, refunds, deposits, creditNotes, debitAdjustments, net: received - refunds };
+    /* `total` is the Amount column's own sum, so the printed footing can
+       never disagree with the rows above it. `cashNet` is the narrower
+       receipts-minus-refunds figure, labelled as such. */
+    return { received, refunds, deposits, creditNotes, debitAdjustments, opening, advanceApplied, total, cashNet: received - refunds };
   }, [filtered]);
 
   const KIND_FILTERS: { id: 'all' | PaymentKind; label: string }[] = [
@@ -307,8 +327,13 @@ export const ClinicPaymentsView: React.FC = () => {
    * Same window, same filters and same footings as the register on screen: the
    * file an operator sends a clinic is the sheet they were reading.
    */
-  const signedAmount = (row: PaymentRow): number =>
-    row.direction === 'in' ? row.amount : row.direction === 'out' ? -row.amount : row.memoSign === '+' ? row.amount : -row.amount;
+  /** The one money string per row: screen, PDF and workbook all read this. */
+  const amountLabel = (row: PaymentRow): string =>
+    row.effect === 0
+      ? `memo ${formatPKR(row.amount)}`
+      : `${row.effect < 0 ? '−' : row.direction === 'memo' ? '+' : ''}${formatPKR(row.amount)}`;
+
+  const canExport = can(user, 'reports:export');
 
   const scopeLabel = clinicId
     ? labs.find((lab) => lab.id === clinicId)?.name ?? 'Selected clinic'
@@ -318,6 +343,7 @@ export const ClinicPaymentsView: React.FC = () => {
   const labName = brandingSettings?.lab_name || brandingSettings?.appName || 'Dental Lab';
 
   const handleExportPDF = async () => {
+    if (!canExport) return;
     const rows_: ClinicPaymentPdfRow[] = filtered.map((row) => ({
       date: formatDate(row.date) || '—',
       type: row.typeLabel,
@@ -327,8 +353,8 @@ export const ClinicPaymentsView: React.FC = () => {
       method: row.method,
       reference: row.reference || '',
       recordedBy: row.recordedBy || '',
-      amount: `${row.direction === 'out' ? '−' : row.memoSign || ''}${formatPKR(row.amount)}`,
-      amountValue: signedAmount(row),
+      amount: amountLabel(row),
+      amountValue: row.effect,
     }));
     const result = buildClinicPaymentsPdf(rows_, {
       labName,
@@ -337,7 +363,7 @@ export const ClinicPaymentsView: React.FC = () => {
       typeLabel,
       receivedLabel: formatPKR(totals.received),
       refundsLabel: formatPKR(totals.refunds),
-      netLabel: formatPKR(totals.net),
+      netLabel: formatPKR(totals.total),
       operator: user?.name || '—',
       generatedOn: getTodayStr(),
     });
@@ -358,6 +384,7 @@ export const ClinicPaymentsView: React.FC = () => {
   };
 
   const handleExportExcel = async () => {
+    if (!canExport) return;
     const titleRows: XlsxCell[][] = [
       [{ value: 'Clinic payments', style: XL.totalLabel }],
       [{ value: `Clinic: ${scopeLabel}` }],
@@ -382,7 +409,9 @@ export const ClinicPaymentsView: React.FC = () => {
             { value: row.method },
             { value: row.reference },
             { value: row.recordedBy },
-            { value: Math.round(signedAmount(row)), style: XL.money },
+            row.effect === 0
+              ? { value: amountLabel(row) }
+              : { value: row.effect, style: XL.money },
           ]),
           [
             { value: 'TOTAL', style: XL.totalLabel },
@@ -392,8 +421,15 @@ export const ClinicPaymentsView: React.FC = () => {
             { value: '' },
             { value: '' },
             { value: '' },
-            { value: `Received ${formatPKR(totals.received)} · Refunds ${formatPKR(totals.refunds)}` },
-            { value: Math.round(totals.net), style: XL.totalMoney },
+            {
+              value:
+                `Received ${formatPKR(totals.received)} · Refunds ${formatPKR(totals.refunds)}` +
+                (totals.creditNotes > 0 ? ` · Credit notes −${formatPKR(totals.creditNotes)}` : '') +
+                (totals.debitAdjustments > 0 ? ` · Debit notes +${formatPKR(totals.debitAdjustments)}` : '') +
+                (totals.opening !== 0 ? ` · Opening ${formatPKR(totals.opening)}` : '') +
+                (totals.advanceApplied > 0 ? ` · Advance applied (memo) ${formatPKR(totals.advanceApplied)}` : ''),
+            },
+            { value: totals.total, style: XL.totalMoney },
           ],
         ],
         widths: [12, 18, 14, 28, 12, 14, 16, 14, 14],
@@ -402,11 +438,17 @@ export const ClinicPaymentsView: React.FC = () => {
     ];
     try {
       const bytes = buildXlsx(sheets);
-      await saveFile('clinic-payments.xlsx', bytes, {
+      const outcome = await saveFile('clinic-payments.xlsx', bytes, {
         extension: 'xlsx',
         mimeType: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
         dialogTitle: 'Save clinic payments',
       });
+      /* saveFile reports a failed write as a RESULT (locked file, helper
+         missing, short write), not a throw. Dropping it made a failed export
+         look successful - the PDF path beside it already checks. */
+      if (outcome.status === 'error') {
+        showToast(`Could not save the workbook: ${outcome.message}`, 'error');
+      }
     } catch (error: unknown) {
       showToast(error instanceof Error ? error.message : 'Could not build the workbook.', 'error');
     }
@@ -461,7 +503,7 @@ export const ClinicPaymentsView: React.FC = () => {
         <span className={`font-mono font-bold tabular-nums whitespace-nowrap ${
           row.direction === 'out' ? 'text-ink-danger' : row.direction === 'memo' ? 'text-slate-500' : 'text-ink-success'
         }`}>
-          {row.direction === 'out' ? '−' : row.memoSign || ''}{formatPKR(row.amount)}
+          {amountLabel(row)}
         </span>
       ),
     },
@@ -500,15 +542,6 @@ export const ClinicPaymentsView: React.FC = () => {
     </div>
   ), [rows.length]);
 
-  if (!can(user, 'reports:view')) {
-    return (
-      <div className="p-6 text-center text-slate-500 text-sm">
-        <p className="font-semibold text-slate-700 mb-1">Insufficient permission</p>
-        <p className="text-xs">The Clinic Payments register is available to Super Admin and Audit Checker roles.</p>
-      </div>
-    );
-  }
-
   const tfoot = useMemo(
     () => (
       <tr className="border-t-2 border-slate-900 bg-slate-50 text-xs font-bold text-slate-800">
@@ -519,14 +552,28 @@ export const ClinicPaymentsView: React.FC = () => {
             {(totals.creditNotes > 0 || totals.debitAdjustments > 0) && (
               <> · Credit notes −{formatPKR(totals.creditNotes)} · Debit notes +{formatPKR(totals.debitAdjustments)}</>
             )}
+            {totals.opening !== 0 && <> · Opening {formatPKR(totals.opening)}</>}
+            {totals.advanceApplied > 0 && <> · Advance applied (memo) {formatPKR(totals.advanceApplied)}</>}
           </span>
         </td>
-        <td className="whitespace-nowrap px-3 py-2 text-right font-mono tabular-nums">{formatPKR(totals.net)}</td>
+        <td className="whitespace-nowrap px-3 py-2 text-right font-mono tabular-nums">{formatPKR(totals.total)}</td>
         <td className="px-3 py-2" colSpan={2} />
       </tr>
     ),
-    [filtered.length, totals.received, totals.refunds, totals.creditNotes, totals.debitAdjustments, totals.net],
+    [filtered.length, totals.received, totals.refunds, totals.creditNotes, totals.debitAdjustments, totals.opening, totals.advanceApplied, totals.total],
   );
+
+  /* The guard sits BELOW every hook. Above the tfoot useMemo, a permission
+     change while the view was mounted made React see a different hook count
+     and throw "Rendered fewer hooks than expected". */
+  if (!can(user, 'reports:view')) {
+    return (
+      <div className="p-6 text-center text-slate-500 text-sm">
+        <p className="font-semibold text-slate-700 mb-1">Insufficient permission</p>
+        <p className="text-xs">The Clinic Payments register is available to Super Admin and Audit Checker roles.</p>
+      </div>
+    );
+  }
 
   return (
     <ReportShell
@@ -539,7 +586,7 @@ export const ClinicPaymentsView: React.FC = () => {
         },
         { label: 'Period', value: from || to ? `${from || 'earliest'} → ${to || 'latest'}` : 'All time' },
         { label: 'Rows', value: String(filtered.length) },
-        { label: 'Net', value: formatPKR(totals.net) },
+        { label: 'Total', value: formatPKR(totals.total) },
       ]}
       actions={
         <>
@@ -548,7 +595,8 @@ export const ClinicPaymentsView: React.FC = () => {
           <button
             type="button"
             onClick={handleExportExcel}
-            title="Export the register as an Excel workbook"
+            disabled={!canExport}
+            title={canExport ? 'Export the register as an Excel workbook' : deniedTooltip}
             aria-label="Export clinic payments as an Excel workbook"
             className="ds-glass-pill text-xs font-semibold"
           >
@@ -558,7 +606,8 @@ export const ClinicPaymentsView: React.FC = () => {
           <button
             type="button"
             onClick={handleExportPDF}
-            title="Download the register as an A4 PDF (selectable text, one page per sheet of entries)"
+            disabled={!canExport}
+            title={canExport ? 'Download the register as an A4 PDF (selectable text, one page per sheet of entries)' : deniedTooltip}
             aria-label="Download clinic payments as a PDF"
             className="ds-glass-pill text-xs font-bold"
           >
@@ -649,7 +698,7 @@ export const ClinicPaymentsView: React.FC = () => {
                 Debit notes <strong className="font-mono text-slate-900">+{formatPKR(totals.debitAdjustments)}</strong>
               </span>
             )}
-            <span className="inline-flex items-center gap-1.5"><Banknote className="h-3.5 w-3.5 text-slate-500" />Net <strong className="font-mono text-slate-900">{formatPKR(totals.net)}</strong></span>
+            <span className="inline-flex items-center gap-1.5"><Banknote className="h-3.5 w-3.5 text-slate-500" />Cash net <strong className="font-mono text-slate-900">{formatPKR(totals.cashNet)}</strong></span>
             <span className="text-slate-400">· {filtered.length} row{filtered.length === 1 ? '' : 's'}</span>
           </div>
         </div>

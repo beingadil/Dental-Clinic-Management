@@ -146,8 +146,8 @@ describe('the daily lab report counts the money', () => {
     const report = buildDailyLabReport({
       cases: [],
       invoices: [
-        mkInvoice({ id: 'i1', final_amount: 28000, issue_date: '2026-10-17' }),
-        mkInvoice({ id: 'i2', final_amount: 5000, issue_date: '2026-10-10' }),
+        mkInvoice({ id: 'i1', final_amount: 28000, created_at: '2026-10-17T10:00:00.000Z' }),
+        mkInvoice({ id: 'i2', final_amount: 5000, created_at: '2026-10-10T10:00:00.000Z' }),
       ],
       advancePayments: [],
       from: '2026-10-17',
@@ -176,7 +176,7 @@ describe('the daily lab report counts the money', () => {
     /* A day with no invoices does not mean the money stopped being owed. */
     const report = buildDailyLabReport({
       cases: [],
-      invoices: [mkInvoice({ id: 'i1', final_amount: 28000, amount_paid: 12000, issue_date: '2026-10-01' })],
+      invoices: [mkInvoice({ id: 'i1', final_amount: 28000, amount_paid: 12000, created_at: '2026-10-01T10:00:00.000Z' })],
       advancePayments: [],
       from: '2026-10-17',
       to: '2026-10-17',
@@ -194,6 +194,67 @@ describe('the daily lab report counts the money', () => {
       to: '2026-10-17',
     });
     expect(report.totalOutstanding).toBe(0);
+  });
+
+  it('counts credit notes in outstanding', () => {
+    const report = buildDailyLabReport({
+      cases: [],
+      invoices: [mkInvoice({ id: 'i1', final_amount: 1000, amount_paid: 0, credit_notes_total: 1000 })],
+      advancePayments: [],
+      from: '2026-10-17',
+      to: '2026-10-17',
+    });
+    expect(report.totalOutstanding).toBe(0);
+  });
+
+  it('clamps each invoice instead of the aggregate', () => {
+    const report = buildDailyLabReport({
+      cases: [],
+      invoices: [
+        mkInvoice({ id: 'i1', final_amount: 1000, amount_paid: 0 }),
+        mkInvoice({ id: 'i2', final_amount: 1000, amount_paid: 2000 }),
+      ],
+      advancePayments: [],
+      from: '2026-10-17',
+      to: '2026-10-17',
+    });
+    expect(report.totalOutstanding).toBe(1000);
+  });
+
+  it('counts a deposit once, not again when its credit is applied', () => {
+    /* The deposit was the cash; applying it is a 0/0 memo. Summing the memo
+       as a payment reported 20,000 received for one 10,000 deposit. */
+    const allocation = mkPayment({
+      id: 'p-alloc',
+      amount: 10000,
+      payment_date: '2026-10-18',
+      payment_method: 'advance',
+      payment_type: 'advance_allocation',
+    });
+    const deposit = {
+      id: 'adv-1',
+      lab_id: 'lab-1',
+      lab_name: 'Rahat Dental',
+      amount: 10000,
+      allocated_amount: 10000,
+      remaining_amount: 0,
+      payment_method: 'bank',
+      payment_date: '2026-10-16',
+      payment_number: 'ADV-0001',
+      created_at: '2026-10-16 09:00',
+    } as any;
+    const report = buildDailyLabReport({
+      cases: [],
+      invoices: [mkInvoice({ id: 'i1', payments: [allocation] })],
+      advancePayments: [deposit],
+      from: '2026-10-01',
+      to: '2026-10-31',
+    });
+    expect(report.paymentsReceived).toBe(0);
+    expect(report.paidValue).toBe(0);
+    expect(report.advanceValue).toBe(10000);
+    expect(report.paidValue + report.advanceValue).toBe(10000);
+    expect(report.clinics[0]?.paidValue ?? 0).toBe(0);
   });
 });
 
@@ -498,6 +559,54 @@ describe('a report scoped to one case type', () => {
     expect(report.byClinic).toHaveLength(0);
     expect(report.caseType).toBe('Aligners');
   });
+
+  it('applies the type filter to invoice and payment money, not only the sheet', () => {
+    /* The filter is a SCOPE, so the money sections must read the same list the
+       sheet does. Before the fix they summed every invoice in the window. */
+    const zirconiaInvoice = mkInvoice({
+      id: 'inv-z',
+      case_id: 'c1',
+      lab_id: 'lab-1',
+      lab_name: 'Rahat Dental',
+      final_amount: 20000,
+      amount_paid: 5000,
+      issue_date: '2026-10-02',
+      payments: [mkPayment({ id: 'p-z', amount: 5000, payment_date: '2026-10-03' })],
+    });
+    const pfmInvoice = mkInvoice({
+      id: 'inv-p',
+      case_id: 'c2',
+      lab_id: 'lab-1',
+      lab_name: 'Rahat Dental',
+      final_amount: 9000,
+      amount_paid: 3000,
+      issue_date: '2026-10-04',
+      payments: [mkPayment({ id: 'p-p', amount: 3000, payment_date: '2026-10-05' })],
+    });
+    const report = buildDailyLabReport({
+      ...base,
+      cases: [rahatZirconia, rahatPfm],
+      invoices: [zirconiaInvoice, pfmInvoice],
+      caseType: 'Zirconia',
+    });
+    expect(report.invoicedValue).toBe(20000);
+    expect(report.paidValue).toBe(5000);
+    expect(report.paymentsReceived).toBe(1);
+    expect(report.clinics).toHaveLength(1);
+    expect(report.clinics[0].outstanding).toBe(15000);
+  });
+
+  it('drops invoices with no case while a type filter is active', () => {
+    /* An invoice that cannot be tied to a typed case cannot be shown to match
+       the filter, so it is left out instead of silently widening it. */
+    const report = buildDailyLabReport({
+      ...base,
+      cases: [rahatZirconia],
+      invoices: [mkInvoice({ id: 'inv-none', case_id: undefined, final_amount: 4000 })],
+      caseType: 'Zirconia',
+    });
+    expect(report.invoicedValue).toBe(0);
+  });
 });
 
 describe('a report scoped to several case types', () => {
@@ -544,7 +653,20 @@ describe('a report scoped to several case types', () => {
 
 describe('the date helpers', () => {
   it('reads the business date, not the record time', () => {
-    expect(invoiceIssuedDate(mkInvoice({ issue_date: '2026-10-17' }))).toBe('2026-10-17');
     expect(paymentDate(mkPayment({ payment_date: '2026-10-17' }))).toBe('2026-10-17');
+  });
+
+  it('dates an invoice by its booking day, like the ledger and Insight', () => {
+    // issue_date is rewritten to the delivery date on case edits; created_at
+    // is when the invoice was raised. Every other report reads created_at.
+    expect(
+      invoiceIssuedDate(
+        mkInvoice({ created_at: '2026-10-05T10:00:00.000Z', issue_date: '2026-10-20' }),
+      ),
+    ).toBe('2026-10-05');
+    // Legacy rows without a booking stamp still fall back to issue_date.
+    expect(invoiceIssuedDate(mkInvoice({ created_at: '', issue_date: '2026-10-20' }))).toBe(
+      '2026-10-20',
+    );
   });
 });

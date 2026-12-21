@@ -16,6 +16,14 @@ import { TOOL_GROUP_IDS, groupMenu, toolsForDomains } from './voiceToolGroups';
 import { sessionPrompt } from './voiceSession';
 import { makeDraft, type VoiceDraft } from './voiceDraft';
 
+/** One write the planner collected in a turn. */
+export interface AgentAction {
+  summary: string;
+  pending: WriteCommand;
+  risk: 'write' | 'destructive';
+  toolId: string;
+}
+
 export interface AgentResult {
   text: string;
   /** When the loop decided on a write action, the pending command for the amber panel. */
@@ -30,9 +38,50 @@ export interface AgentResult {
   choices?: string[];
   /** One card for a plan the model asked for in several write steps. */
   draft?: VoiceDraft;
+  /**
+   * Every action of this turn, the one on the card first. The shell drains it
+   * one gate at a time, so a second destructive action (or a write behind one)
+   * is confirmed instead of silently discarded.
+   */
+  pendingQueue?: AgentAction[];
   /** Request trace id: one id across planner, tool, gate and audit row. */
   traceId?: string;
 }
+
+/** What a turn's tool results amount to, independent of the order they arrived in. */
+export interface FoldedToolResults {
+  actions: AgentAction[];
+  notes: string[];
+  navigateTo?: string;
+  choices?: string[];
+}
+
+/**
+ * Fold every tool result of one model turn into one outcome.
+ *
+ * The loop used to return the first direct result, so a read first dropped the
+ * write after it and a navigate after a write dropped the write. Folding never
+ * returns mid-turn: writes are collected, navigation is remembered, reads
+ * become notes, and the caller decides from the whole set.
+ */
+export const foldToolResults = (results: AgentResult[]): FoldedToolResults => {
+  const folded: FoldedToolResults = { actions: [], notes: [] };
+  for (const result of results) {
+    if (result.navigateTo) folded.navigateTo = result.navigateTo;
+    if (result.choices?.length) folded.choices = result.choices;
+    if (result.pendingWrite) {
+      folded.actions.push({
+        summary: result.text,
+        pending: result.pendingWrite,
+        risk: result.risk ?? 'write',
+        toolId: result.toolId ?? 'tool',
+      });
+      continue;
+    }
+    if (result.direct && result.text) folded.notes.push(result.text);
+  }
+  return folded;
+};
 
 const MAX_ITER = 3;
 
@@ -295,26 +344,38 @@ const DOMAIN_TOOL = {
   },
 };
 
-const pickDomains = async (raw: string): Promise<string[]> => {
-  const resp = await aiChatTools(
-    [
-      {
-        role: 'system',
-        content: `You route requests for Dental Solutions, a dental-lab billing app. Available areas:\n${groupMenu()}\n\nCall select_domain with the areas needed. Include 'cases' for anything about a specific case. Include 'billing' for money, invoices, payments or balances. If the request is only greeting/small talk, call select_domain with an empty list.`,
-      },
-      { role: 'user', content: raw },
-    ],
-    [DOMAIN_TOOL],
-    { maxTokens: 60, timeoutMs: 9000, temperature: 0, tool_choice: 'required' },
-  );
-  const call = resp?.tool_calls?.[0];
-  if (!call) return [];
+/**
+ * Domains for this sentence, or null when the router could not answer.
+ *
+ * Null is "send everything": a failed router call (rate limit, network, bad
+ * reply) must never quietly shrink the turn to the core tools and drop the
+ * payment/case/print tool the sentence needed.
+ */
+const pickDomains = async (raw: string): Promise<string[] | null> => {
   try {
-    const parsed = JSON.parse(call.function.arguments || '{}') as { domains?: unknown };
-    const list = Array.isArray(parsed.domains) ? parsed.domains.map(String) : [];
-    return list.filter((d) => TOOL_GROUP_IDS.includes(d));
+    const resp = await aiChatTools(
+      [
+        {
+          role: 'system',
+          content: `You route requests for Dental Solutions, a dental-lab billing app. Available areas:\n${groupMenu()}\n\nCall select_domain with the areas needed. Include 'cases' for anything about a specific case. Include 'billing' for money, invoices, payments or balances. If the request is only greeting/small talk, call select_domain with an empty list.`,
+        },
+        { role: 'user', content: raw },
+      ],
+      [DOMAIN_TOOL],
+      { maxTokens: 60, timeoutMs: 9000, temperature: 0, tool_choice: 'required' },
+    );
+    if (!resp || resp.error) return null;
+    const call = resp?.tool_calls?.[0];
+    if (!call) return [];
+    try {
+      const parsed = JSON.parse(call.function.arguments || '{}') as { domains?: unknown };
+      const list = Array.isArray(parsed.domains) ? parsed.domains.map(String) : [];
+      return list.filter((d) => TOOL_GROUP_IDS.includes(d));
+    } catch {
+      return [];
+    }
   } catch {
-    return [];
+    return null;
   }
 };
 
@@ -351,23 +412,36 @@ const invokeApprovedTool = async (id: string, args: Record<string, unknown>, ctx
  * Turn the writes one model turn asked for into one outcome: a destructive step
  * keeps its own red gate, two or more writes become a draft confirmed once, and
  * a single write stays the ordinary amber panel.
+ *
+ * Every action is kept. The one that needs the strictest gate goes on the card
+ * first and the rest ride in `pendingQueue`, in the order they will run.
  */
-const actionResult = (
-  actions: Array<{ summary: string; pending: WriteCommand; risk: 'write' | 'destructive'; toolId: string }>,
+export const actionResult = (
+  actions: AgentAction[],
   notes: string[],
   traceId?: string,
 ): AgentResult => {
   const aside = notes.filter(Boolean).join(' ');
   const withNotes = (text: string) => (aside ? `${text}\n${aside}` : text);
-  const destructive = actions.find((a) => a.risk === 'destructive');
-  if (destructive) {
-    return { text: withNotes(destructive.summary), pendingWrite: destructive.pending, risk: 'destructive', direct: true, toolId: destructive.toolId, traceId };
+  if (!actions.length) return { text: aside, traceId };
+  const lead = actions.find((a) => a.risk === 'destructive') ?? actions[0];
+  const ordered = [lead, ...actions.filter((a) => a !== lead)];
+  if (!actions.some((a) => a.risk === 'destructive')) {
+    const draft = makeDraft(actions.map((a) => ({ summary: a.summary, pending: a.pending })));
+    if (draft) return { text: withNotes(draft.summary), draft, risk: 'write', direct: true, toolId: 'draft', traceId };
   }
-  const draft = makeDraft(actions.map((a) => ({ summary: a.summary, pending: a.pending })));
-  if (draft) return { text: withNotes(draft.summary), draft, risk: 'write', direct: true, toolId: 'draft', traceId };
-  const first = actions[0];
-  if (!first) return { text: aside, traceId };
-  return { text: withNotes(first.summary), pendingWrite: first.pending, risk: 'write', direct: true, toolId: first.toolId, traceId };
+  const text = ordered.length > 1
+    ? `${ordered.length} actions, one gate at a time: ${ordered.map((a, i) => `${i + 1}) ${a.summary}`).join(' ')}`
+    : lead.summary;
+  return {
+    text: withNotes(text),
+    pendingWrite: lead.pending,
+    risk: lead.risk,
+    pendingQueue: ordered,
+    direct: true,
+    toolId: lead.toolId,
+    traceId,
+  };
 };
 
 /** Run the agentic loop: model → tool → result → maybe ask, repeat up to MAX_ITER times. */
@@ -380,9 +454,11 @@ export const runAgenticLoop = async (
 ): Promise<AgentResult | null> => {
   const allTools = toolsForApi();
   // Two-step retrieval keeps the request small: the model names the areas it
-  // needs, then only those schemas (plus the always-on core) are sent.
+  // needs, then only those schemas (plus the always-on core) are sent. If the
+  // router could not answer, every schema is sent rather than silently
+  // dropping the tools the sentence needed.
   const domains = await pickDomains(raw);
-  const wanted = toolsForDomains(domains);
+  const wanted = domains === null ? new Set(allTools.map((t) => t.function.name)) : toolsForDomains(domains);
   const tools = allTools.filter((t) => wanted.has(t.function.name));
   const messages: { role: 'system' | 'user' | 'assistant' | 'tool'; content: string; tool_call_id?: string; name?: string }[] = [
     { role: 'system', content: systemPrompt(clinicContext, ctx, revisionOf) },
@@ -394,8 +470,7 @@ export const runAgenticLoop = async (
     if (!resp.tool_calls?.length) {
       return { text: resp.content ?? 'Done.', traceId };
     }
-    const actions: Array<{ summary: string; pending: WriteCommand; risk: 'write' | 'destructive'; toolId: string }> = [];
-    const notes: string[] = [];
+    const collected: AgentResult[] = [];
     for (const call of resp.tool_calls) {
       const name = call.function?.name;
       let args: Record<string, unknown> = {};
@@ -407,25 +482,28 @@ export const runAgenticLoop = async (
         name: name ?? 'tool',
       };
       const result = await invokeApprovedTool(name, args, ctx, traceId);
-      // A write is collected, not applied: one card for the whole plan. A read
-      // arriving in the same turn rides along instead of cutting the plan short,
-      // which used to leave every write but the first silently dropped.
-      if (result.pendingWrite) {
-        actions.push({ summary: result.text, pending: result.pendingWrite, risk: result.risk ?? 'write', toolId: name });
-        toolMsg.content = result.text;
+      collected.push(result);
+      /* Writes and navigation are folded after the whole turn; only results
+         the model still needs to see go back as tool messages. */
+      if (result.pendingWrite || !result.direct) {
+        toolMsg.content = result.text ?? '';
         messages.push(toolMsg);
-        continue;
       }
-      if (result.direct) {
-        if (!actions.length) return result;
-        notes.push(result.text);
-        continue;
-      }
-      if (result.navigateTo) return result;
-      toolMsg.content = result.text ?? JSON.stringify(result);
-      messages.push(toolMsg);
     }
-    if (actions.length) return actionResult(actions, notes, traceId);
+    /* Decide from every call, never mid-turn: a read first used to return and
+       drop the write after it, and a navigate after a write dropped the write. */
+    const folded = foldToolResults(collected);
+    if (folded.actions.length || folded.navigateTo) {
+      const outcome: AgentResult = folded.actions.length
+        ? actionResult(folded.actions, folded.notes, traceId)
+        : { text: folded.notes.join(' ') || `Opening ${folded.navigateTo}.`, direct: true, traceId };
+      if (folded.navigateTo) outcome.navigateTo = folded.navigateTo;
+      if (!folded.actions.length && folded.choices?.length) outcome.choices = folded.choices;
+      return outcome;
+    }
+    if (folded.notes.length) {
+      return { text: folded.notes.join(' '), direct: true, choices: folded.choices, traceId };
+    }
     const lastTool = messages[messages.length - 1];
     if (lastTool?.role === 'tool' && lastTool.content?.startsWith('{')) {
       try {

@@ -231,6 +231,28 @@ export class SqliteEngine {
     this.clearStatementCache();
     this.run(SCHEMA_MIGRATIONS_DDL);
 
+    /*
+     * Refuse a database written by a newer build before anything is applied.
+     *
+     * Opening it anyway is not a read-only mistake: this build knows fewer
+     * columns and tables than the file has, and the first autosave/sync
+     * rewrites each table with THIS build's column list - silently dropping
+     * the newer ones. Re-upgrading later cannot recover them either, because
+     * the migration ledger still lists the newer migrations as applied.
+     * Nothing has been written at this point, so throwing leaves the file as
+     * it was.
+     */
+    const knownMax = MIGRATIONS.reduce((max, m) => Math.max(max, m.version), 0);
+    const ledgerMax = Number(this.scalar('SELECT MAX(version) FROM schema_migrations') ?? 0);
+    if (ledgerMax > knownMax) {
+      throw new DbError(
+        `This database was created by a newer version of Dental Management ` +
+        `(database schema v${ledgerMax}; this build supports up to v${knownMax}). ` +
+        'Install the newer version to open it, or restore a backup taken before the upgrade.',
+        'DB_OPEN',
+      );
+    }
+
     for (const m of migrations) {
       const done = this.get('SELECT version FROM schema_migrations WHERE version = ?', [m.version]);
       if (done) {

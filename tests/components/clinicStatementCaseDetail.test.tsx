@@ -76,6 +76,14 @@ vi.mock('../../src/context/AppContext', () => ({
     },
     getLabFinancialSummary: () => ({ netOutstanding: 30000, advanceCreditBalance: 0 }),
     getLedgerEntries: () => LEDGER,
+    // The statement is the ledger; reading it needs ledger:view (BILL-17).
+    user: {
+      id: 'u-test',
+      name: 'Test Admin',
+      username: 'admin',
+      email: 'admin@lab.local',
+      role: 'Super Admin',
+    },
   }),
 }));
 

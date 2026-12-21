@@ -1,11 +1,11 @@
-import React, { useCallback, useEffect, useState } from 'react';
+import React, { useCallback, useEffect, useRef, useState } from 'react';
 import { StrictMode } from 'react';
 import { createRoot } from 'react-dom/client';
 import App from './App';
 import './index.css';
 import './components/print/printStyles.css';
-import { initializeDatabase } from './db';
-import { flushNow, registerCloseTask } from './db/persistence';
+import { initializeDatabase, initEngineFromBytes } from './db';
+import { flushNow, isDesktop, registerCloseTask } from './db/persistence';
 import { initBackupScheduler } from './services/backupScheduler';
 import { loadCloudBackupConfig, uploadBackupNow } from './services/cloudBackup';
 import { loadExpenses, materializeRecurring } from './services/expenseDomain';
@@ -13,6 +13,14 @@ import { applyStoredTheme } from './theme/theme';
 import { LockedSignIn, type LockedUnlockResult } from './components/auth/LockedSignIn';
 import { lockAtRest, unlockAtRest } from './db/atRestSession';
 import { setPendingSignIn } from './services/pendingSignIn';
+import {
+  applyRestoredBytes,
+  parseBackupFile,
+  validateBackup,
+  type BackupPackage,
+  type RestoreCredentials,
+} from './services/backupService';
+import { invoke } from '@tauri-apps/api/core';
 
 // Re-apply from the mirror at module scope, before createRoot paints. The
 // inline script in index.html already did this for the first frame; running it
@@ -54,6 +62,191 @@ registerCloseTask(async () => {
     await uploadBackupNow('close');
   }
 });
+
+const errorText = (err: unknown): string => (err instanceof Error ? err.message : String(err));
+
+/** Restore refusals get the same readable sentences Settings uses. */
+function restoreFailureText(reason?: 'missing-credentials' | 'unknown-user' | 'wrong-password'): string {
+  switch (reason) {
+    case 'missing-credentials':
+      return 'Enter the password of one of the users this backup knows.';
+    case 'unknown-user':
+      return 'That username is not listed in this backup.';
+    case 'wrong-password':
+      return 'Wrong password for that backup user.';
+    default:
+      return 'The backup could not be restored.';
+  }
+}
+
+/**
+ * Recovery screen for a database that failed to initialize.
+ *
+ * Retry alone is a dead end when retry keeps failing, so the operator also
+ * gets the two escape hatches that exist: restore a `.dentalbackup` through
+ * the same validate → apply pipeline Settings uses, and open the data folder
+ * to move a bad file aside by hand.
+ *
+ * `onReload` is injectable so tests can observe the reload without navigating.
+ */
+export const BootFailureScreen: React.FC<{ error: string | null; onReload?: () => void }> = ({
+  error,
+  onReload,
+}) => {
+  const reload = onReload ?? (() => window.location.reload());
+  const [pending, setPending] = useState<{ pkg: BackupPackage; usernames: string[] } | null>(null);
+  const [username, setUsername] = useState('');
+  const [password, setPassword] = useState('');
+  const [message, setMessage] = useState<string | null>(null);
+  const [busy, setBusy] = useState(false);
+  const fileInputRef = useRef<HTMLInputElement>(null);
+
+  const restore = async (pkg: BackupPackage, credentials?: RestoreCredentials): Promise<void> => {
+    setBusy(true);
+    setMessage(null);
+    try {
+      // Same service boundary as Settings → Backup: it validates the payload,
+      // swaps the engine, persists the result and rolls back on failure. There
+      // is no live database here, so no pre-restore safety copy is expected.
+      const outcome = await applyRestoredBytes(
+        pkg,
+        (bytes) => initEngineFromBytes(bytes),
+        credentials,
+      );
+      if (!outcome.ok) {
+        setMessage(restoreFailureText(outcome.reason));
+        return;
+      }
+      setMessage(
+        `Restored ${outcome.rowsRestored.toLocaleString()} rows from the backup. Reloading…`,
+      );
+      reload();
+    } catch (err) {
+      setMessage(`Restore not applied: ${errorText(err)}`);
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const handleFile = async (file: File): Promise<void> => {
+    setPending(null);
+    setPassword('');
+    setMessage(null);
+    try {
+      const pkg = parseBackupFile(await file.text());
+      const verdict = await validateBackup(pkg);
+      if (!verdict.ok) {
+        setMessage(verdict.errors.join(' ') || 'That backup cannot be restored.');
+        return;
+      }
+      const usernames = verdict.manifest?.auth_index?.entries.map((e) => e.username) ?? [];
+      if (verdict.hasAuthIndex) {
+        // The package is sealed: ask before swapping anything.
+        setPending({ pkg, usernames });
+        setUsername(usernames[0] ?? '');
+        return;
+      }
+      await restore(pkg);
+    } catch (err) {
+      setMessage(`Could not read that backup: ${errorText(err)}`);
+    }
+  };
+
+  /**
+   * `db_load` resolves (and creates if needed) the real database path, and
+   * `reveal_saved_file` shows it in the OS file manager - the same pair the
+   * print surfaces use. No new native surface is opened for this.
+   */
+  const openDataFolder = async (): Promise<void> => {
+    try {
+      const info = await invoke<{ path: string }>('db_load');
+      await invoke('reveal_saved_file', { path: info.path });
+    } catch (err) {
+      setMessage(`Could not open the data folder: ${errorText(err)}`);
+    }
+  };
+
+  return (
+    <div className="h-screen w-screen flex flex-col items-center justify-center bg-slate-50 gap-3 px-6 text-center">
+      <div className="text-ink-danger font-semibold text-lg">Database failed to initialize</div>
+      <div className="text-slate-600 text-sm max-w-md font-mono break-words">{error}</div>
+
+      <div className="mt-3 flex flex-wrap items-center justify-center gap-2">
+        <button className="px-4 py-2 ds-glass-pill text-sm font-medium" onClick={reload}>
+          Retry
+        </button>
+        <button
+          className="px-4 py-2 ds-glass-pill text-sm font-medium"
+          disabled={busy}
+          onClick={() => fileInputRef.current?.click()}
+        >
+          Restore a backup
+        </button>
+        {isDesktop() && (
+          <button
+            className="px-4 py-2 ds-glass-pill text-sm font-medium"
+            onClick={() => void openDataFolder()}
+          >
+            Open data folder
+          </button>
+        )}
+      </div>
+
+      <input
+        ref={fileInputRef}
+        type="file"
+        accept=".dentalbackup,application/json"
+        aria-label="Backup file"
+        className="hidden"
+        onChange={(e) => {
+          const file = e.target.files?.[0];
+          e.target.value = '';
+          if (file) void handleFile(file);
+        }}
+      />
+
+      {pending && (
+        <div className="mt-2 w-full max-w-sm rounded-lg border border-slate-200 bg-white p-3 text-left shadow-sm">
+          <div className="text-slate-700 text-sm">
+            This backup is protected. Enter the password of one of its users.
+          </div>
+          <label className="mt-2 block text-xs text-slate-500">
+            Username
+            <input
+              className="mt-1 w-full rounded border border-slate-300 px-2 py-1 text-sm text-slate-800"
+              value={username}
+              onChange={(e) => setUsername(e.target.value)}
+              autoComplete="username"
+            />
+          </label>
+          <label className="mt-2 block text-xs text-slate-500">
+            Password
+            <input
+              type="password"
+              className="mt-1 w-full rounded border border-slate-300 px-2 py-1 text-sm text-slate-800"
+              value={password}
+              onChange={(e) => setPassword(e.target.value)}
+              autoComplete="current-password"
+            />
+          </label>
+          <button
+            className="mt-3 px-3 py-1.5 ds-glass-pill text-sm font-medium"
+            disabled={busy || !username || !password}
+            onClick={() => void restore(pending.pkg, { username, password })}
+          >
+            Restore now
+          </button>
+        </div>
+      )}
+
+      {message && (
+        <div role="status" className="text-slate-600 text-sm max-w-md">
+          {message}
+        </div>
+      )}
+    </div>
+  );
+};
 
 const Boot: React.FC = () => {
   /**
@@ -159,18 +352,7 @@ const Boot: React.FC = () => {
   }
 
   if (status === 'failed') {
-    return (
-      <div className="h-screen w-screen flex flex-col items-center justify-center bg-slate-50 gap-3 px-6 text-center">
-        <div className="text-ink-danger font-semibold text-lg">Database failed to initialize</div>
-        <div className="text-slate-600 text-sm max-w-md font-mono break-words">{error}</div>
-        <button
-          className="mt-3 px-4 py-2 ds-glass-pill text-sm font-medium"
-          onClick={() => window.location.reload()}
-        >
-          Retry
-        </button>
-      </div>
-    );
+    return <BootFailureScreen error={error} />;
   }
 
   return <App />;

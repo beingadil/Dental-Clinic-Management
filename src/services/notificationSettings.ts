@@ -1,7 +1,7 @@
 import { notificationConfigRepo } from '../db/repos';
 import { INITIAL_NOTIFICATION_CONFIG } from '../data/initialData';
 import type { NotificationConfig } from '../types';
-import type { EscalationRule } from './notificationDomain';
+import { normalizeCadence, type EscalationRule } from './notificationDomain';
 
 /**
  * D1 — the single reader/writer for reminder settings.
@@ -18,15 +18,21 @@ export function loadNotificationConfig(): NotificationConfig {
   try {
     const stored = notificationConfigRepo.get() as NotificationConfig | undefined;
     if (!stored || typeof stored !== 'object') return { ...INITIAL_NOTIFICATION_CONFIG };
+    /* Validate the cadence on the way IN as well as out (08-009): a row saved
+       by an older build (or the voice writer) can carry ids the sweep does not
+       understand, and an all-unknown list silently switched cadence filtering
+       off. Unknown-only lists fall back to the shipped cadence; an empty list
+       stays empty ("no cadence", the documented legacy behaviour). */
+    const cadence = (value: unknown, fallback: string[]): string[] => {
+      if (!Array.isArray(value)) return fallback;
+      const normalized = normalizeCadence(value as string[]);
+      return value.length > 0 && normalized.length === 0 ? fallback : normalized;
+    };
     return {
       ...INITIAL_NOTIFICATION_CONFIG,
       ...stored,
-      overdue_frequencies: Array.isArray(stored.overdue_frequencies)
-        ? stored.overdue_frequencies
-        : INITIAL_NOTIFICATION_CONFIG.overdue_frequencies,
-      payment_frequencies: Array.isArray(stored.payment_frequencies)
-        ? stored.payment_frequencies
-        : INITIAL_NOTIFICATION_CONFIG.payment_frequencies,
+      overdue_frequencies: cadence(stored.overdue_frequencies, INITIAL_NOTIFICATION_CONFIG.overdue_frequencies),
+      payment_frequencies: cadence(stored.payment_frequencies, INITIAL_NOTIFICATION_CONFIG.payment_frequencies),
     };
   } catch {
     return { ...INITIAL_NOTIFICATION_CONFIG };
@@ -34,7 +40,12 @@ export function loadNotificationConfig(): NotificationConfig {
 }
 
 export function saveNotificationConfig(config: NotificationConfig): void {
-  notificationConfigRepo.set(config);
+  notificationConfigRepo.set({
+    ...config,
+    // The write boundary is the validator: never store an id the sweep drops.
+    overdue_frequencies: normalizeCadence(config.overdue_frequencies),
+    payment_frequencies: normalizeCadence(config.payment_frequencies),
+  });
 }
 
 /**

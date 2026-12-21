@@ -9,6 +9,7 @@ import {
   UserPlus,
 } from 'lucide-react';
 import { Modal, DataTable } from '../common/ui';
+import { passwordProblem } from '../../context/hooks/loginBackoff';
 import { GlassSelect } from '../common/ui/GlassSelect';
 import { useTransientMessage, TransientBanner } from '../common/useTransient';
 
@@ -42,6 +43,10 @@ export const UsersTab: React.FC = () => {
   const [userMsg, flashUserMsg, clearUserMsg] = useTransientMessage(4000);
   const [resetPwdUserId, setResetPwdUserId] = useState<string | null>(null);
   const [resetPwdValue, setResetPwdValue] = useState('');
+  /* Inline errors for the two write dialogs: a rejected write keeps the dialog
+     open with the reason instead of closing it behind a green flash. */
+  const [resetPwdError, setResetPwdError] = useState<string | null>(null);
+  const [addUserError, setAddUserError] = useState<string | null>(null);
   const [scopeUserId, setScopeUserId] = useState<string | null>(null);
   const [scopeSelected, setScopeSelected] = useState<string[]>([]);
   const [permUserId, setPermUserId] = useState<string | null>(null);
@@ -71,6 +76,7 @@ export const UsersTab: React.FC = () => {
             onClick={() => {
               setShowAddUserModal(true);
               clearUserMsg();
+              setAddUserError(null);
               setNewUserForm({ name: '', username: '', email: '', role: 'Clinic Entry Manager', password: '', permissions: [...ROLE_BASELINE['Clinic Entry Manager']] });
             }}
             className="px-4 py-2.5 ds-glass-pill font-bold text-xs flex items-center gap-2 cursor-pointer self-start sm:self-auto"
@@ -225,6 +231,7 @@ export const UsersTab: React.FC = () => {
                     onClick={() => {
                       setResetPwdUserId(u.id);
                       setResetPwdValue('');
+                      setResetPwdError(null);
                     }}
                     className="p-1.5 hover:bg-slate-100 rounded-lg text-slate-600 hover:text-indigo-600 text-xs font-semibold flex items-center gap-1 cursor-pointer"
                     title="Reset Password"
@@ -291,14 +298,33 @@ export const UsersTab: React.FC = () => {
                 }
 
                 void (async () => {
-                  await addUser({
-                    name: newUserForm.name.trim(),
-                    username: newUserForm.username.trim().toLowerCase(),
-                    email: newUserForm.email.trim() || `${newUserForm.username.trim().toLowerCase()}@localhost`,
-                    role: newUserForm.role,
-                    password: newUserForm.password,
-                    permissions: newUserForm.role === 'Super Admin' ? [...ROLE_BASELINE['Super Admin']] : [...newUserForm.permissions],
-                  });
+                  const pwProblem = passwordProblem(newUserForm.password);
+                  if (pwProblem) {
+                    setAddUserError(pwProblem);
+                    return;
+                  }
+                  let created: Awaited<ReturnType<typeof addUser>>;
+                  try {
+                    created = await addUser({
+                      name: newUserForm.name.trim(),
+                      username: newUserForm.username.trim().toLowerCase(),
+                      email: newUserForm.email.trim() || `${newUserForm.username.trim().toLowerCase()}@localhost`,
+                      role: newUserForm.role,
+                      password: newUserForm.password,
+                      permissions: newUserForm.role === 'Super Admin' ? [...ROLE_BASELINE['Super Admin']] : [...newUserForm.permissions],
+                    });
+                  } catch {
+                    setAddUserError('Could not create the user. Please try again.');
+                    return;
+                  }
+                  /* The write can refuse (weak password, missing admin right)
+                     and returns nothing. Closing the dialog then would throw
+                     the operator's entry away behind a success flash. */
+                  if (!created) {
+                    setAddUserError('Could not create the user. Check the details and try again.');
+                    return;
+                  }
+                  setAddUserError(null);
                   setShowAddUserModal(false);
                   flashUserMsg('success', `User "${newUserForm.name}" created successfully!`);
                 })();
@@ -376,9 +402,15 @@ export const UsersTab: React.FC = () => {
                     required
                     placeholder="Set initial password"
                     value={newUserForm.password}
-                    onChange={(e) => setNewUserForm({ ...newUserForm, password: e.target.value })}
+                    onChange={(e) => {
+                      setAddUserError(null);
+                      setNewUserForm({ ...newUserForm, password: e.target.value });
+                    }}
                     className="w-full p-3 text-sm bg-slate-50 border border-slate-200 rounded-xl font-medium focus:bg-white"
                   />
+                  {addUserError && (
+                    <p role="alert" className="mt-1.5 text-[11px] font-semibold text-ink-danger">{addUserError}</p>
+                  )}
                 </div>
               </div>
 
@@ -482,9 +514,15 @@ export const UsersTab: React.FC = () => {
               type="password"
               placeholder="Enter new password"
               value={resetPwdValue}
-              onChange={(e) => setResetPwdValue(e.target.value)}
+              onChange={(e) => {
+                setResetPwdError(null);
+                setResetPwdValue(e.target.value);
+              }}
               className="w-full p-2.5 text-xs bg-slate-50 border border-slate-200 rounded-xl font-medium focus:bg-white"
             />
+            {resetPwdError && (
+              <p role="alert" className="text-[11px] font-semibold text-ink-danger">{resetPwdError}</p>
+            )}
 
             <div className="flex items-center justify-end gap-2 pt-2">
               <button
@@ -499,9 +537,25 @@ export const UsersTab: React.FC = () => {
                 disabled={!resetPwdValue}
                 onClick={() => {
                   if (!resetPwdUserId) return;
-                  updateUser(resetPwdUserId, { password: resetPwdValue });
-                  setResetPwdUserId(null);
-                  flashUserMsg('success', 'User password reset successfully!');
+                  /* A rejected write (short password, no admin right) must not
+                     close the dialog behind a success flash. */
+                  const pwProblem = passwordProblem(resetPwdValue);
+                  if (pwProblem) {
+                    setResetPwdError(pwProblem);
+                    return;
+                  }
+                  void (async () => {
+                    try {
+                      await updateUser(resetPwdUserId, { password: resetPwdValue });
+                    } catch {
+                      setResetPwdError('Could not update the password. Please try again.');
+                      return;
+                    }
+                    setResetPwdError(null);
+                    setResetPwdUserId(null);
+                    setResetPwdValue('');
+                    flashUserMsg('success', 'User password reset successfully!');
+                  })();
                 }}
                 className="px-4 py-2 ds-glass-pill disabled:opacity-50 font-bold text-xs cursor-pointer"
               >

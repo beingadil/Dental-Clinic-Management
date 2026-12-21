@@ -37,7 +37,7 @@ describe('migration 026 — RBAC v2 roles + user clinic scope', () => {
     expect(eng.all('SELECT * FROM user_clinics')).toHaveLength(0);
   });
 
-  it('upgrades an existing database: every old role maps onto Super Admin', async () => {
+  it('upgrades an existing database: only a legacy Super Admin stays a Super Admin', async () => {
     const SQL = await initSqlJs();
     const eng = await SqliteEngine.create(SQL, null);
     const { MIGRATIONS } = await import('../../src/db/migrations');
@@ -60,11 +60,11 @@ describe('migration 026 — RBAC v2 roles + user clinic scope', () => {
 
     const rows = eng.all<{ id: string; role: string }>('SELECT id, role FROM users ORDER BY id');
     expect(rows.map((r) => r.role)).toEqual([
-      'Super Admin', // adil
-      'Super Admin', // mateen (was Billing Manager)
-      'Super Admin', // hamza (was Technician)
-      'Super Admin', // sana (was Lab Admin)
-      'Super Admin', // hidden
+      'Super Admin',        // adil
+      'Clinic Entry Manager', // mateen (was Billing Manager)
+      'Clinic Entry Manager', // hamza (was Technician)
+      'Clinic Entry Manager', // sana (was Lab Admin)
+      'Super Admin',        // hidden
     ]);
     // Passwords and flags survive the rebuild untouched.
     const adil = eng.get<{ password_hash: string; is_super_admin: number; is_hidden: number }>(

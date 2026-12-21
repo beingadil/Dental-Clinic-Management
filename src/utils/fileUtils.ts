@@ -1,82 +1,93 @@
 /**
  * File utilities for viewing, previewing, and opening dental case attachments & photos in the browser.
+ *
+ * ADV-07 / AUTH-08: an attachment's MIME type is stored metadata chosen by
+ * whoever uploaded the file. Opening it as-is in a blob document would let an
+ * HTML/SVG attachment run as a same-origin page with the app's storage (session
+ * token included) reachable. Only media that cannot script is ever previewed;
+ * everything else is forced through a download with an inert type.
  */
 
-export const openFileInBrowser = (
-  fileUrl: string,
-  filename: string = 'document',
-  fileType: string = 'application/octet-stream'
-) => {
-  if (!fileUrl) return;
+/** The only types that may be rendered in a top-level tab. No SVG, no HTML. */
+const PREVIEWABLE_MIME = /^(image\/(png|jpe?g|gif|webp|bmp)|application\/pdf)$/i;
 
-  try {
-    // If it's already a standard http/https web link or blob URL
-    if (fileUrl.startsWith('http://') || fileUrl.startsWith('https://') || fileUrl.startsWith('blob:')) {
-      const newWin = window.open(fileUrl, '_blank', 'noopener,noreferrer');
-      if (!newWin) {
-        const link = document.createElement('a');
-        link.href = fileUrl;
-        link.target = '_blank';
-        link.rel = 'noopener noreferrer';
-        document.body.appendChild(link);
-        link.click();
-        document.body.removeChild(link);
-      }
-      return;
-    }
+/** Schemes an attachment link may use. `javascript:`/`file:` are refused. */
+const SAFE_URL_SCHEME = /^(https?:|blob:|data:)/i;
 
-    // If it's a data URL (e.g. data:image/jpeg;base64,... or data:application/pdf;base64,...)
-    if (fileUrl.startsWith('data:')) {
-      const parts = fileUrl.split(',');
-      const meta = parts[0];
-      const base64Data = parts[1];
-      const mimeMatch = meta.match(/:(.*?);/);
-      const mime = mimeMatch ? mimeMatch[1] : fileType;
+export const isPreviewableMime = (mime: string): boolean => PREVIEWABLE_MIME.test(mime);
 
-      // Decode base64 to binary byte array
-      const byteCharacters = atob(base64Data);
-      const byteNumbers = new Array(byteCharacters.length);
-      for (let i = 0; i < byteCharacters.length; i++) {
-        byteNumbers[i] = byteCharacters.charCodeAt(i);
-      }
-      const byteArray = new Uint8Array(byteNumbers);
-      /* The MIME was chosen by whoever uploaded the file. Opening it as-is
-         would let an HTML/SVG attachment run as a same-origin blob document
-         with the app's storage (session token included) reachable. Only
-         media that cannot script is previewed; everything else is forced to
-         a download. */
-      const previewable = /^(image\/(png|jpe?g|gif|webp|bmp)|application\/pdf|text\/plain)$/i;
-      const blob = new Blob([byteArray], {
-        type: previewable.test(mime) ? mime : 'application/octet-stream',
-      });
-      const blobUrl = URL.createObjectURL(blob);
+export const isSafeFileUrl = (url: string | undefined | null): url is string =>
+  !!url && SAFE_URL_SCHEME.test(url);
 
-      // Open Blob URL in a new browser tab
-      const win = window.open(blobUrl, '_blank', 'noopener,noreferrer');
-      if (!win) {
-        // Fallback if popup blocker intercepted
-        const link = document.createElement('a');
-        link.href = blobUrl;
-        link.target = '_blank';
-        link.rel = 'noopener noreferrer';
-        document.body.appendChild(link);
-        link.click();
-        document.body.removeChild(link);
-      }
-      return;
-    }
-
-    // Generic fallback
-    window.open(fileUrl, '_blank', 'noopener,noreferrer');
-  } catch (err) {
-    console.warn('Unable to open file in browser tab directly:', err);
-    // As a safe fallback, trigger download or open direct link
+const openUrl = (url: string) => {
+  const win = window.open(url, '_blank', 'noopener,noreferrer');
+  if (!win) {
     const link = document.createElement('a');
-    link.href = fileUrl;
+    link.href = url;
     link.target = '_blank';
-    link.download = filename;
+    link.rel = 'noopener noreferrer';
     document.body.appendChild(link);
     link.click();
     document.body.removeChild(link);
+  }
+};
+
+const triggerDownload = (href: string, filename: string) => {
+  const link = document.createElement('a');
+  link.href = href;
+  link.download = filename || 'document';
+  link.rel = 'noopener noreferrer';
+  document.body.appendChild(link);
+  link.click();
+  document.body.removeChild(link);
+};
+
+/** Read a file into a data URL using the caller-provided (verified) type. */
+export const readFileAsDataUrl = (file: Blob): Promise<string> =>
+  new Promise((resolve, reject) => {
+    const reader = new FileReader();
+    reader.onerror = () => reject(reader.error ?? new Error('Unable to read file'));
+    reader.onload = () => resolve(String(reader.result || ''));
+    reader.readAsDataURL(file);
+  });
+
+const dataUrlToBlob = (dataUrl: string): Blob => {
+  const comma = dataUrl.indexOf(',');
+  const meta = comma >= 0 ? dataUrl.slice(0, comma) : dataUrl;
+  const payload = comma >= 0 ? dataUrl.slice(comma + 1) : '';
+  const mime = meta.match(/^data:([^;,]*)/i)?.[1] || 'application/octet-stream';
+  const isBase64 = /;base64/i.test(meta);
+  const bytes = isBase64
+    ? Uint8Array.from(atob(payload), (c) => c.charCodeAt(0))
+    : new TextEncoder().encode(decodeURIComponent(payload));
+  return new Blob([bytes], { type: mime });
+};
+
+export const openFileInBrowser = async (
+  fileUrl: string,
+  filename: string = 'document',
+  fileType: string = 'application/octet-stream'
+): Promise<void> => {
+  if (!fileUrl || !isSafeFileUrl(fileUrl)) return;
+
+  try {
+    // External links are not rendered in the app's origin.
+    if (/^https?:/i.test(fileUrl)) {
+      openUrl(fileUrl);
+      return;
+    }
+
+    const blob = /^blob:/i.test(fileUrl) ? await (await fetch(fileUrl)).blob() : dataUrlToBlob(fileUrl);
+    const mime = (blob.type || fileType || '').toLowerCase();
+
+    if (isPreviewableMime(mime)) {
+      openUrl(URL.createObjectURL(new Blob([blob], { type: mime })));
+    } else {
+      triggerDownload(URL.createObjectURL(new Blob([blob], { type: 'application/octet-stream' })), filename);
+    }
+  } catch (err) {
+    console.warn('Unable to open file in browser tab directly:', err);
+    // Downloading the original URL never navigates the app's origin.
+    triggerDownload(fileUrl, filename);
   }
 };

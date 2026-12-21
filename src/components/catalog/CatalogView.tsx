@@ -2,7 +2,8 @@ import { useTransientFlag } from '../common/useTransient';
 import { formatPKR } from '../../services/financeDomain';
 import React, { useState } from 'react';
 import { useApp } from '../../context/AppContext';
-import { CaseType, PriorityLevel, CatalogCategory } from '../../types';
+import { CaseType, PriorityLevel, CatalogCategory, LabPricingOverride } from '../../types';
+import { can, deniedTooltip } from '../../services/permissions';
 import {
   categoryRepo,
   type CategoryDeleteResult,
@@ -82,7 +83,19 @@ function readCategories(): CatalogCategory[] {
 }
 
 export const CatalogView: React.FC = () => {
-  const { caseTypes, addCaseType, updateCaseType, deleteCaseType, brandingSettings } = useApp();
+  const {
+    caseTypes, addCaseType, updateCaseType, deleteCaseType, brandingSettings, user,
+    labs = [], pricingOverrides = [], deletePricingOverride,
+  } = useApp();
+  /* `catalog:view` opens the module; it is not permission to mutate it. Every
+     write handler below refuses up front and every control renders disabled,
+     so a read-only role (Audit Checker) can read the price list but never
+     rename/delete a category, change SLA, edit shades or run the cascade.
+     Mirrors AppContext's own write guards (`user && !can(...)`): with no user
+     yet hydrated the surface is not locked out, but a signed-in read-only role
+     always is. */
+  const canEdit = !user || can(user, 'catalog:edit');
+  const deniedTitle = canEdit ? undefined : deniedTooltip;
 
   const [searchTerm, setSearchTerm] = useState('');
   const [categoryFilter, setCategoryFilter] = useState<string>('all');
@@ -132,12 +145,14 @@ export const CatalogView: React.FC = () => {
   const [guideError, setGuideError] = useState<string | null>(null);
 
   const saveGuide = (guide: ClinicalShadeGuide) => {
+    if (!canEdit) return;
     clinicalSpecsRepo.shadeGuides.insert(guide);
     refreshShadeGuides();
     notifySpecsChanged();
   };
 
   const handleDeleteGuide = (guideId: string) => {
+    if (!canEdit) return;
     if (armedDeleteGuide !== guideId) {
       setArmedDeleteGuide(guideId);
       return;
@@ -153,6 +168,7 @@ export const CatalogView: React.FC = () => {
   };
 
   const handleAddShade = (guide: ClinicalShadeGuide) => {
+    if (!canEdit) return;
     const code = newShadeCode.trim().toUpperCase();
     if (!code) {
       setShadeError('Type a shade code first.');
@@ -168,6 +184,7 @@ export const CatalogView: React.FC = () => {
   };
 
   const armOrRemoveShade = (guide: ClinicalShadeGuide, shade: string) => {
+    if (!canEdit) return;
     const armed = armedRemove && armedRemove.guideId === guide.id && armedRemove.shade === shade;
     if (!armed) {
       setArmedRemove({ guideId: guide.id, shade });
@@ -178,6 +195,7 @@ export const CatalogView: React.FC = () => {
   };
 
   const handleCreateGuide = () => {
+    if (!canEdit) return;
     const name = newGuide.name.trim();
     const shades = newGuide.shades
       .split(',')
@@ -263,6 +281,7 @@ export const CatalogView: React.FC = () => {
 
   const handleCreateOrUpdate = (e: React.FormEvent) => {
     e.preventDefault();
+    if (!canEdit) return;
     if (!validate()) return;
 
     const payload = {
@@ -296,6 +315,7 @@ export const CatalogView: React.FC = () => {
   };
 
   const startEdit = (item: CaseType) => {
+    if (!canEdit) return;
     setEditingItem(item);
     setName(item.name);
     /* Fall back to the first SAVED category, not the literal 'crown_bridge'. A
@@ -309,6 +329,69 @@ export const CatalogView: React.FC = () => {
     setUnitBasis(item.unit_basis || UNIT_BASIS_OPTIONS[0].value);
     setNeedsTeeth(catalogNeedsTeeth(item));
     setShowAddModal(true);
+  };
+
+  /* Clinic price overrides hang off the material id, and the next save drops
+     any override whose material is gone (`syncCore` skips them), so deleting a
+     material without dealing with them is a silent price loss. They are named
+     in the confirmation and removed one by one through the audited
+     `deletePricingOverride` - never as a side effect of the catalog delete. */
+  const overridesForMaterial = (caseTypeId: string): LabPricingOverride[] =>
+    (pricingOverrides || []).filter((p) => p.case_type_id === caseTypeId);
+
+  const cascadeOverridesFor = (products: { id: string }[]): LabPricingOverride[] =>
+    products.flatMap((p) => overridesForMaterial(p.id));
+
+  const labNameFor = (labId: string): string =>
+    labs.find((l) => l.id === labId)?.name ?? labId;
+
+  const describeOverrides = (list: LabPricingOverride[]): string =>
+    list
+      .map((p) => `  • ${labNameFor(p.lab_id)}: ${formatPKR(p.custom_price)} (standard ${formatPKR(p.standard_price)})`)
+      .join('\n');
+
+  /* Overrides are deleted through the context's `deletePricingOverride`, which
+     requires `pricing:edit`. `catalog:edit` alone is not enough to destroy a
+     negotiated clinic price. */
+  const mayDeleteOverrides = (!user || can(user, 'pricing:edit')) && !!deletePricingOverride;
+
+  const handleDeleteMaterial = (item: CaseType) => {
+    if (!canEdit) return;
+    const overrides = overridesForMaterial(item.id);
+    const count = overrides.length;
+    const label = `${count} clinic price override${count === 1 ? '' : 's'}`;
+
+    if (count === 0) {
+      if (confirm(`Remove ${item.name} from price catalog?`)) deleteCaseType(item.id);
+      return;
+    }
+
+    if (!mayDeleteOverrides) {
+      alert(
+        `${item.name} has ${label}:\n\n${describeOverrides(overrides)}\n\n` +
+        'Deleting the material would erase them without a trace. Remove the overrides first, or ask someone with pricing permission to.',
+      );
+      return;
+    }
+
+    const agreed = confirm(
+      `Remove ${item.name} from price catalog?\n\n` +
+      `${label} will be DELETED with it:\n\n${describeOverrides(overrides)}\n\n` +
+      'Those clinics will be billed the standard price for future cases. This cannot be undone.',
+    );
+    if (!agreed) return;
+
+    try {
+      /* Refuses first when cases/invoices still reference the product, so a
+         refused delete has touched nothing yet. */
+      deleteCaseType(item.id);
+    } catch (err) {
+      alert(err instanceof Error ? err.message : 'Could not delete this material.');
+      return;
+    }
+    // Deliberate, audited removal (one audit row per override), so the save
+    // can never drop them as an orphan cascade.
+    overrides.forEach((p) => deletePricingOverride(p.id));
   };
 
   const resetForm = () => {
@@ -357,6 +440,7 @@ export const CatalogView: React.FC = () => {
      one id). Patching optimistically would let the two drift. */
 
   const handleAddCategory = () => {
+    if (!canEdit) return;
     const name = newCategoryName.trim();
     if (!name) {
       setCategoryError('Give the category a name.');
@@ -373,12 +457,14 @@ export const CatalogView: React.FC = () => {
   };
 
   const startEditCategory = (c: CatalogCategory) => {
+    if (!canEdit) return;
     setEditingCategoryId(c.id);
     setEditingCategoryName(c.name);
     setCategoryError(null);
   };
 
   const handleSaveCategoryRename = () => {
+    if (!canEdit) return;
     if (!editingCategoryId) return;
     try {
       categoryRepo.update(editingCategoryId, editingCategoryName);
@@ -394,6 +480,7 @@ export const CatalogView: React.FC = () => {
      returns WHICH ones, so the operator is shown the actual blockers rather
      than a generic "cannot delete". */
   const handleRequestDeleteCategory = (id: string) => {
+    if (!canEdit) return;
     setCategoryError(null);
     setDeleteTargetId(id);
     setCascadeConfirmText('');
@@ -415,6 +502,7 @@ export const CatalogView: React.FC = () => {
      the category that no longer exists. Updating SQLite alone is not enough;
      the UI mirror has to be updated in the same turn. */
   const handleReassignThenDelete = () => {
+    if (!canEdit) return;
     if (!deleteTargetId || !reassignTarget) return;
     const moving = pendingDelete?.blockingProducts ?? [];
     try {
@@ -430,15 +518,32 @@ export const CatalogView: React.FC = () => {
 
   /* Cascade is the only path that destroys materials, so it is reachable only
      after the operator retypes the exact category name. */
-  const handleCascadeDelete = () => {
+  const handleCascadeDelete = (overrides: LabPricingOverride[] = []) => {
+    if (!canEdit) return;
     if (!deleteTargetId) return;
     const target = categories.find((c) => c.id === deleteTargetId);
     if (!target || cascadeConfirmText.trim() !== target.name) return;
+    if (overrides.length > 0 && !mayDeleteOverrides) {
+      setCategoryError(
+        `Those materials carry ${overrides.length} clinic price override${overrides.length === 1 ? '' : 's'}; you need pricing permission to delete them.`,
+      );
+      return;
+    }
     const doomed = pendingDelete?.blockingProducts ?? [];
-    categoryRepo.deleteWithCascade(deleteTargetId);
-    // Same reason as above: leaving these in state would have autosave re-create
-    // every deleted material on the next sync.
-    doomed.forEach((p) => deleteCaseType(p.id));
+    try {
+      /* Permission-checked path FIRST. `deleteCaseType` throws when the caller
+         lacks catalog:edit, and only then would the category delete have run
+         against SQLite first and left DB and React state half-applied. If it
+         refuses, nothing has been touched yet. */
+      doomed.forEach((p) => deleteCaseType(p.id));
+      // Same deliberate, audited removal as a single material delete: the
+      // save would otherwise drop these overrides as an orphan cascade.
+      overrides.forEach((p) => deletePricingOverride(p.id));
+      categoryRepo.deleteWithCascade(deleteTargetId);
+    } catch (err) {
+      setCategoryError(err instanceof Error ? err.message : deniedTooltip);
+      return;
+    }
     refreshCategories();
     setPendingDelete(null);
     setDeleteTargetId(null);
@@ -451,12 +556,17 @@ export const CatalogView: React.FC = () => {
     setCascadeConfirmText('');
   };
 
+  /* Price overrides owned by the materials the pending cascade would delete.
+     Named in the panel so the typed confirmation covers them too. */
+  const cascadeOverrides = cascadeOverridesFor(pendingDelete?.blockingProducts ?? []);
+
   /* Persist the turnaround map. `saveSlaSettings` re-resolves the module-level
      copy, so every other reader — the case wizard's priority cards, the delivery
      date it auto-computes, the analytics turnaround report — picks the change up
      on its next render. Saving one level must not disturb the other three, so
      the whole map is written, not just the edited field. */
   const handleSaveSla = () => {
+    if (!canEdit) return;
     saveSlaSettings(slaDays);
     const stored = loadSlaSettings();
     setSlaDays(stored);
@@ -500,10 +610,13 @@ export const CatalogView: React.FC = () => {
           </button>
           <button
             onClick={() => {
+              if (!canEdit) return;
               resetForm();
               setShowAddModal(true);
             }}
-            className="px-4 py-2 bg-slate-900 hover:bg-slate-800 text-white rounded-lg text-xs font-semibold transition-colors shadow-2xs flex items-center gap-1.5 cursor-pointer"
+            disabled={!canEdit}
+            title={deniedTitle}
+            className="px-4 py-2 bg-slate-900 hover:bg-slate-800 text-white rounded-lg text-xs font-semibold transition-colors shadow-2xs flex items-center gap-1.5 cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed"
           >
             <Plus className="w-3.5 h-3.5" />
             <span>Add New Material</span>
@@ -579,6 +692,7 @@ export const CatalogView: React.FC = () => {
                     handleAddCategory();
                   }
                 }}
+                disabled={!canEdit}
                 placeholder="e.g. Sleep Apnea Splints"
                 aria-label="New category name"
                 className="flex-1 min-w-[200px] px-2.5 py-2 text-xs bg-slate-50 border border-slate-200 rounded-lg focus:bg-white focus:outline-none focus:border-slate-400 text-slate-800"
@@ -586,7 +700,9 @@ export const CatalogView: React.FC = () => {
               <button
                 type="button"
                 onClick={handleAddCategory}
-                className="px-4 py-2 ds-glass-pill text-xs font-bold transition-colors cursor-pointer inline-flex items-center gap-1.5"
+                disabled={!canEdit}
+                title={deniedTitle}
+                className="px-4 py-2 ds-glass-pill text-xs font-bold transition-colors cursor-pointer inline-flex items-center gap-1.5 disabled:opacity-50 disabled:cursor-not-allowed"
               >
                 <Plus className="w-3.5 h-3.5" />
                 Add category
@@ -629,7 +745,9 @@ export const CatalogView: React.FC = () => {
                         <button
                           type="button"
                           onClick={handleSaveCategoryRename}
-                          className="px-3 py-1.5 bg-slate-900 hover:bg-slate-800 text-white rounded-lg text-xs font-semibold transition-colors cursor-pointer"
+                          disabled={!canEdit}
+                          title={deniedTitle}
+                          className="px-3 py-1.5 bg-slate-900 hover:bg-slate-800 text-white rounded-lg text-xs font-semibold transition-colors cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed"
                         >
                           Save
                         </button>
@@ -659,16 +777,20 @@ export const CatalogView: React.FC = () => {
                         <button
                           type="button"
                           onClick={() => startEditCategory(c)}
+                          disabled={!canEdit}
+                          title={deniedTitle}
                           aria-label={`Rename ${c.name}`}
-                          className="p-1.5 text-slate-500 hover:text-slate-900 hover:bg-slate-100 rounded-lg transition-colors cursor-pointer"
+                          className="p-1.5 text-slate-500 hover:text-slate-900 hover:bg-slate-100 rounded-lg transition-colors cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed"
                         >
                           <Edit2 className="w-3.5 h-3.5" />
                         </button>
                         <button
                           type="button"
                           onClick={() => handleRequestDeleteCategory(c.id)}
+                          disabled={!canEdit}
+                          title={deniedTitle}
                           aria-label={`Delete ${c.name}`}
-                          className="p-1.5 text-slate-500 hover:text-rose-600 hover:bg-rose-50 rounded-lg transition-colors cursor-pointer"
+                          className="p-1.5 text-slate-500 hover:text-rose-600 hover:bg-rose-50 rounded-lg transition-colors cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed"
                         >
                           <Trash2 className="w-3.5 h-3.5" />
                         </button>
@@ -715,6 +837,7 @@ export const CatalogView: React.FC = () => {
                       <GlassSelect
                         value={reassignTarget}
                         onChange={setReassignTarget}
+                        disabled={!canEdit}
                         ariaLabel="Move materials to"
                         className="px-2.5 py-1.5 text-xs"
                         options={categories
@@ -724,7 +847,9 @@ export const CatalogView: React.FC = () => {
                       <button
                         type="button"
                         onClick={handleReassignThenDelete}
-                        className="px-3 py-1.5 bg-amber-800 hover:bg-amber-900 text-white rounded-lg text-xs font-bold transition-colors cursor-pointer"
+                        disabled={!canEdit}
+                        title={deniedTitle}
+                        className="px-3 py-1.5 bg-amber-800 hover:bg-amber-900 text-white rounded-lg text-xs font-bold transition-colors cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed"
                       >
                         Move {pendingDelete.blockingProducts.length} and delete category
                       </button>
@@ -739,19 +864,40 @@ export const CatalogView: React.FC = () => {
                         type="text"
                         value={cascadeConfirmText}
                         onChange={(e) => setCascadeConfirmText(e.target.value)}
+                        disabled={!canEdit}
                         placeholder={`Type "${categoryNameFor(deleteTargetId)}" to confirm`}
                         aria-label="Type the category name to confirm deletion"
                         className="flex-1 min-w-[190px] px-2.5 py-1.5 text-xs bg-white border border-rose-300 rounded-lg focus:outline-none focus:border-rose-500 text-slate-800"
                       />
                       <button
                         type="button"
-                        onClick={handleCascadeDelete}
-                        disabled={cascadeConfirmText.trim() !== categoryNameFor(deleteTargetId)}
+                        onClick={() => handleCascadeDelete(cascadeOverrides)}
+                        disabled={
+                          !canEdit
+                          || cascadeConfirmText.trim() !== categoryNameFor(deleteTargetId)
+                          || (cascadeOverrides.length > 0 && !mayDeleteOverrides)
+                        }
+                        title={
+                          deniedTitle
+                          ?? (cascadeOverrides.length > 0 && !mayDeleteOverrides
+                            ? 'These materials have clinic price overrides; deleting them needs pricing permission'
+                            : undefined)
+                        }
                         className="px-3 py-1.5 bg-rose-600 hover:bg-rose-700 text-white rounded-lg text-xs font-bold transition-colors cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed"
                       >
                         Delete everything
                       </button>
                     </div>
+
+                    {cascadeOverrides.length > 0 && (
+                      <p className="text-[11px] font-semibold text-rose-700">
+                        Also deletes {cascadeOverrides.length} clinic price override
+                        {cascadeOverrides.length === 1 ? '' : 's'}:{' '}
+                        {cascadeOverrides
+                          .map((p) => `${labNameFor(p.lab_id)} (${formatPKR(p.custom_price)})`)
+                          .join(', ')}
+                      </p>
+                    )}
 
                     <button
                       type="button"
@@ -815,14 +961,18 @@ export const CatalogView: React.FC = () => {
                 <button
                   type="button"
                   onClick={handleResetSla}
-                  className="px-3 py-1.5 bg-white hover:bg-slate-50 text-slate-700 text-xs font-semibold rounded-lg border border-slate-200 transition-colors cursor-pointer"
+                  disabled={!canEdit}
+                  title={deniedTitle}
+                  className="px-3 py-1.5 bg-white hover:bg-slate-50 text-slate-700 text-xs font-semibold rounded-lg border border-slate-200 transition-colors cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed"
                 >
                   Reset to defaults
                 </button>
                 <button
                   type="button"
                   onClick={handleSaveSla}
-                  className="px-4 py-1.5 ds-glass-pill text-xs font-bold transition-colors cursor-pointer"
+                  disabled={!canEdit}
+                  title={deniedTitle}
+                  className="px-4 py-1.5 ds-glass-pill text-xs font-bold transition-colors cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed"
                 >
                   Save SLA
                 </button>
@@ -849,6 +999,7 @@ export const CatalogView: React.FC = () => {
                       max={365}
                       step={1}
                       value={slaDays[p]}
+                      disabled={!canEdit}
                       onChange={(e) => {
                         const n = Number(e.target.value);
                         setSlaDays((prev) => ({
@@ -883,7 +1034,7 @@ export const CatalogView: React.FC = () => {
               >
                 Discard
               </button>
-              <button type="button" onClick={handleSaveSla} className="ds-glass-pill text-xs font-bold">
+              <button type="button" onClick={handleSaveSla} disabled={!canEdit} title={deniedTitle} className="ds-glass-pill text-xs font-bold disabled:opacity-50 disabled:cursor-not-allowed">
                 Save SLA
               </button>
             </SaveBar>
@@ -920,10 +1071,13 @@ export const CatalogView: React.FC = () => {
               <button
                 type="button"
                 onClick={() => {
+                  if (!canEdit) return;
                   setNewGuideOpen((v) => !v);
                   setGuideError(null);
                 }}
-                className="px-4 py-2 ds-glass-pill text-xs font-bold transition-colors cursor-pointer inline-flex items-center gap-1.5"
+                disabled={!canEdit}
+                title={deniedTitle}
+                className="px-4 py-2 ds-glass-pill text-xs font-bold transition-colors cursor-pointer inline-flex items-center gap-1.5 disabled:opacity-50 disabled:cursor-not-allowed"
                 aria-expanded={newGuideOpen}
               >
                 <Plus className="w-3.5 h-3.5" />
@@ -942,6 +1096,7 @@ export const CatalogView: React.FC = () => {
                       id="shade-guide-name"
                       type="text"
                       value={newGuide.name}
+                      disabled={!canEdit}
                       onChange={(e) => {
                         setNewGuide((p) => ({ ...p, name: e.target.value }));
                         if (guideError) setGuideError(null);
@@ -957,6 +1112,7 @@ export const CatalogView: React.FC = () => {
                     <GlassSelect
                       value={newGuide.system}
                       onChange={(v) => setNewGuide((p) => ({ ...p, system: v }))}
+                      disabled={!canEdit}
                       ariaLabel="Shade system"
                       options={[
                         { value: 'vita_classical', label: 'VITA Classical' },
@@ -975,6 +1131,7 @@ export const CatalogView: React.FC = () => {
                     id="shade-guide-shades"
                     rows={2}
                     value={newGuide.shades}
+                    disabled={!canEdit}
                     onChange={(e) => {
                       setNewGuide((p) => ({ ...p, shades: e.target.value }));
                       if (guideError) setGuideError(null);
@@ -1003,7 +1160,9 @@ export const CatalogView: React.FC = () => {
                   <button
                     type="button"
                     onClick={handleCreateGuide}
-                    className="px-4 py-1.5 ds-glass-pill text-xs font-bold transition-colors cursor-pointer inline-flex items-center gap-1.5"
+                    disabled={!canEdit}
+                    title={deniedTitle}
+                    className="px-4 py-1.5 ds-glass-pill text-xs font-bold transition-colors cursor-pointer inline-flex items-center gap-1.5 disabled:opacity-50 disabled:cursor-not-allowed"
                   >
                     <Check className="w-3.5 h-3.5" />
                     Create guide
@@ -1033,9 +1192,10 @@ export const CatalogView: React.FC = () => {
                   <button
                     type="button"
                     onClick={() => handleDeleteGuide(guide.id)}
+                    disabled={!canEdit}
                     aria-label={armedDeleteGuide === guide.id ? `Confirm delete ${guide.name}` : `Delete ${guide.name}`}
-                    title={armedDeleteGuide === guide.id ? 'Click again to confirm deletion' : 'Delete guide'}
-                    className={`p-1.5 rounded-lg transition-colors cursor-pointer ${
+                    title={!canEdit ? deniedTooltip : (armedDeleteGuide === guide.id ? 'Click again to confirm deletion' : 'Delete guide')}
+                    className={`p-1.5 rounded-lg transition-colors cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed ${
                       armedDeleteGuide === guide.id
                         ? 'text-rose-600 bg-rose-50 hover:bg-rose-100'
                         : 'text-slate-300 hover:text-rose-600 hover:bg-rose-50'
@@ -1070,9 +1230,10 @@ export const CatalogView: React.FC = () => {
                           onMouseLeave={() => {
                             if (armed) setArmedRemove(null);
                           }}
+                          disabled={!canEdit}
                           aria-label={armed ? `Confirm remove ${shade} from ${guide.name}` : `Remove ${shade} from ${guide.name}`}
-                          title={armed ? `Remove ${shade}? Click again to remove.` : `Remove ${shade}`}
-                          className={`cursor-pointer rounded-sm p-0.5 transition-colors ${
+                          title={!canEdit ? deniedTooltip : (armed ? `Remove ${shade}? Click again to remove.` : `Remove ${shade}`)}
+                          className={`cursor-pointer rounded-sm p-0.5 transition-colors disabled:opacity-40 disabled:cursor-not-allowed ${
                             armed
                               ? 'text-rose-600 hover:bg-rose-100'
                               : 'text-slate-300 hover:text-rose-600'
@@ -1089,6 +1250,7 @@ export const CatalogView: React.FC = () => {
                   <input
                     type="text"
                     value={addShadeFor === guide.id ? newShadeCode : ''}
+                    disabled={!canEdit}
                     onFocus={() => {
                       setAddShadeFor(guide.id);
                       setShadeError(null);
@@ -1107,7 +1269,9 @@ export const CatalogView: React.FC = () => {
                   <button
                     type="button"
                     onClick={() => handleAddShade(guide)}
-                    className="px-2.5 py-1.5 ds-glass-pill text-[11px] font-bold transition-colors cursor-pointer inline-flex items-center gap-1"
+                    disabled={!canEdit}
+                    title={deniedTitle}
+                    className="px-2.5 py-1.5 ds-glass-pill text-[11px] font-bold transition-colors cursor-pointer inline-flex items-center gap-1 disabled:opacity-50 disabled:cursor-not-allowed"
                   >
                     <Plus className="w-3.5 h-3.5" />
                     Add shade
@@ -1219,20 +1383,18 @@ export const CatalogView: React.FC = () => {
               <div className="cat-list-actions justify-end no-print">
                 <button
                   onClick={() => startEdit(item)}
-                  className="cat-row-btn"
-                  title="Edit Item"
+                  disabled={!canEdit}
+                  className="cat-row-btn disabled:opacity-40 disabled:cursor-not-allowed"
+                  title={!canEdit ? deniedTooltip : 'Edit Item'}
                   aria-label={`Edit ${item.name}`}
                 >
                   <Edit2 className="w-3.5 h-3.5" />
                 </button>
                 <button
-                  onClick={() => {
-                    if (confirm(`Remove ${item.name} from price catalog?`)) {
-                      deleteCaseType(item.id);
-                    }
-                  }}
-                  className="cat-row-btn cat-row-btn-risk"
-                  title="Delete Item"
+                  onClick={() => handleDeleteMaterial(item)}
+                  disabled={!canEdit}
+                  className="cat-row-btn cat-row-btn-risk disabled:opacity-40 disabled:cursor-not-allowed"
+                  title={!canEdit ? deniedTooltip : 'Delete Item'}
                   aria-label={`Remove ${item.name}`}
                 >
                   <Trash2 className="w-3.5 h-3.5" />
@@ -1266,19 +1428,17 @@ export const CatalogView: React.FC = () => {
                 <div className="flex items-center gap-1 no-print">
                   <button
                     onClick={() => startEdit(item)}
-                    className="p-1 text-ink-muted hover:text-slate-700 hover:bg-slate-100 rounded transition-colors cursor-pointer"
-                    title="Edit Item"
+                    disabled={!canEdit}
+                    className="p-1 text-ink-muted hover:text-slate-700 hover:bg-slate-100 rounded transition-colors cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed"
+                    title={!canEdit ? deniedTooltip : 'Edit Item'}
                   >
                     <Edit2 className="w-3.5 h-3.5" />
                   </button>
                   <button
-                    onClick={() => {
-                      if (confirm(`Remove ${item.name} from price catalog?`)) {
-                        deleteCaseType(item.id);
-                      }
-                    }}
-                    className="p-1 text-ink-muted hover:text-ink-danger hover:bg-rose-50 rounded transition-colors cursor-pointer"
-                    title="Delete Item"
+                    onClick={() => handleDeleteMaterial(item)}
+                    disabled={!canEdit}
+                    className="p-1 text-ink-muted hover:text-ink-danger hover:bg-rose-50 rounded transition-colors cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed"
+                    title={!canEdit ? deniedTooltip : 'Delete Item'}
                   >
                     <Trash2 className="w-3.5 h-3.5" />
                   </button>
@@ -1520,7 +1680,9 @@ export const CatalogView: React.FC = () => {
                 </button>
                 <button
                   type="submit"
-                  className="px-4 py-1.5 bg-slate-900 hover:bg-slate-800 text-white rounded-lg text-xs font-semibold shadow-2xs transition-colors cursor-pointer"
+                  disabled={!canEdit}
+                  title={deniedTitle}
+                  className="px-4 py-1.5 bg-slate-900 hover:bg-slate-800 text-white rounded-lg text-xs font-semibold shadow-2xs transition-colors cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed"
                 >
                   {editingItem ? 'Update Material' : 'Add to Catalog'}
                 </button>

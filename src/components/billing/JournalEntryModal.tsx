@@ -1,7 +1,7 @@
 import React from 'react';
 import { JournalEntry, JournalLine } from '../../types';
 import { useApp } from '../../context/AppContext';
-import { formatPKR, assertJournalBalanced } from '../../services/financeDomain';
+import { formatPKR, isJournalBalanced } from '../../services/financeDomain';
 import { Scale, FileText, Calendar, Building2, User, ShieldCheck, AlertTriangle } from 'lucide-react';
 import { Modal, DataTable } from '../common/ui';
 
@@ -35,7 +35,7 @@ export const JournalEntryModal: React.FC<JournalEntryModalProps> = ({
   //
   // The rule is financeDomain's own — the same one postJournal gates on — so
   // this screen cannot disagree with what the ledger was willing to accept.
-  const balanced = assertJournalBalanced(journal.lines);
+  const balanced = isJournalBalanced(journal.lines);
   const variance = totalDebit - totalCredit;
 
   return (

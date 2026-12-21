@@ -129,19 +129,29 @@ export const CreditReconciliationWizard: React.FC<CreditReconciliationWizardProp
       return;
     }
 
+    /* The command caps at min(requested, credit left, invoice balance), so the
+       operator must be told the capped figure - reporting the typed one said
+       "5,000 allocated" when 2,000 was applied (BILL-21). */
+    const target = openInvoices.find((inv) => inv.id === invoiceId);
+    const applied = Math.max(0, Math.min(value, credit.unapplied, target?.balance ?? 0));
+    if (applied <= 0) {
+      setError('This invoice has no balance left for the credit.');
+      return;
+    }
+
     const ok =
       credit.kind === 'advance'
         ? applyAdvanceCreditV2({
             clinicId: labId,
             invoiceId,
-            amount: value,
+            amount: applied,
             notes: `Allocated from the credit reconciliation wizard (${credit.reference})`,
           })
         : applyCreditNoteToInvoiceV2({
             clinicId: labId,
             adjustmentId: credit.id,
             invoiceId,
-            amount: value,
+            amount: applied,
           });
 
     if (!ok) {
@@ -152,7 +162,7 @@ export const CreditReconciliationWizard: React.FC<CreditReconciliationWizardProp
     }
 
     showToast(
-      `${formatPKR(value)} of ${credit.reference} allocated. The ledger closing balance is unchanged — the credit was already posted.`,
+      `${formatPKR(applied)} of ${credit.reference} allocated. The ledger closing balance is unchanged — the credit was already posted.`,
       'success',
     );
     setActiveId(null);
@@ -420,6 +430,11 @@ export const CreditReconciliationWizard: React.FC<CreditReconciliationWizardProp
                                             type="number"
                                             min="0"
                                             step="1"
+                                            max={Math.min(
+                                              credit.unapplied,
+                                              openInvoices.find((inv) => inv.id === invoiceId)?.balance ??
+                                                credit.unapplied,
+                                            )}
                                             value={amount}
                                             onChange={(e) => {
                                               setAmount(e.target.value);

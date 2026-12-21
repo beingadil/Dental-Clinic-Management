@@ -124,6 +124,9 @@ export const BackupTab: React.FC<{
   const [busy, setBusy] = useState<null | 'backup' | 'restore'>(null);
   const [pendingRestore, setPendingRestore] = useState<{
     pkg: ReturnType<typeof parseBackupFile>;
+    /** The file this pending object came from. Rendered from here - never
+     *  from separate state - so the panel and the armed file cannot disagree. */
+    fileName: string;
     errors: string[];
     warnings: string[];
     created_at?: string;
@@ -269,6 +272,11 @@ export const BackupTab: React.FC<{
 
   // ---- Phase 8: restore pipeline (validate → confirm → safety snapshot → swap engine) ----
   const handleSelectRestoreFile = async (file: File) => {
+    // Disarm whatever the previous selection left behind BEFORE touching the
+    // new file. If this one cannot be read, the old panel must not stay armed:
+    // the operator would confirm a restore of a file they did not just pick.
+    setPendingRestore(null);
+    setRestorePassword('');
     setBusy('restore');
     try {
       const text = await file.text();
@@ -277,6 +285,7 @@ export const BackupTab: React.FC<{
       const usernames = verdict.manifest?.auth_index?.entries.map((e) => e.username) ?? [];
       setPendingRestore({
         pkg,
+        fileName: file.name,
         errors: verdict.errors,
         warnings: verdict.warnings,
         created_at: verdict.manifest?.created_at,
@@ -456,7 +465,11 @@ export const BackupTab: React.FC<{
           `Restored ${outcome.rowsRestored.toLocaleString()} rows from the backup (schema v${outcome.schemaVersion})` +
           `${outcome.crossVersion ? ', upgraded from an older app version' : ''}. Reloading…`,
       });
-      setTimeout(() => window.location.reload(), 1200);
+      // Reload at once, with no dwell. Until the page is gone, React still
+      // holds the collections from BEFORE the restore; any state change in a
+      // 1.2 s window re-ran the collection sync and wrote them back over the
+      // restored database. Nothing here may keep running after this line.
+      window.location.reload();
     } catch (err: any) {
       setBackupMessage({
         type: 'error',
@@ -500,11 +513,18 @@ export const BackupTab: React.FC<{
           database_b64: bytesToBase64(snap.data),
         },
         (bytes) => initEngineFromBytes(bytes),
+        undefined,
+        /* This database was running here moments ago: whatever referential
+           state it has is pre-existing, and refusing to put it back would
+           strand the operator on the restore they are undoing. */
+        { allowForeignKeyViolations: true },
       );
       setUndoMeta(null);
       await clearSafetySnapshot();
       setBackupMessage({ type: 'success', text: 'Previous data recovered. Reloading…' });
-      setTimeout(() => window.location.reload(), 1200);
+      // Same no-dwell rule as the restore itself: the React mirror is stale
+      // until the reload and must not get a chance to sync over the recovery.
+      window.location.reload();
     } catch (err: any) {
       setBackupMessage({ type: 'error', text: `Could not recover the previous data: ${err?.message || 'unknown error'}` });
     } finally {
@@ -717,6 +737,7 @@ export const BackupTab: React.FC<{
                   ? 'Validation failed — restore blocked.'
                   : 'Backup valid — ready to restore.'}
               </p>
+              <p className="font-mono break-all">{pendingRestore.fileName}</p>
               {pendingRestore.created_at && (
                 <p>Created: {new Date(pendingRestore.created_at).toLocaleString()} · App v{pendingRestore.app_version} · Schema v{pendingRestore.schema_version}</p>
               )}

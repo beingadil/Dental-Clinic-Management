@@ -58,7 +58,9 @@ describe('reminder cadence (D1)', () => {
     // …so a case due in four days is never dragged in early.
     const soon = [{ id: 'c3', case_number: 'DS-3', delivery_date: '2026-10-02', status: 'in_progress' }] as any;
     expect(buildOverdueAlerts(soon, '2026-10-01', (c) => c.id)).toHaveLength(0);
-    expect(buildOverdueAlerts(soon, '2026-10-01', (c) => c.id, ['1_day_before'])).toHaveLength(1);
+    // A before-due offset is a "due soon" reminder, never an OVERDUE notice:
+    // the alert says the scheduled delivery was missed (08-008).
+    expect(buildOverdueAlerts(soon, '2026-10-01', (c) => c.id, ['1_day_before'])).toHaveLength(0);
   });
 
   it('can fire a day early when the cadence asks for it', () => {

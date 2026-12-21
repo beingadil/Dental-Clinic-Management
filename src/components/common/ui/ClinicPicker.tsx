@@ -1,4 +1,4 @@
-import React, { useEffect, useMemo, useRef, useState } from 'react';
+import React, { useEffect, useId, useMemo, useRef, useState } from 'react';
 import { Search, ChevronDown, CheckCircle2 } from 'lucide-react';
 import type { DentalLab } from '../../../types';
 import { formatDoctorName } from '../../../utils/doctorName';
@@ -62,8 +62,13 @@ export const ClinicPicker: React.FC<ClinicPickerProps> = ({
 }) => {
   const [open, setOpen] = useState(false);
   const [query, setQuery] = useState('');
+  /* Index of the visually active option, kept in sync with
+     `aria-activedescendant` so arrow keys are meaningful to a screen reader. */
+  const [active, setActive] = useState(0);
   const wrapRef = useRef<HTMLDivElement>(null);
   const inputRef = useRef<HTMLInputElement>(null);
+  const listId = useId();
+  const optionId = (index: number) => `${listId}-opt-${index}`;
   const t = TONES[tone];
 
   const selected = clinics.find((c) => c.id === value) ?? null;
@@ -105,6 +110,31 @@ export const ClinicPicker: React.FC<ClinicPickerProps> = ({
     setQuery('');
   };
 
+  const openPanel = () => {
+    setOpen(true);
+    setActive(0);
+    // Let the panel mount before focusing, or the input never receives it.
+    requestAnimationFrame(() => inputRef.current?.focus());
+  };
+
+  /* Arrow keys move the highlight, Enter chooses it, Escape closes - the
+     combobox contract the trigger claims with aria-haspopup="listbox". */
+  const onFilterKeyDown = (e: React.KeyboardEvent<HTMLInputElement>) => {
+    if (e.key === 'ArrowDown') {
+      e.preventDefault();
+      setActive((a) => Math.min(filtered.length - 1, a + 1));
+    } else if (e.key === 'ArrowUp') {
+      e.preventDefault();
+      setActive((a) => Math.max(0, a - 1));
+    } else if (e.key === 'Enter') {
+      e.preventDefault();
+      if (filtered[active]) pick(filtered[active].id);
+    } else if (e.key === 'Escape') {
+      e.preventDefault();
+      setOpen(false);
+    }
+  };
+
   return (
     <div ref={wrapRef} className={`relative ${className}`}>
       <div
@@ -112,18 +142,14 @@ export const ClinicPicker: React.FC<ClinicPickerProps> = ({
         role="combobox"
         aria-expanded={open}
         aria-haspopup="listbox"
+        aria-controls={open ? listId : undefined}
         aria-label="Select dental clinic"
         tabIndex={0}
-        onClick={() => {
-          setOpen(true);
-          // Let the panel mount before focusing, or the input never receives it.
-          requestAnimationFrame(() => inputRef.current?.focus());
-        }}
+        onClick={openPanel}
         onKeyDown={(e) => {
           if (e.key === 'Enter' || e.key === ' ') {
             e.preventDefault();
-            setOpen(true);
-            requestAnimationFrame(() => inputRef.current?.focus());
+            openPanel();
           }
         }}
         className={`w-full rounded-xl flex items-center justify-between cursor-pointer transition-all ${
@@ -152,6 +178,7 @@ export const ClinicPicker: React.FC<ClinicPickerProps> = ({
 
       {open && (
         <div
+          id={listId}
           role="listbox"
           className="ds-popover absolute left-0 right-0 mt-1.5 z-50 max-h-72 overflow-y-auto p-2 space-y-1"
         >
@@ -162,7 +189,10 @@ export const ClinicPicker: React.FC<ClinicPickerProps> = ({
                 ref={inputRef}
                 type="text"
                 value={query}
-                onChange={(e) => setQuery(e.target.value)}
+                onChange={(e) => { setQuery(e.target.value); setActive(0); }}
+                onKeyDown={onFilterKeyDown}
+                aria-controls={listId}
+                aria-activedescendant={filtered[active] ? optionId(active) : undefined}
                 placeholder="Type to filter clinics…"
                 aria-label="Filter clinics"
                 className={`w-full pl-8 pr-3 py-1.5 text-xs bg-slate-50 border border-slate-200 rounded-lg focus:outline-none ${t.filterFocus}`}
@@ -173,14 +203,17 @@ export const ClinicPicker: React.FC<ClinicPickerProps> = ({
           {filtered.length === 0 ? (
             <div className="p-4 text-center text-xs text-slate-500">{emptyLabel(query)}</div>
           ) : (
-            filtered.map((clinic) => {
+            filtered.map((clinic, index) => {
               const isSelected = clinic.id === value;
               return (
                 <button
                   key={clinic.id}
+                  id={optionId(index)}
                   type="button"
                   role="option"
                   aria-selected={isSelected}
+                  data-active={index === active}
+                  onMouseEnter={() => setActive(index)}
                   onClick={() => pick(clinic.id)}
                   className={`w-full text-left p-2.5 rounded-lg text-xs transition-colors ${
                     isSelected ? t.selected : 'hover:bg-slate-50 text-slate-800'

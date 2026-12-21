@@ -12,9 +12,12 @@
  * WHY THE CONSTANT EXPORTS STILL EXIST
  * `PRIORITY_SLA_DAYS`, `prioritySlaLabel` and `computeSlaDueDate` are imported by
  * the case wizard, the analytics turnaround report and their tests. Rather than
- * change every call site to await a load, the stored map is resolved ONCE at
- * module load and the existing signatures are kept as thin wrappers over it.
- * `reloadSlaSettings()` re-resolves after a save so the next render is correct;
+ * change every call site to await a load, the stored map is resolved lazily on
+ * first access and the existing signatures are kept as thin wrappers over it.
+ * Resolution is retried until it succeeds: the eager UI import chain loads this
+ * module BEFORE `initializeDatabase()` resolves, so the first read hits an
+ * unopened database. A map frozen at that point kept the shipped defaults for
+ * the whole session (SLA-01). `reloadSlaSettings()` re-resolves after a save.
  * React state in the caller is what actually drives a re-render.
  *
  * PERSISTENCE CONTRACT — identical to printSettings: `settingsRepo.get()`
@@ -36,11 +39,25 @@ export const DEFAULT_SLA_DAYS: Record<PriorityLevel, number> = {
 };
 
 /**
- * The stored map, resolved once at module load and refreshed by
- * `reloadSlaSettings()`. Declared `let` because it is reassigned; every read goes
- * through it, so a save followed by a re-render shows the new numbers.
+ * The resolved map plus the provenance needed by the readers:
+ *  - `explicit` remembers which levels were actually stored, so the
+ *    Preferences fallback cannot override an operator's explicit `normal`
+ *    setting (SLA-02).
+ *  - `resolved` is false when the read failed because the database was not
+ *    open yet; the next access retries instead of caching the defaults
+ *    forever (SLA-01).
  */
-let slaDays: Record<PriorityLevel, number> = { ...DEFAULT_SLA_DAYS };
+interface SlaSnapshot {
+  days: Record<PriorityLevel, number>;
+  explicit: Set<PriorityLevel>;
+  resolved: boolean;
+}
+
+/**
+ * The last resolved map. `null` until first access; never seeded at module
+ * load, because at module-load time the database does not exist yet.
+ */
+let slaSnapshot: SlaSnapshot | null = null;
 
 /** Upper bound on a turnaround. Guards against a typo saving a 9999-day promise. */
 const MAX_SLA_DAYS = 365;
@@ -53,11 +70,14 @@ const isPriority = (v: unknown): v is PriorityLevel =>
  * A missing, malformed or out-of-range entry falls back PER LEVEL rather than
  * discarding the whole map: one bad key must not reset the other three to
  * defaults and silently change the turnaround a clinic is quoting.
+ *
+ * `explicit` collects the levels that survived coercion, i.e. the ones the
+ * operator really configured. A malformed entry is not an explicit override.
  */
-function coerce(parsed: unknown): Record<PriorityLevel, number> {
+function coerce(parsed: unknown, explicit?: Set<PriorityLevel>): Record<PriorityLevel, number> {
   const out: Record<PriorityLevel, number> = { ...DEFAULT_SLA_DAYS };
   if (typeof parsed === 'string') {
-    try { return coerce(JSON.parse(parsed)); } catch { return out; }
+    try { return coerce(JSON.parse(parsed), explicit); } catch { return out; }
   }
   if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return out;
   for (const [k, v] of Object.entries(parsed as Record<string, unknown>)) {
@@ -65,17 +85,40 @@ function coerce(parsed: unknown): Record<PriorityLevel, number> {
     const n = typeof v === 'string' ? Number(v) : v;
     if (typeof n !== 'number' || !Number.isFinite(n) || n < 0 || n > MAX_SLA_DAYS) continue;
     out[k] = Math.round(n);
+    explicit?.add(k);
   }
   return out;
 }
 
-/** The stored map, read fresh. Never throws — a read failure yields defaults. */
-export function loadSlaSettings(): Record<PriorityLevel, number> {
+/**
+ * Read the stored map. Never throws: a failed read (database not open yet)
+ * yields defaults marked `resolved: false` so it will be retried.
+ */
+function readSlaSnapshot(): SlaSnapshot {
+  const explicit = new Set<PriorityLevel>();
   try {
     const stored = settingsRepo.get('sla', 'days');
-    if (stored !== undefined) return coerce(stored);
-  } catch { /* fall through to defaults */ }
-  return { ...DEFAULT_SLA_DAYS };
+    return {
+      days: stored !== undefined ? coerce(stored, explicit) : { ...DEFAULT_SLA_DAYS },
+      explicit,
+      resolved: true,
+    };
+  } catch {
+    return { days: { ...DEFAULT_SLA_DAYS }, explicit, resolved: false };
+  }
+}
+
+/** The current map, resolved on first access once the database can answer. */
+function currentSla(): SlaSnapshot {
+  if (slaSnapshot === null || !slaSnapshot.resolved) {
+    slaSnapshot = readSlaSnapshot();
+  }
+  return slaSnapshot;
+}
+
+/** The stored map, read fresh. Never throws — a read failure yields defaults. */
+export function loadSlaSettings(): Record<PriorityLevel, number> {
+  return readSlaSnapshot().days;
 }
 
 /** Persist the map, then refresh the module-level copy so the UI re-reads it. */
@@ -86,12 +129,16 @@ export function saveSlaSettings(days: Record<PriorityLevel, number>): void {
 
 /** Re-resolve the module-level map from storage. Called after a save. */
 export function reloadSlaSettings(): void {
-  slaDays = loadSlaSettings();
+  slaSnapshot = readSlaSnapshot();
 }
 
-// Seed the module copy at load so the frozen exports below are correct on first
-// read, including in tests that never call load() explicitly.
-slaDays = loadSlaSettings();
+/**
+ * True when `priority` was explicitly stored by the operator. The Preferences
+ * fallback only applies when this is false for `normal` (SLA-02).
+ */
+export function hasExplicitSla(priority: PriorityLevel): boolean {
+  return currentSla().explicit.has(priority);
+}
 
 /**
  * The live priority → turnaround map.
@@ -104,11 +151,11 @@ slaDays = loadSlaSettings();
 export const PRIORITY_SLA_DAYS: Record<PriorityLevel, number> = new Proxy(
   {} as Record<PriorityLevel, number>,
   {
-    get: (_t, prop: string) => slaDays[prop as PriorityLevel],
-    has: (_t, prop: string) => prop in slaDays,
-    ownKeys: () => Object.keys(slaDays),
+    get: (_t, prop: string) => currentSla().days[prop as PriorityLevel],
+    has: (_t, prop: string) => prop in currentSla().days,
+    ownKeys: () => Object.keys(currentSla().days),
     getOwnPropertyDescriptor: (_t, prop: string) => ({
-      value: slaDays[prop as PriorityLevel],
+      value: currentSla().days[prop as PriorityLevel],
       enumerable: true,
       configurable: true,
     }),
@@ -126,7 +173,7 @@ export const PRIORITY_ORDER: PriorityLevel[] = ['urgent', 'high', 'normal', 'low
 
 /** "Urgent — 1 day", "Medium — 4 days" (for buttons, selects, badges). */
 export function prioritySlaLabel(p: PriorityLevel): string {
-  const days = slaDays[p];
+  const days = currentSla().days[p];
   return `${PRIORITY_LABELS[p]} — ${days} day${days === 1 ? '' : 's'}`;
 }
 
@@ -136,9 +183,10 @@ export function prioritySlaLabel(p: PriorityLevel): string {
  * `normalFallbackDays` exists because `UserPreferences.default_turnaround_days`
  * is a real, operator-editable control in Settings → Preferences that used to be
  * read by nothing at all — the SLA table quietly ignored it. Rather than add a
- * SECOND editor for the same promise, that preference is now the fallback for the
- * `normal` priority when the operator has not set an explicit SLA row for it.
- * The SLA table always wins; this only fills a gap.
+ * SECOND editor for the same promise, that preference is the fallback for the
+ * `normal` priority ONLY when the operator has never stored an explicit SLA row
+ * for `normal`. An explicit row always wins: the map has a default value for
+ * every level, so "the map has a value" is not evidence of a gap (SLA-02).
  */
 export function computeSlaDueDate(
   priority: PriorityLevel,
@@ -151,9 +199,10 @@ export function computeSlaDueDate(
     typeof normalFallbackDays === 'number' &&
     Number.isFinite(normalFallbackDays) &&
     normalFallbackDays > 0 &&
-    normalFallbackDays <= MAX_SLA_DAYS
+    normalFallbackDays <= MAX_SLA_DAYS &&
+    !hasExplicitSla('normal')
       ? Math.round(normalFallbackDays)
-      : slaDays[priority];
+      : currentSla().days[priority];
   d.setDate(d.getDate() + fallback);
   // Local day, not toISOString(): setDate() works in local time, so reading
   // the result back in UTC walked the date back a day for every clinic

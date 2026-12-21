@@ -347,13 +347,27 @@ export const buildInvoiceAccountPosition = ({
   );
   const cashPaid = roundMoney(Math.max(0, (invoice.amount_paid || 0) - advanceApplied));
 
-  /* Deposits banked on the invoice day are receipts of this period, not
-     opening credit. Deposits dated after the invoice are left out, matching
-     the invoice's own as-at day. */
-  const advanceReceived = sumType(
+  /* The deposit behind an application is counted where it lives. One dated
+     before the invoice day already sits inside the opening balance; one
+     banked on or after it does not, so the applied part has to print as a
+     receipt or the closing balance reads as if the invoice was never
+     settled (the line items say Paid 5,000 / Balance 5,000 while the block
+     closed on the full invoice). The wallet at the invoice day is the credit
+     the opening already carries, so only what the applied amount cannot
+     draw from it is new money. Same-day deposits keep their own line. */
+  const walletAtStart = advanceWallet({
+    labId: invoice.lab_id,
+    invoices,
+    advancePayments,
+    before: invoiceDay,
+  });
+  const sameDayAdvance = sumType(
     postings,
     'advance',
     (posting) => posting.day === invoiceDay,
+  );
+  const advanceReceived = roundMoney(
+    sameDayAdvance + Math.max(0, advanceApplied - walletAtStart - sameDayAdvance),
   );
 
   const tiedCredits = sumType(postings, 'credit_note', (posting) => posting.invoiceId === invoice.id);
@@ -367,12 +381,6 @@ export const buildInvoiceAccountPosition = ({
   /* Only the credit that is actually an advance deposit is labelled as such.
      A clinic can also be in credit from its own opening balance; that is still
      a credit opening, just not an advance. */
-  const walletAtStart = advanceWallet({
-    labId: invoice.lab_id,
-    invoices,
-    advancePayments,
-    before: invoiceDay,
-  });
   const advanceDeposit =
     opening < 0 ? roundMoney(Math.min(-opening, walletAtStart)) : 0;
 

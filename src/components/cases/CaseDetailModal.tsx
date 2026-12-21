@@ -1,18 +1,21 @@
-import { formatPKR } from '../../services/financeDomain';
+import { formatPKR, roundMoney } from '../../services/financeDomain';
 import React, { useState, useEffect, useRef, useMemo, useCallback } from 'react';
 import { useTransientMessage } from '../common/useTransient';
 import { useApp } from '../../context/AppContext';
+import { can, canPost } from '../../services/permissions';
 import { DentalCase, CaseStatus, PriorityLevel, ToothDetail, CaseAttachment } from '../../types';
 import Odontogram, { type OdontogramData } from './Odontogram';
 import { CaseNotesPanel } from './CaseNotesPanel';
 import { CaseQcPanel } from './CaseQcPanel';
 import { CaseJobSlipModal } from './CaseJobSlipModal';
 import { CaseProgressIndicator } from './CaseProgressIndicator';
-import { openFileInBrowser } from '../../utils/fileUtils';
+import { openFileInBrowser, isSafeFileUrl, readFileAsDataUrl } from '../../utils/fileUtils';
+import { CASE_ATTACHMENT_FILE_OPTIONS, validateFileContent } from '../../services/fileValidation';
 import { useDialogBehavior } from '../common/ui/useDialogBehavior';
 import { GlassSelect } from '../common/ui/GlassSelect';
+import { ConfirmDialog } from '../common/ui/ConfirmDialog';
 import { stripDoctorHonorific } from '../../utils/doctorName';
-import { catalogNeedsTeeth, billableUnits } from '../../utils/catalogToothRequirement';
+import { catalogNeedsTeeth, billingUnitsForCase } from '../../utils/catalogToothRequirement';
 import {
   X,
   Check,
@@ -38,6 +41,7 @@ import { resolveOverrideForCase } from '../../services/pricingOverride';
 import { useJarvisForm } from '../../services/jarvisForms';
 import { DatePickerSingle } from '../common/DatePickerSingle';
 import { addDaysISO, todayISO } from '../common/DatePickerRange';
+import { receivedDateFor } from '../../utils/dateUtils';
 
 /* ------------------------------------------------------------------ */
 /*  Design system — Soft Structuralism                                 */
@@ -151,6 +155,8 @@ export const CaseDetailModal: React.FC<CaseDetailModalProps> = ({
     labs,
     caseTypes,
     pricingOverrides,
+    cases,
+    invoices,
     addCase,
     updateCase,
     deleteCase,
@@ -235,11 +241,19 @@ export const CaseDetailModal: React.FC<CaseDetailModalProps> = ({
       : computeSlaDueDate(seedPriority, new Date(), normalFallbackDays)
   );
   /* Day the lab received the job — what the slip prints. Optional and
-     pre-filled with today: a job normally arrives today, and an operator
-     registering a backlog case can back-date it. Never blocks the save. */
+     pre-filled with today for a NEW case: a job normally arrives today, and an
+     operator registering a backlog case can back-date it. Never blocks the
+     save.
+     An EXISTING case seeds from its own day: received_date when set, else the
+     day it was keyed (pre-migration-019 rows have no received date). Seeding
+     today here re-dated every old invoice on the next edit. */
   const [receivedDate, setReceivedDate] = useState(
-    initialCase?.received_date || todayISO()
+    initialCase ? receivedDateFor(initialCase) : todayISO()
   );
+  /* Only a date the operator actually picked is sent back. The seeded value is
+     already on the invoice; echoing it on every save moved pre-migration
+     invoices into the current month. */
+  const [receivedDateDirty, setReceivedDateDirty] = useState(false);
   /* Clear Aligners job type (migration 031). Entered AFTER the series is
      produced and packed; counts drive the printed tray list and the price. */
   const [alignerUpper, setAlignerUpper] = useState<number>(
@@ -273,6 +287,24 @@ export const CaseDetailModal: React.FC<CaseDetailModalProps> = ({
     initialCase?.instructions || ''
   );
   const [status, setStatus] = useState<CaseStatus>(initialCase?.status || 'received');
+  /* CASE-09: `status` is a snapshot taken when the editor opened, but the case
+     can move underneath it — recording a QC result writes the live case at
+     once (a pass moves it to `ready`). Only a stage the operator actually
+     clicked may be submitted, or the next Save silently undoes the QC
+     decision. The live case is read for display and gating. */
+  const [statusTouched, setStatusTouched] = useState(false);
+  const liveCase = isEdit && initialCase ? (cases || []).find((c) => c.id === initialCase.id) : undefined;
+  const effectiveStatus: CaseStatus = statusTouched ? status : (liveCase?.status ?? status);
+  /* QC-01: the QC lock is about the STORED case, not the stepper's local edit.
+     A click on "Received" used to unlock a delivered case's inspection panel;
+     the lock must follow the live row even while the operator is browsing
+     stages. `effectiveStatus` stays the display value for the stepper. */
+  const qcLockStatus: CaseStatus = liveCase?.status ?? status;
+  const qcLocked = qcLockStatus === 'delivered' || qcLockStatus === 'cancelled';
+  const linkedInvoices = isEdit && initialCase ? (invoices || []).filter((inv) => inv.case_id === initialCase.id) : [];
+  const mayDeleteCase = can(user, 'case:delete');
+  // Deleting the case voids its invoices: same authority as deleteInvoice.
+  const mayVoidLinkedInvoice = linkedInvoices.length === 0 || canPost(user, 'invoice:void');
   const [photoUrl, setPhotoUrl] = useState<string>(initialCase?.photo_url || '');
 
   const [isFullScreen, setIsFullScreen] = useState(false);
@@ -280,6 +312,7 @@ export const CaseDetailModal: React.FC<CaseDetailModalProps> = ({
   const [templateModalOpen, setTemplateModalOpen] = useState(false);
   const [templateNameInput, setTemplateNameInput] = useState('');
   const [showJobSlipModal, setShowJobSlipModal] = useState(false);
+  const [confirmDeleteOpen, setConfirmDeleteOpen] = useState(false);
   const [errors, setErrors] = useState<Record<string, string>>({});
 
   /* ---------------------------- wizard state ---------------------------- */
@@ -429,20 +462,22 @@ export const CaseDetailModal: React.FC<CaseDetailModalProps> = ({
     }
   };
 
-  const handleLocalFileUpload = (fileList: FileList | null) => {
+  const handleLocalFileUpload = async (fileList: FileList | null) => {
     if (!fileList || fileList.length === 0) return;
-    const files = Array.from(fileList);
-    let loadedCount = 0;
+    let added = 0;
 
-    files.forEach((file) => {
-      const reader = new FileReader();
-      reader.onerror = (e) => {
-        console.warn('Error reading file attachment:', e);
-      };
-      reader.onload = (evt) => {
-        const dataUrl = (evt.target?.result as string) || '';
-        const safeType = file.type || 'application/octet-stream';
-        const safeName = file.name || 'unnamed-file';
+    for (const file of Array.from(fileList)) {
+      /* CASE-15 / ADV-08: the size cap and the magic-byte check run before the
+         base64 read, so nothing unsafe is ever held in state or persisted. */
+      const check = await validateFileContent(file, CASE_ATTACHMENT_FILE_OPTIONS);
+      if (!check.ok) {
+        flashUploadNotice('error', check.error || 'File not accepted.');
+        continue;
+      }
+      const safeType = check.mime || 'application/octet-stream';
+      const safeName = file.name || 'unnamed-file';
+      try {
+        const dataUrl = await readFileAsDataUrl(new Blob([file], { type: safeType }));
         const newAttachment: Omit<CaseAttachment, 'id' | 'case_id' | 'uploaded_at'> = {
           filename: safeName,
           file_type: safeType,
@@ -455,23 +490,41 @@ export const CaseDetailModal: React.FC<CaseDetailModalProps> = ({
           addCaseAttachment(initialCase.id, newAttachment);
         } else {
           setPendingAttachments(prev => [...(prev || []), newAttachment]);
-          if (!photoUrl && (safeType.startsWith('image/') || /\.(jpe?g|png|webp)$/i.test(safeName))) {
+          if (!photoUrl && safeType.startsWith('image/')) {
             setPhotoUrl(dataUrl);
           }
         }
-
-        loadedCount++;
-        if (loadedCount === files.length) {
-          flashUploadNotice('success', `Added ${files.length} file(s) from local storage!`);
-        }
-      };
-      reader.readAsDataURL(file);
-    });
+        added++;
+      } catch (e) {
+        console.warn('Error reading file attachment:', e);
+        flashUploadNotice('error', `Could not read ${safeName}.`);
+      }
+    }
+    if (added > 0) flashUploadNotice('success', `Added ${added} file(s) from local storage!`);
   };
 
   const preferredLab = doctorName ? getDoctorPreferredLab(doctorName) : undefined;
 
-  /* Auto pricing on lab / case-type selection (create mode) */
+  /* Auto pricing on product / charting changes (create mode).
+     ONE effect owns both numbers. They used to be split: the product effect set
+     the override's percentage discount from a SINGLE unit, and the charting
+     effect re-priced the case without touching the discount. A 1,000 override
+     at 10% on 16 units therefore billed 16,000 with a 100 discount (15,900)
+     instead of a 1,600 discount (14,400), and the gap grew with every unit
+     charted. Deriving both from the same gross total keeps them in step.
+
+     The unit count follows the product's billing basis rather than always the
+     tooth count: a 3-unit bridge bills per span and a complete denture per
+     arch, so multiplying their base price by 16 teeth would over-bill them.
+     `billingUnitsForCase` normalises the catalogue's free-text `unit_basis`;
+     unknown or absent text keeps the historic per-tooth behaviour.
+
+     Aligners bill per TRAY STAGE, which the arch panel supplies instead of
+     teeth — including zero (an aligner case with no stages committed yet is a
+     zero-value job).
+
+     A saved case keeps the figure it was billed at: re-deriving it on open
+     would silently restate a price a clinic may already have paid or quoted. */
   useEffect(() => {
     if (isEdit) return;
 
@@ -481,40 +534,17 @@ export const CaseDetailModal: React.FC<CaseDetailModalProps> = ({
     const override = resolveOverrideForCase(pricingOverrides, labId, caseTypeId);
     const unitPrice = override ? override.custom_price : selectedCT.base_price;
 
-    if (override?.discount_percentage) {
-      setDiscount((unitPrice * override.discount_percentage) / 100);
-    } else {
-      setDiscount(0);
-    }
+    const units = isAlignerType
+      ? alignerStages
+      : billingUnitsForCase({ unit_basis: selectedCT.unit_basis, selected_teeth: selectedTeeth });
 
-    /* The unit count at the moment the product is chosen is whatever is already
-       charted — normally zero on a fresh case, since charting starts empty. The
-       separate effect below re-prices as teeth come in, so multiplying here too
-       would count the same teeth twice. An aligner case bills per TRAY STAGE
-       instead of per tooth, so its unit count is the stage total — including
-       zero (an aligner case with no stages committed yet is a zero-value job). */
-    const unitsHere = isAlignerType ? alignerStages : Math.max(1, billableUnits({ selected_teeth: selectedTeeth }));
-    setPrice(unitPrice * unitsHere);
-    // `selectedTeeth` is intentionally NOT a dependency: it is read only as the
-    // starting value. The effect that watches charting owns every later update.
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [labId, caseTypeId, isEdit]);
-
-  /* Base price × units, for NEW cases only.
-     A saved case keeps the figure it was billed at: re-deriving it on open would
-     silently restate a price a clinic may already have paid or been quoted. */
-  useEffect(() => {
-    if (isEdit) return;
-    const selectedCT = caseTypes.find((ct) => ct.id === caseTypeId);
-    if (!selectedCT) return;
-
-    const override = resolveOverrideForCase(pricingOverrides, labId, caseTypeId);
-    const unitPrice = override ? override.custom_price : selectedCT.base_price;
-
-    /* Aligner tracks the stage total instead of tooth units — same formula the
-       product-select effect uses, so the two never drift apart. */
-    const unitsHere = isAlignerType ? alignerStages : billableUnits({ selected_teeth: selectedTeeth });
-    setPrice(unitPrice * unitsHere);
+    const gross = roundMoney(unitPrice * units);
+    setPrice(gross);
+    setDiscount(
+      override?.discount_percentage
+        ? roundMoney((gross * override.discount_percentage) / 100)
+        : 0,
+    );
   }, [selectedTeeth, caseTypeId, labId, isEdit, caseTypes, pricingOverrides, alignerStages, isAlignerType]);
 
   const handleApplyPreferredLab = () => {
@@ -620,33 +650,34 @@ export const CaseDetailModal: React.FC<CaseDetailModalProps> = ({
     committingRef.current = true;
 
     if (isEdit && initialCase) {
-      updateCase(
-        initialCase.id,
-        {
-          patient_name: patientName.trim() || initialCase.patient_name,
-          lab_id: labId,
-          lab_name: selectedLab ? selectedLab.name : initialCase.lab_name,
-          case_type_id: caseTypeId,
-          case_type_name: selectedCT ? selectedCT.name : initialCase.case_type_name,
-          doctor_name: stripDoctorHonorific(doctorName),
-          selected_teeth: savedTeeth,
-          tooth_details: savedToothDetails,
-          shade: savedShade,
-          material: material.trim(),
-              delivery_date: deliveryDate,
-          received_date: receivedDate || null,
-          aligner_upper_count: isAlignerType ? alignerUpper : null,
-          aligner_lower_count: isAlignerType ? alignerLower : null,
-          priority,
-          price,
-          discount,
-          final_price: finalPrice,
-          instructions: instructions.trim(),
-          status: status === 'draft' ? 'received' : status,
-          photo_url: photoUrl
-        },
-        statusNote
-      );
+      const editPayload: Partial<DentalCase> = {
+        patient_name: patientName.trim() || initialCase.patient_name,
+        lab_id: labId,
+        lab_name: selectedLab ? selectedLab.name : initialCase.lab_name,
+        case_type_id: caseTypeId,
+        case_type_name: selectedCT ? selectedCT.name : initialCase.case_type_name,
+        doctor_name: stripDoctorHonorific(doctorName),
+        selected_teeth: savedTeeth,
+        tooth_details: savedToothDetails,
+        shade: savedShade,
+        material: material.trim(),
+        delivery_date: deliveryDate,
+        aligner_upper_count: isAlignerType ? alignerUpper : null,
+        aligner_lower_count: isAlignerType ? alignerLower : null,
+        priority,
+        price,
+        discount,
+        final_price: finalPrice,
+        instructions: instructions.trim(),
+        // Only a stage the operator actually clicked: the QC panel can move
+        // the live case while this editor is open (CASE-09).
+        ...(statusTouched ? { status: status === 'draft' ? 'received' : status } : {}),
+        photo_url: photoUrl
+      };
+      /* Only a date the operator changed: an untouched pre-migration case must
+         not drag its invoice into the current month. */
+      if (receivedDateDirty) editPayload.received_date = receivedDate || null;
+      updateCase(initialCase.id, editPayload, statusNote);
     } else {
       const newCase = addCase({
         patient_name: patientName.trim() || undefined,
@@ -712,7 +743,7 @@ export const CaseDetailModal: React.FC<CaseDetailModalProps> = ({
         discount,
         final_price: price - discount,
         instructions,
-        status,
+        status: effectiveStatus,
         created_at: '',
         updated_at: '',
         history: []
@@ -968,19 +999,27 @@ export const CaseDetailModal: React.FC<CaseDetailModalProps> = ({
     if (errors.selectedTeeth && selected.length > 0) {
       setErrors((prev) => ({ ...prev, selectedTeeth: '' }));
     }
-    const updatedDetails: Record<number, ToothDetail> = {};
-    selected.forEach((t) => {
-      updatedDetails[t] = {
-        tooth_number: t,
-        prep_type: (restorationByTooth[t] as any) || 'crown',
-        shade: shadeByTooth[t] || shade || 'A2',
-        material: materialByTooth?.[t] || material || 'Zirconia (Multi-layer 3D Pro)',
-        notes: generatedDetails?.[t]?.notes || '',
-        implant_brand: generatedDetails?.[t]?.implant_brand,
-        implant_size: generatedDetails?.[t]?.implant_size,
-      };
+    /* The chart reports a detail object for every selected tooth, but most of
+       it is synthesised - a surgical kit, a manufacturer and an implant size
+       are filled in even for a crown - and it never carries `implant_brand`.
+       Persisting that payload as-is invented clinical facts and erased the ones
+       the operator had entered. Merge instead: keep the stored detail, and let
+       the chart update only the fields it actually owns. */
+    setToothDetails((prevDetails) => {
+      const updatedDetails: Record<number, ToothDetail> = {};
+      selected.forEach((t) => {
+        const existing = prevDetails[t] || ({} as ToothDetail);
+        updatedDetails[t] = {
+          ...existing,
+          tooth_number: t,
+          prep_type: (restorationByTooth[t] as any) || existing.prep_type || 'crown',
+          shade: shadeByTooth[t] || shade || existing.shade || 'A2',
+          material: materialByTooth?.[t] || material || existing.material || 'Zirconia (Multi-layer 3D Pro)',
+          notes: generatedDetails?.[t]?.notes || existing.notes || '',
+        };
+      });
+      return updatedDetails;
     });
-    setToothDetails(updatedDetails);
     if (selected.length > 0) {
       const latestTooth = selected[selected.length - 1];
       if (shadeByTooth[latestTooth]) {
@@ -1202,7 +1241,10 @@ export const CaseDetailModal: React.FC<CaseDetailModalProps> = ({
               <DatePickerSingle
                 label="Received Date"
                 value={receivedDate}
-                onChange={setReceivedDate}
+                onChange={(value) => {
+                  setReceivedDate(value);
+                  setReceivedDateDirty(true);
+                }}
               />
               <p className="mt-1 text-[11px] font-medium text-ink-muted">
                 The day this job reached the lab. Printed on the case slip.
@@ -1513,8 +1555,11 @@ export const CaseDetailModal: React.FC<CaseDetailModalProps> = ({
                         <span className="text-[11px] text-ink-muted">Click any stage to update case status</span>
                       </div>
                       <CaseProgressIndicator
-                        status={status}
-                        onStatusChange={(newStatus) => setStatus(newStatus)}
+                        status={effectiveStatus}
+                        onStatusChange={(newStatus) => {
+                          setStatus(newStatus);
+                          setStatusTouched(true);
+                        }}
                         variant="detailed"
                         showLabels={true}
                       />
@@ -1553,7 +1598,7 @@ export const CaseDetailModal: React.FC<CaseDetailModalProps> = ({
                         <CaseQcPanel
                           caseId={initialCase.id}
                           caseNumber={initialCase.case_number}
-                          locked={status === 'delivered' || status === 'cancelled'}
+                          locked={qcLocked}
                         />
                       </div>
                     </div>
@@ -1697,7 +1742,7 @@ export const CaseDetailModal: React.FC<CaseDetailModalProps> = ({
                                     </div>
                                     <div className="flex items-center gap-1">
                                       <a
-                                        href={att.file_url}
+                                        href={isSafeFileUrl(att.file_url) ? att.file_url : undefined}
                                         download={att.filename}
                                         className="rounded-lg p-1.5 text-ink-muted transition-colors hover:bg-brand-50 hover:text-brand-700"
                                         title="Download to local computer"
@@ -1727,7 +1772,7 @@ export const CaseDetailModal: React.FC<CaseDetailModalProps> = ({
                             <Paperclip className="mx-auto mb-1.5 h-8 w-8 text-slate-300" />
                             <p className="text-xs font-bold text-slate-900">No scans or photos attached yet.</p>
                             <p className="mt-0.5 text-[11px] text-ink-muted">
-                              Upload STL scans, intraoral photos or clinical documents.
+                              Upload STL scans, intraoral photos or clinical documents (max 5 MB each).
                             </p>
                             <label className={`mt-3 inline-flex cursor-pointer items-center gap-1.5 rounded-full bg-brand-600 px-4 py-2 text-xs font-bold text-white transition-all duration-500 hover:bg-brand-700 active:scale-[0.97] ${EASE}`}>
                               <Upload className="h-3.5 w-3.5" />
@@ -1754,16 +1799,13 @@ export const CaseDetailModal: React.FC<CaseDetailModalProps> = ({
 
             {/* ---------------------------- Footer ---------------------------- */}
             <div className="cdx-foot flex shrink-0 items-center justify-between gap-3 border-t border-ds-line bg-transparent px-6 py-4">
-              {isEdit && initialCase ? (
+              {isEdit && initialCase && mayDeleteCase ? (
                 <button
                   type="button"
-                  onClick={() => {
-                    if (confirm(`Are you sure you want to PERMANENTLY delete case ${initialCase.case_number}?`)) {
-                      deleteCase(initialCase.id);
-                      onClose();
-                    }
-                  }}
-                  className={`cdx-danger inline-flex items-center gap-1.5 px-4 py-2.5 text-xs font-bold active:scale-[0.97] ${EASE}`}
+                  disabled={!mayVoidLinkedInvoice}
+                  title={!mayVoidLinkedInvoice ? 'Void Invoice authority is required to delete a case with a linked invoice' : undefined}
+                  onClick={() => setConfirmDeleteOpen(true)}
+                  className={`cdx-danger inline-flex items-center gap-1.5 px-4 py-2.5 text-xs font-bold active:scale-[0.97] disabled:cursor-not-allowed disabled:opacity-50 ${EASE}`}
                 >
                   <Trash2 className="h-4 w-4" />
                   Delete Case
@@ -1972,6 +2014,33 @@ export const CaseDetailModal: React.FC<CaseDetailModalProps> = ({
       {/* ---------------------------- Job slip modal (edit mode) ---------------------------- */}
       {showJobSlipModal && initialCase && (
         <CaseJobSlipModal caseData={initialCase} onClose={() => setShowJobSlipModal(false)} />
+      )}
+
+      {/* Destructive confirmation: the shared dialog names the invoice and
+          ledger consequences and requires a typed token (BILL-20). */}
+      {isEdit && initialCase && (
+        <ConfirmDialog
+          open={confirmDeleteOpen}
+          title={`Permanently delete case ${initialCase.case_number}`}
+          consequences={[
+            `Case ${initialCase.case_number}, its tooth charting, history, notes and attachments are removed forever.`,
+            ...(linkedInvoices.length > 0
+              ? linkedInvoices.map(
+                  (inv) =>
+                    `Invoice ${inv.invoice_number} (PKR ${(inv.final_amount || 0).toLocaleString()}) is voided and its issuance journal is reversed. Its number is retired and never re-issued.`,
+                )
+              : ['No linked invoice is affected.']),
+            'This cannot be undone.',
+          ]}
+          confirmLabel="Delete Forever"
+          typedPhrase="DELETE"
+          onCancel={() => setConfirmDeleteOpen(false)}
+          onConfirm={() => {
+            setConfirmDeleteOpen(false);
+            deleteCase(initialCase.id);
+            onClose();
+          }}
+        />
       )}
     </div>
   );

@@ -78,6 +78,6 @@ describe('sync invoice healer (B2 last line of defence)', () => {
     const numbers = getDatabase()
       .all<{ n: string }>('SELECT invoice_number AS n FROM invoices ORDER BY invoice_number')
       .map((r) => r.n);
-    expect(numbers).toEqual(['INV-0001', 'INV-0001-D2']);
+    expect(numbers).toEqual(['INV-0001', 'INV-0002']);
   });
 });

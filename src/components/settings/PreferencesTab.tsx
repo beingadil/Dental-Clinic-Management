@@ -330,73 +330,10 @@ export const PreferencesTab: React.FC = () => {
           </div>
         </Section>
 
-        <Section title="Regional formats" hint="How dates, amounts and timestamps are printed and shown.">
-          <div className="set-grid">
-            <Field label="Date format">
-              <GlassSelect
-                value={userPreferences?.date_format || 'DD/MM/YYYY'}
-                onChange={(v) => updateUserPreferences({ date_format: v as any })}
-                ariaLabel="Date format"
-                className="w-full p-2.5 text-xs font-bold"
-                options={[
-                  { value: 'DD/MM/YYYY', label: 'DD/MM/YYYY (31/12/2026)' },
-                  { value: 'MM/DD/YYYY', label: 'MM/DD/YYYY (12/31/2026)' },
-                  { value: 'YYYY-MM-DD', label: 'YYYY-MM-DD (2026-12-31)' },
-                ]}
-              />
-            </Field>
-
-            <Field label="Number format">
-              <GlassSelect
-                value={userPreferences?.number_format || '1,000.00'}
-                onChange={(v) => updateUserPreferences({ number_format: v as any })}
-                ariaLabel="Number format"
-                className="w-full p-2.5 text-xs font-bold"
-                options={[
-                  { value: '1,000.00', label: '1,000.00 (comma thousands, dot decimal)' },
-                  { value: '1.000,00', label: '1.000,00 (dot thousands, comma decimal)' },
-                ]}
-              />
-            </Field>
-
-            <Field label="Time zone">
-              <GlassSelect
-                value={userPreferences?.time_zone || 'local'}
-                onChange={(v) => updateUserPreferences({ time_zone: v })}
-                ariaLabel="Time zone"
-                className="w-full p-2.5 text-xs font-bold"
-                options={[
-                  { value: 'local', label: 'Local (device time zone)' },
-                  { value: 'Asia/Karachi', label: 'Asia/Karachi (PKT, UTC+5)' },
-                  { value: 'Asia/Dubai', label: 'Asia/Dubai (GST, UTC+4)' },
-                  { value: 'Europe/London', label: 'Europe/London (GMT/BST)' },
-                  { value: 'America/New_York', label: 'America/New_York (EST/EDT)' },
-                  { value: 'UTC', label: 'UTC' },
-                ]}
-              />
-            </Field>
-          </div>
-        </Section>
-
-        <Section title="System" hint="Background housekeeping this device performs while the app is open.">
-          <div className="set-grid">
-            <Field label="Auto-backup interval" hint="Snapshots are written to the local database, not to a cloud service.">
-              <GlassSelect
-                value={String(userPreferences?.auto_backup_interval_min ?? 0)}
-                onChange={(v) => updateUserPreferences({ auto_backup_interval_min: Number(v) })}
-                ariaLabel="Auto-backup interval"
-                className="w-full p-2.5 text-xs font-bold"
-                options={[
-                  { value: '0', label: 'Off (manual only)' },
-                  { value: '15', label: 'Every 15 minutes' },
-                  { value: '30', label: 'Every 30 minutes' },
-                  { value: '60', label: 'Every hour' },
-                  { value: '1440', label: 'Daily' },
-                ]}
-              />
-            </Field>
-          </div>
-        </Section>
+        {/* Regional formats (date_format / number_format / time_zone) and the
+            auto-backup interval were stored and rendered here but read by
+            nothing - the scheduler uses its own setting. They come back when a
+            consumer exists (08-007). */}
 
         {/* The section header carries the icon on the tab, so this one does not
             repeat a panel: it is a section like the four above, and the layout

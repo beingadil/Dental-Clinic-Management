@@ -8,9 +8,10 @@ import { syncCollectionsToDb, getLastSyncError, type SyncCollections } from '../
  * Regression: ONE duplicate payment_number in React state (multi-invoice
  * slices shared a number before the generator fix) aborted the whole sync
  * transaction with "UNIQUE constraint failed: payments.payment_number" and
- * silently stopped ALL persistence. The syncer must heal duplicates — first
- * occurrence keeps its number, later ones get a deterministic -D2 suffix —
- * and never drop money rows.
+ * silently stopped ALL persistence. The syncer must heal duplicates - first
+ * occurrence keeps its number, later ones get the next REAL number of the
+ * series from doc_sequences (DATA-13; a -D2 suffix invented a second identity
+ * for the document) - and never drop money rows.
  */
 
 const paymentRow = (id: string, number: string, amount: number) => ({
@@ -69,7 +70,7 @@ describe('syncCore duplicate-number healing', () => {
     expect(paymentNumbers).toHaveLength(2);
     expect(new Set(paymentNumbers).size).toBe(2);
     expect(paymentNumbers).toContain('PAY-2026-0001');
-    expect(paymentNumbers).toContain('PAY-2026-0001-D2');
+    expect(paymentNumbers).toContain('PAY-0002');
 
     const advanceNumbers = eng
       .all<{ n: string }>('SELECT payment_number AS n FROM advance_payments ORDER BY payment_number')
@@ -77,7 +78,7 @@ describe('syncCore duplicate-number healing', () => {
     expect(advanceNumbers).toHaveLength(2);
     expect(new Set(advanceNumbers).size).toBe(2);
     expect(advanceNumbers).toContain('ADV-2026-0001');
-    expect(advanceNumbers).toContain('ADV-2026-0001-D2');
+    expect(advanceNumbers).toContain('ADV-0002');
   });
 
   it('heals duplicate invoice/case numbers, skips orphan QC rows and dedupes teeth', async () => {
@@ -116,9 +117,9 @@ describe('syncCore duplicate-number healing', () => {
 
     expect(getLastSyncError()).toBeNull();
     const caseNumbers = eng.all<{ n: string }>('SELECT case_number AS n FROM cases ORDER BY case_number').map((r) => r.n);
-    expect(caseNumbers).toEqual(['DS-0001', 'DS-0001-D2']);
+    expect(caseNumbers).toEqual(['DS-0001', 'DS-0002']);
     const invoiceNumbers = eng.all<{ n: string }>('SELECT invoice_number AS n FROM invoices ORDER BY invoice_number').map((r) => r.n);
-    expect(invoiceNumbers).toEqual(['INV-0001', 'INV-0001-D2']);
+    expect(invoiceNumbers).toEqual(['INV-0001', 'INV-0002']);
     const teeth = eng.all<{ n: number }>('SELECT tooth_number AS n FROM case_teeth ORDER BY tooth_number').map((r) => r.n);
     expect(teeth).toEqual([16, 17]);
     const qcCount = eng.all<{ n: number }>('SELECT COUNT(*) AS n FROM qc_inspections')[0].n;

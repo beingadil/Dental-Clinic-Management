@@ -19,6 +19,18 @@ describe('slipBandFor', () => {
     expect(slipBandFor(undefined).label).toBe('JOB');
     expect(slipBandFor('mystery').label).toBe('JOB');
   });
+
+  it('never returns a prototype member for a hostile category key (08-020)', () => {
+    // `'toString' in PALETTE` is true, and PALETTE.toString is a function: the
+    // old lookup returned it as if it were a band, so background/label were
+    // undefined. A DB- or user-provided category string can be any key.
+    for (const key of ['toString', 'constructor', 'hasOwnProperty', '__proto__']) {
+      const band = slipBandFor(key);
+      expect(band.label, key).toBe('JOB');
+      expect(typeof band.background, key).toBe('string');
+      expect(typeof band.text, key).toBe('string');
+    }
+  });
 });
 
 describe('guessCategory', () => {

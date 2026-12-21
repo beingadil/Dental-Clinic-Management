@@ -71,6 +71,8 @@ async function freshDb() {
   const SQL = await initSqlJs();
   const eng = await SqliteEngine.create(SQL, null);
   eng.migrate();
+  // month_closes now has a real FK to labs (migration 041).
+  eng.run(`INSERT INTO labs (id, name, created_at) VALUES ('lab-1', 'Mir Dental', '2025-01-01')`);
   setDatabase(eng);
 }
 

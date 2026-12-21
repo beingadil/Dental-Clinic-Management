@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
 import { describe, it, expect, afterEach } from 'vitest';
 import { render, cleanup, within } from '@testing-library/react';
-import type { BrandingSettings, Invoice } from '../../src/types';
+import type { BrandingSettings, DentalCase, Invoice } from '../../src/types';
 import { PrintDocument, PRINT_SECTIONS } from '../../src/components/print/printRenderer';
 import type { InvoiceAccountPosition } from '../../src/services/invoiceAccount';
 
@@ -57,6 +57,7 @@ const renderStatement = (
     sections?: string[];
     balanceInvoices?: Invoice[];
     accountPosition?: InvoiceAccountPosition | null;
+    cases?: DentalCase[];
   } = {},
 ) =>
   render(
@@ -65,12 +66,36 @@ const renderStatement = (
       sections={props.sections ?? ['invoiceTable']}
       branding={branding}
       invoices={invoices}
-      cases={[]}
+      cases={props.cases ?? []}
       labName="Cases Clinic"
       balanceInvoices={props.balanceInvoices}
       accountPosition={props.accountPosition ?? null}
     />,
   );
+
+/** The case an invoice bills, with its own (gross) price and unit count. */
+const makeCase = (over: Partial<DentalCase> = {}): DentalCase => ({
+  id: 'case-1',
+  case_number: 'DS-1001',
+  patient_name: 'Patient One',
+  lab_id: 'lab-1',
+  lab_name: 'Cases Clinic',
+  case_type_id: 'ct-1',
+  case_type_name: 'Zirconia Crown',
+  doctor_name: 'Dr. Tariq',
+  selected_teeth: [11, 12],
+  units_count: 2,
+  delivery_date: '2026-10-20',
+  priority: 'normal',
+  price: 10000,
+  discount: 0,
+  final_price: 10000,
+  status: 'ready',
+  created_at: '2026-10-01',
+  updated_at: '2026-10-01',
+  history: [],
+  ...over,
+});
 
 const bodyRows = (container: HTMLElement) =>
   Array.from(container.querySelectorAll('tbody tr')) as HTMLTableRowElement[];
@@ -148,6 +173,35 @@ describe('printed statement rows', () => {
     expect(cells(partialRow)[7].textContent).toBe('Partial');
     expect(cells(unpaidRow)[7].textContent).toBe('Unpaid');
     expect(cells(paidRow)[7].textContent).toBe('Paid');
+  });
+
+  it('prices the row off the invoice so Price × Units equals Total (BILL-16)', () => {
+    // The case is gross-priced at 10,000 for 2 units; the invoice is net 9,000
+    // after a 1,000 discount. Printing the case's per-unit price (5,000) made
+    // the statement's own columns disagree with its Total: 5,000 × 2 ≠ 9,000.
+    const linkedCase = makeCase({ units_count: 2, price: 10000, discount: 1000, final_price: 9000 });
+    const invoice = makeInvoice({ final_amount: 9000, amount: 10000, discount: 1000 });
+
+    const { container } = renderStatement([invoice], { cases: [linkedCase] });
+    const cells = within(bodyRows(container)[0]).getAllByRole('cell');
+    const money = (cell: HTMLElement) => Number((cell.textContent || '').replace(/[^\d.]/g, ''));
+
+    const price = money(cells[4]);
+    const units = Number(cells[5].textContent);
+    const total = money(cells[6]);
+
+    expect(units).toBe(2);
+    expect(price * units).toBe(total);
+    expect(total).toBe(9000);
+  });
+
+  it('names the settlement column Status, not Paid (08-019)', () => {
+    // The column prints the settlement word (Paid / Partial / Unpaid), not
+    // money. Calling it "Paid" made a reader expect a received figure.
+    const { container } = renderStatement([makeInvoice()]);
+    const headers = Array.from(container.querySelectorAll('thead th')).map((th) => th.textContent);
+    expect(headers[headers.length - 1]).toBe('Status');
+    expect(headers).not.toContain('Paid');
   });
 
   it('prints the notes as one adjustments row only when its section is ticked', () => {

@@ -21,6 +21,8 @@ const requiredGates: [string, string][] = [
   ['printSettingsSave', "deny('print:edit')"],
   ['printSectionsSave', "deny('print:edit')"],
   ['notificationConfigSave', "deny('notifications:edit')"],
+  ['closeMonth', "deny('billing:close')"],
+  ['issueCreditNote', "deny('credit:issue')"],
 ];
 
 describe('voice confirmation permission gates', () => {
@@ -29,6 +31,10 @@ describe('voice confirmation permission gates', () => {
       expect(shell).toContain(call);
     });
   }
+
+  it('hands the signed-in user to closeMonth so its service guard can run', () => {
+    expect(shell).toMatch(/closeMonth\(\{[\s\S]{0,600}?user,/);
+  });
 
   it('sign-in is required for every gated action (no anonymous voice writes)', () => {
     expect(shell).toContain('Sign in required');

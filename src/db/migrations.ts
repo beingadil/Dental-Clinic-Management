@@ -1413,6 +1413,18 @@ export const MIGRATION_024_REMOVE_REVERSAL: Migration = {
     `CREATE INDEX IF NOT EXISTS idx_payments_invoice ON payments(invoice_id)`,
 
     // ── advance_payments
+    // advance_allocations has a REAL FK to advance_payments, and FK enforcement
+    // is suspended for this rebuild: the DROP below does not cascade, so an
+    // allocation of a reversed (dropped) advance survived as an orphan and the
+    // runner's pre-commit `PRAGMA foreign_key_check` aborted the whole
+    // migration - the app then refused to boot. `status = 'reversed'` was
+    // accepted from migration 001 on and the legacy importer copied it
+    // verbatim, so old-app data can carry it. Remove the children of exactly
+    // the parents this migration drops, BEFORE their parent disappears.
+    `DELETE FROM advance_allocations
+       WHERE advance_id NOT IN (
+         SELECT id FROM advance_payments WHERE is_reversed = 0 AND status <> 'reversed'
+       )`,
     `CREATE TABLE advance_payments__new (
       id TEXT PRIMARY KEY,
       payment_number TEXT NOT NULL UNIQUE,
@@ -1520,6 +1532,41 @@ export const MIGRATION_025_CLINIC_OPENING_BALANCE: Migration = {
 };
 
 // ---------------------------------------------------------------- 026 - RBAC roles
+/**
+ * Least-privilege mapping for accounts carried over from the pre-RBAC-v2 app.
+ *
+ * The old roles said nothing about the destructive set: a Technician could
+ * void invoices. Migration 026 used to stamp every row 'Super Admin', silently
+ * handing the whole destructive permission set to every operator on upgrade.
+ * Only a legacy Super Admin keeps that role. Entry staff land on Clinic Entry
+ * Manager (the daily-entry bundle) and unknown/read-only roles on Audit
+ * Checker (strictly read-only).
+ *
+ * Shared with the legacy importer (legacyMigrator.ts) so the two upgrade paths
+ * cannot drift apart again.
+ */
+export const LEGACY_ROLE_MAP: Readonly<Record<string, string>> = {
+  'Super Admin': 'Super Admin',
+  'Lab Admin': 'Clinic Entry Manager',
+  'Technician': 'Clinic Entry Manager',
+  'Billing Manager': 'Clinic Entry Manager',
+  'Clinic Entry Manager': 'Clinic Entry Manager',
+  'Audit Checker': 'Audit Checker',
+};
+
+/** Map one legacy role string onto a v2 role; anything unknown is read-only. */
+export function mapLegacyRole(role: unknown): string {
+  return typeof role === 'string' ? LEGACY_ROLE_MAP[role] ?? 'Audit Checker' : 'Audit Checker';
+}
+
+/** SQL twin of mapLegacyRole, for the 026 row copy. */
+function legacyRoleSql(column: string): string {
+  const whens = Object.entries(LEGACY_ROLE_MAP)
+    .map(([from, to]) => `WHEN '${from}' THEN '${to}'`)
+    .join(' ');
+  return `CASE ${column} ${whens} ELSE 'Audit Checker' END`;
+}
+
 export const MIGRATION_026_RBAC_ROLES: Migration = {
   version: 26,
   name: 'rbac_roles',
@@ -1544,9 +1591,10 @@ export const MIGRATION_026_RBAC_ROLES: Migration = {
     `INSERT INTO users_v26
        (id, username, email, name, role, password_hash, password_salt, avatar,
         is_super_admin, is_active, created_at, updated_at, is_hidden)
-     SELECT id, username, email, name, 'Super Admin',
+     SELECT id, username, email, name, ${legacyRoleSql('role')},
             password_hash, password_salt, avatar,
-            is_super_admin, is_active, created_at, updated_at, COALESCE(is_hidden, 0)
+            CASE WHEN role = 'Super Admin' THEN is_super_admin ELSE 0 END,
+            is_active, created_at, updated_at, COALESCE(is_hidden, 0)
      FROM users`,
 
     `DROP TABLE users`,
@@ -2032,6 +2080,206 @@ export const MIGRATION_039_CHILD_INDEXES: Migration = {
   ],
 };
 
+/**
+ * 040 - a partner delete must not erase recorded commission payouts.
+ *
+ * Migration 033's own rationale says a payout is the record that money was
+ * handed over and cannot be recomputed, yet its FK was ON DELETE CASCADE:
+ * deleting a partner row (personsRepo.delete, or the bulk reconcile behind
+ * Partners & Commission) silently destroyed every payout that partner had
+ * received. The guard lived only in the partners tab.
+ *
+ * Rebuilt with ON DELETE RESTRICT so the database refuses the delete, not
+ * only the UI. Rows whose partner already vanished (an FK-off restore path)
+ * cannot satisfy the constraint and are dropped here, or the runner's
+ * pre-commit foreign_key_check would make the app unbootable.
+ */
+export const MIGRATION_040_PAYOUT_PARTNER_RESTRICT: Migration = {
+  version: 40,
+  name: 'commission_payout_partner_restrict',
+  rebuildsTable: true,
+  statements: [
+    `DELETE FROM commission_payouts WHERE person_id NOT IN (SELECT id FROM persons)`,
+    `CREATE TABLE commission_payouts__new (
+      id TEXT PRIMARY KEY,
+      person_id TEXT NOT NULL REFERENCES persons(id) ON DELETE RESTRICT,
+      period_key TEXT NOT NULL,
+      period_start TEXT NOT NULL,
+      period_end TEXT NOT NULL,
+      billed REAL NOT NULL DEFAULT 0,
+      collected REAL NOT NULL DEFAULT 0,
+      rate REAL NOT NULL DEFAULT 0,
+      amount REAL NOT NULL DEFAULT 0,
+      paid_on TEXT NOT NULL,
+      note TEXT,
+      recorded_by TEXT,
+      created_at TEXT NOT NULL,
+      UNIQUE (person_id, period_key)
+    )`,
+    `INSERT INTO commission_payouts__new (id, person_id, period_key, period_start, period_end, billed, collected, rate, amount, paid_on, note, recorded_by, created_at)
+     SELECT id, person_id, period_key, period_start, period_end, billed, collected, rate, amount, paid_on, note, recorded_by, created_at FROM commission_payouts`,
+    `DROP TABLE commission_payouts`,
+    `ALTER TABLE commission_payouts__new RENAME TO commission_payouts`,
+    `INSERT OR REPLACE INTO app_meta (key, value) VALUES ('schema_version', '40')`,
+  ],
+};
+
+/**
+ * 041 - month closes follow the clinic they describe.
+ *
+ * `month_closes.lab_id` had no foreign key, so deleting a clinic left its
+ * month-end statements behind: the close screen listed them under a generic
+ * "Clinic" name and drift banners compared them against zero live data. The
+ * factory reset did not clear them either (the reset rebuilds labs).
+ *
+ * Rebuilt with ON DELETE CASCADE, so both a clinic delete and the reset's
+ * labs rebuild take the closes with them. Closes already orphaned are
+ * removed first for the same reason as migration 040.
+ */
+export const MIGRATION_041_MONTH_CLOSES_FOLLOW_CLINIC: Migration = {
+  version: 41,
+  name: 'month_closes_follow_clinic',
+  rebuildsTable: true,
+  statements: [
+    `DELETE FROM month_closes WHERE lab_id NOT IN (SELECT id FROM labs)`,
+    `CREATE TABLE month_closes__new (
+      id TEXT PRIMARY KEY,
+      month TEXT NOT NULL,
+      lab_id TEXT NOT NULL REFERENCES labs(id) ON DELETE CASCADE,
+      cases_billed INTEGER NOT NULL DEFAULT 0,
+      billed REAL NOT NULL DEFAULT 0,
+      collected REAL NOT NULL DEFAULT 0,
+      advance_received REAL NOT NULL DEFAULT 0,
+      advance_applied REAL NOT NULL DEFAULT 0,
+      credit_notes REAL NOT NULL DEFAULT 0,
+      debit_adjustments REAL NOT NULL DEFAULT 0,
+      opening_balance REAL NOT NULL DEFAULT 0,
+      closing_balance REAL NOT NULL DEFAULT 0,
+      advance_credit REAL NOT NULL DEFAULT 0,
+      closed_by TEXT NOT NULL,
+      closed_at TEXT NOT NULL,
+      UNIQUE(month, lab_id)
+    )`,
+    `INSERT INTO month_closes__new (id, month, lab_id, cases_billed, billed, collected, advance_received, advance_applied, credit_notes, debit_adjustments, opening_balance, closing_balance, advance_credit, closed_by, closed_at)
+     SELECT id, month, lab_id, cases_billed, billed, collected, advance_received, advance_applied, credit_notes, debit_adjustments, opening_balance, closing_balance, advance_credit, closed_by, closed_at FROM month_closes`,
+    `DROP TABLE month_closes`,
+    `ALTER TABLE month_closes__new RENAME TO month_closes`,
+    `INSERT OR REPLACE INTO app_meta (key, value) VALUES ('schema_version', '41')`,
+  ],
+};
+
+/**
+ * 042 - one timestamp encoding in the business columns.
+ *
+ * Two writers stamped the same columns differently: the app's own code uses
+ * the local wall clock `YYYY-MM-DD HH:mm` (getNowStamp), while the repo and
+ * sync defaults used `new Date().toISOString()`. In one TEXT column the ISO
+ * form sorts before every local stamp of the same day (space < T) no matter
+ * what the real time was, so newest-first lists and audit trails were out of
+ * order; day filters read the ISO date part as a UTC day, filing 01:00 PKT
+ * payments under the previous day.
+ *
+ * Only values that carry a T (the toISOString shape) are touched; local
+ * stamps and bare days are left exactly as they are. `localtime` converts the
+ * instant to the operator's clock, which is the clock the rest of the stored
+ * dates and every filter use. `schema_migrations.applied_at` and the
+ * `sessions` columns stay ISO on purpose: they are system metadata compared
+ * against other ISO values, not business dates.
+ */
+const BUSINESS_TIMESTAMP_COLUMNS: ReadonlyArray<readonly [string, string]> = [
+  ['account_adjustments', 'created_at'],
+  ['advance_allocations', 'allocated_at'],
+  ['advance_payments', 'created_at'],
+  ['attachments', 'created_at'],
+  ['audit_events', 'timestamp'],
+  ['case_notes', 'created_at'],
+  ['case_notes', 'updated_at'],
+  ['case_status_history', 'timestamp'],
+  ['case_templates', 'created_at'],
+  ['case_types', 'created_at'],
+  ['case_types', 'updated_at'],
+  ['cases', 'created_at'],
+  ['cases', 'updated_at'],
+  ['cases', 'archived_at'],
+  ['catalog_categories', 'created_at'],
+  ['catalog_categories', 'updated_at'],
+  ['chairside_appointments', 'created_at'],
+  ['clinic_ownership_history', 'recorded_at'],
+  ['commission_payouts', 'created_at'],
+  ['doctor_preferred_labs', 'created_at'],
+  ['email_templates', 'updated_at'],
+  ['expense_categories', 'created_at'],
+  ['expenses', 'created_at'],
+  ['expenses', 'updated_at'],
+  ['invoices', 'created_at'],
+  ['invoices', 'updated_at'],
+  ['journal_entries', 'created_at'],
+  ['lab_addresses', 'created_at'],
+  ['lab_contacts', 'created_at'],
+  ['lab_pricing_overrides', 'created_at'],
+  ['lab_reviews', 'created_at'],
+  ['labs', 'created_at'],
+  ['labs', 'updated_at'],
+  ['legacy_backup', 'imported_at'],
+  ['month_closes', 'closed_at'],
+  ['notification_config', 'updated_at'],
+  ['notifications', 'created_at'],
+  ['payment_allocations', 'allocated_at'],
+  ['payment_attachments', 'uploaded_at'],
+  ['payments', 'created_at'],
+  ['persons', 'created_at'],
+  ['persons', 'updated_at'],
+  ['print_templates', 'created_at'],
+  ['qc_inspections', 'created_at'],
+  ['reconciliation_items', 'verified_at'],
+  ['reconciliation_items', 'created_at'],
+  ['saved_vouchers', 'created_at'],
+  ['settings', 'updated_at'],
+  ['user_preferences', 'updated_at'],
+  ['users', 'created_at'],
+  ['users', 'updated_at'],
+];
+
+export const MIGRATION_042_NORMALIZE_TIMESTAMPS: Migration = {
+  version: 42,
+  name: 'normalize_business_timestamps',
+  statements: [
+    ...BUSINESS_TIMESTAMP_COLUMNS.map(
+      ([table, column]) =>
+        `UPDATE ${table} SET ${column} = COALESCE(strftime('%Y-%m-%d %H:%M', ${column}, 'localtime'), ${column}) ` +
+        `WHERE ${column} LIKE '%T%'`,
+    ),
+    `INSERT OR REPLACE INTO app_meta (key, value) VALUES ('schema_version', '42')`,
+  ],
+};
+
+/**
+ * The append-only guard on `audit_events`, shared by the migration that
+ * installs it and the privileged factory-reset purge that has to step around
+ * it (repos.ts). The audit trail records who changed patient and money data;
+ * an UPDATE or DELETE from any caller - including the collection sync - must
+ * be refused by the database itself, not by convention.
+ */
+export const AUDIT_APPEND_ONLY_TRIGGER_NAMES = [
+  'trg_audit_events_no_update',
+  'trg_audit_events_no_delete',
+] as const;
+
+export const AUDIT_APPEND_ONLY_TRIGGERS: string[] = [
+  `CREATE TRIGGER IF NOT EXISTS trg_audit_events_no_update BEFORE UPDATE ON audit_events BEGIN SELECT RAISE(ABORT, 'audit_events is append-only'); END`,
+  `CREATE TRIGGER IF NOT EXISTS trg_audit_events_no_delete BEFORE DELETE ON audit_events BEGIN SELECT RAISE(ABORT, 'audit_events is append-only'); END`,
+];
+
+/** 043 - the audit trail can be appended to and read, never rewritten. */
+export const MIGRATION_043_AUDIT_APPEND_ONLY: Migration = {
+  version: 43,
+  name: 'audit_events_append_only',
+  statements: [
+    ...AUDIT_APPEND_ONLY_TRIGGERS,
+    `INSERT OR REPLACE INTO app_meta (key, value) VALUES ('schema_version', '43')`,
+  ],
+};
+
 export const MIGRATIONS: Migration[] = [  MIGRATION_001_INITIAL_SCHEMA,
   MIGRATION_002_PRAGMAS_AND_FTS,
   MIGRATION_003_DEMO_FIXTURES,
@@ -2071,6 +2319,10 @@ export const MIGRATIONS: Migration[] = [  MIGRATION_001_INITIAL_SCHEMA,
   MIGRATION_037_OWNERSHIP_HISTORY,
   MIGRATION_038_EXPENSE_PAID_TO,
   MIGRATION_039_CHILD_INDEXES,
+  MIGRATION_040_PAYOUT_PARTNER_RESTRICT,
+  MIGRATION_041_MONTH_CLOSES_FOLLOW_CLINIC,
+  MIGRATION_042_NORMALIZE_TIMESTAMPS,
+  MIGRATION_043_AUDIT_APPEND_ONLY,
 ];
 
 /**

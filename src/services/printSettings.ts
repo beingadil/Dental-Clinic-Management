@@ -35,6 +35,24 @@ export const DEFAULT_PRINT_SETTINGS: PrintSettings = {
 
 const KNOWN_KEYS = new Set(Object.keys(DEFAULT_PRINT_SETTINGS) as (keyof PrintSettings)[]);
 
+/** The values each field may hold. A stored value outside its set is dropped
+ *  to the default: PrintTab indexes maps with these strings, so "A3" or
+ *  "huge" rendered undefined/NaN in the preview and hint (08-009). */
+const PRINT_ENUMS: Partial<Record<keyof PrintSettings, readonly string[]>> = {
+  paper: ['a4', 'letter'],
+  margin: ['narrow', 'normal', 'wide'],
+  fontSize: ['compact', 'normal', 'large'],
+  logoPosition: ['left', 'center', 'right'],
+  jobSlipStyle: ['compact', 'full'],
+};
+
+/** One value is kept only when it is the type and member its field allows. */
+function isAllowed<K extends keyof PrintSettings>(key: K, value: unknown): value is PrintSettings[K] {
+  const allowed = PRINT_ENUMS[key];
+  if (allowed) return typeof value === 'string' && allowed.includes(value);
+  return typeof value === typeof DEFAULT_PRINT_SETTINGS[key];
+}
+
 /** Coerce one already-parsed (or legacy double-encoded) value into settings. */
 function coerce(parsed: unknown): PrintSettings {
   // Legacy double-encoded rows arrive as a string that still needs one parse.
@@ -44,10 +62,11 @@ function coerce(parsed: unknown): PrintSettings {
   if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
     return { ...DEFAULT_PRINT_SETTINGS };
   }
-  // Keep only known keys — dead/stale keys must not survive a round-trip.
+  // Keep only known keys with legal values — dead/stale keys must not survive.
   const out: PrintSettings = { ...DEFAULT_PRINT_SETTINGS };
   for (const [k, v] of Object.entries(parsed as Record<string, unknown>)) {
-    if (KNOWN_KEYS.has(k as keyof PrintSettings) && v !== undefined && v !== null) {
+    const key = k as keyof PrintSettings;
+    if (KNOWN_KEYS.has(key) && isAllowed(key, v)) {
       (out as unknown as Record<string, unknown>)[k] = v;
     }
   }
@@ -65,7 +84,9 @@ export function loadPrintSettings(): PrintSettings {
 }
 
 export function savePrintSettings(settings: PrintSettings): void {
-  settingsRepo.set('print', 'settings', settings);
+  // Sanitize at the write boundary too: a caller that hands over an unknown
+  // enum (voice, a stale form) must not persist a value every reader drops.
+  settingsRepo.set('print', 'settings', coerce(settings));
 }
 
 /**
@@ -187,6 +208,35 @@ export function loadStatementSectionsAdoptingBank(fallback: string[], hasBankDat
   const adopted = [...stored, 'bank'];
   saveDocumentSections('statement', adopted);
   return adopted;
+}
+
+/**
+ * Record the deliberate-exclusion markers for one section-list edit.
+ *
+ * A stored list without a late-added section cannot say whether it predates
+ * the section or excluded it on purpose; the marker is the tiebreaker. Every
+ * surface that edits the list must write the same marker on the same
+ * transition - Settings -> Print wrote none for `bank`, so an untick there was
+ * silently re-adopted by the next statement load.
+ */
+export function recordSectionMarkers(kind: string, prev: string[], next: string[]): void {
+  if (kind === 'invoice') {
+    const had = prev.some(isAccountBalanceRow);
+    const has = next.some(isAccountBalanceRow);
+    if (had && !has) setInvoiceSummaryExcluded(true);
+    else if (has) setInvoiceSummaryExcluded(false);
+  }
+  if (kind !== 'statement') return;
+  const transitions: [string, (excluded: boolean) => void][] = [
+    ['bank', setStatementBankExcluded],
+    ['advanceReceived', (excluded) => setAccountRowExcluded('statement', 'advanceReceived', excluded)],
+  ];
+  for (const [id, record] of transitions) {
+    const had = prev.includes(id);
+    const has = next.includes(id);
+    if (had && !has) record(true);
+    else if (has) record(false);
+  }
 }
 
 /**

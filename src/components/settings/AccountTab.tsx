@@ -101,11 +101,17 @@ export const AccountTab: React.FC = () => {
       }
     }
 
-    updateUser(user.id, {
-      name: accountForm.name,
-      username: wanted,
-      email: accountForm.email
-    });
+    try {
+      await updateUser(user.id, {
+        name: accountForm.name,
+        username: wanted,
+        email: accountForm.email
+      });
+    } catch {
+      /* Keep the form open with the entered values: nothing was saved. */
+      flashAccountMsg('error', 'Could not update the account. Please try again.');
+      return;
+    }
 
     flashAccountMsg('success', 'Account settings & credentials updated successfully!');
     setAccountForm((prev) => ({ ...prev, currentPassword: '', newPassword: '', confirmPassword: '' }));

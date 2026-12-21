@@ -28,6 +28,10 @@ use winreg::RegKey;
 /// webview engine owns the data; here we only manage the file safely.
 struct DbState {
     path: Mutex<Option<PathBuf>>,
+    /// Outcome of the most recent database save attempt in this process:
+    /// `None` before the first save. `update_apply` refuses to exit while it
+    /// is `Some(false)`.
+    last_save_ok: Mutex<Option<bool>>,
 }
 
 #[derive(Serialize)]
@@ -49,6 +53,22 @@ struct BackupFileInfo {
     modified: String,
 }
 
+/// Whether `name` is one of the rotation backups `db_backup_file` writes:
+/// `{stem}.sqlite.YYYYMMDD-HHMMSS.bak`. Anything else beside the database -
+/// above all the `{stem}.sqlite.pre-update-…bak` safety copy - must never be
+/// deletable through the rotation command.
+fn is_rotation_backup_name(name: &str, stem: &str) -> bool {
+    let prefix = format!("{stem}.sqlite.");
+    let Some(stamp) = name.strip_prefix(&prefix).and_then(|n| n.strip_suffix(".bak")) else {
+        return false;
+    };
+    // `chrono_like_stamp` is exactly YYYYMMDD-HHMMSS.
+    let bytes = stamp.as_bytes();
+    bytes.len() == 15
+        && bytes[8] == b'-'
+        && bytes.iter().enumerate().all(|(i, b)| i == 8 || b.is_ascii_digit())
+}
+
 /// Lists the automatic `.bak` rotation files next to the database.
 #[tauri::command]
 fn backup_list(state: State<DbState>) -> Result<Vec<BackupFileInfo>, String> {
@@ -60,15 +80,15 @@ fn backup_list(state: State<DbState>) -> Result<Vec<BackupFileInfo>, String> {
             .clone()
     };
     let dir = path.parent().ok_or_else(|| "no parent dir".to_string())?;
-    let prefix = format!(
-        "{}.sqlite.",
-        path.file_stem().and_then(|s| s.to_str()).unwrap_or("dental_solutions")
-    );
+    let stem = path
+        .file_stem()
+        .and_then(|s| s.to_str())
+        .unwrap_or("dental_solutions");
     let mut out = Vec::new();
     if let Ok(entries) = fs::read_dir(dir) {
         for e in entries.flatten() {
             let name = e.file_name().to_string_lossy().to_string();
-            if name.starts_with(&prefix) && name.ends_with(".bak") {
+            if is_rotation_backup_name(&name, stem) {
                 let modified = e
                     .metadata()
                     .and_then(|m| m.modified())
@@ -98,6 +118,10 @@ fn backup_delete(state: State<DbState>, name: String) -> Result<(), String> {
             .clone()
     };
     let dir = path.parent().ok_or_else(|| "no parent dir".to_string())?;
+    let stem = path
+        .file_stem()
+        .and_then(|s| s.to_str())
+        .unwrap_or("dental_solutions");
     /* Refuse anything that isn't a plain .bak file name. The component check
        also rejects drive-relative names ("C:victim.bak"): Windows'
        PathBuf::push replaces the base for a prefixed path, so the join below
@@ -106,12 +130,16 @@ fn backup_delete(state: State<DbState>, name: String) -> Result<(), String> {
         || name.contains('/')
         || name.contains(':')
         || name.contains("..")
-        || !name.ends_with(".bak")
+        || !is_rotation_backup_name(&name, stem)
         || std::path::Path::new(&name).file_name().and_then(|n| n.to_str()) != Some(name.as_str())
     {
         return Err("invalid backup file name".to_string());
     }
-    fs::remove_file(dir.join(&name)).map_err(|e| format!("delete failed: {e}"))
+    let target = dir.join(&name);
+    if !target.is_file() {
+        return Err("backup file not found".to_string());
+    }
+    fs::remove_file(target).map_err(|e| format!("delete failed: {e}"))
 }
 
 /// Resolves the one database file this app is allowed to touch.
@@ -176,10 +204,12 @@ fn is_complete_sqlite_file(path: &std::path::Path) -> bool {
 /// `db_save_bytes` writes the temp file completely and fsyncs it BEFORE the
 /// rename, so a lingering tmp is the LAST ATTEMPTED SAVE - by construction
 /// newer than the main file, not staler. It is promoted when the main file is
-/// missing/empty or older, and only after `is_complete_sqlite_file` proves the
-/// bytes are a whole database (a crash mid-write leaves a valid-looking
-/// header). A main file that is newer always wins, and a rejected tmp is left
-/// untouched so nothing is ever deleted on a guess.
+/// missing/empty or older, and only after its payload is proven complete: a
+/// plaintext file through `is_complete_sqlite_file` (a crash mid-write leaves
+/// a valid-looking header), a sealed envelope through its framing - Rust
+/// cannot decrypt `DENTALDB1`, the webview's AEAD check is the authority on
+/// its contents. A main file that is newer always wins, and a rejected tmp is
+/// left untouched so nothing is ever deleted on a guess.
 fn recover_interrupted_save(db_path: &std::path::Path) -> Result<bool, String> {
     let tmp = db_path.with_extension("sqlite.tmp");
     if !tmp.is_file() {
@@ -201,34 +231,49 @@ fn recover_interrupted_save(db_path: &std::path::Path) -> Result<bool, String> {
         }
     }
 
-    if !is_complete_sqlite_file(&tmp) {
+    let complete = match db_file_payload_kind(&tmp) {
+        Ok(Some(DbPayloadKind::Sealed)) => true,
+        Ok(Some(DbPayloadKind::Sqlite)) => is_complete_sqlite_file(&tmp),
+        // Missing/empty/garbage: not a finished save.
+        _ => false,
+    };
+    if !complete {
         return Ok(false);
     }
     fs::rename(&tmp, db_path).map_err(|e| format!("cannot recover temp database: {e}"))?;
     Ok(true)
 }
 
-/// True when `target` sits inside the app's own data or install directory.
+/// Every directory an export or saved PDF must never write into.
 ///
-/// Those trees belong to the app, not to the operator: the database, the
-/// provider keys, the staged updater receipt and the compiled frontend live
-/// there. An export or a saved PDF must never overwrite them - a webview that
-/// could write `dist/index.html` or `jarvis-ai.json` turns a file save into
-/// code execution or credential theft. The save dialogs still let the operator
-/// choose any OTHER destination.
-pub(crate) fn is_inside_app_dirs(app: &AppHandle, target: &std::path::Path) -> bool {
+/// `app_data`/`app_local_data`/`exe_dir` belong to the installed app; the
+/// updater's staging directory holds the staged installer, the receipt and the
+/// update log, so a webview write there could forge updater state. Split from
+/// `is_inside_app_dirs` so the root list is testable without an `AppHandle`.
+fn protected_export_roots(
+    app_data: Option<PathBuf>,
+    app_local_data: Option<PathBuf>,
+    exe_dir: Option<PathBuf>,
+) -> Vec<PathBuf> {
     let mut roots: Vec<PathBuf> = Vec::new();
-    if let Ok(p) = app.path().app_data_dir() {
+    if let Some(p) = app_data {
         roots.push(p);
     }
-    if let Ok(p) = app.path().app_local_data_dir() {
+    if let Some(p) = app_local_data {
         roots.push(p);
     }
-    if let Ok(exe) = std::env::current_exe() {
-        if let Some(dir) = exe.parent() {
-            roots.push(dir.to_path_buf());
-        }
+    if let Some(p) = exe_dir {
+        roots.push(p);
     }
+    // The updater owns this directory on disk (staged installer, receipt,
+    // log). `save_file_bytes` allowed `.json`/`.txt` writes into it, so a
+    // webview could forge updater state or overwrite the update log.
+    roots.push(staging_dir());
+    roots
+}
+
+/// True when `target` is `root/…` for any root that still exists.
+fn is_inside_roots(roots: &[PathBuf], target: &std::path::Path) -> bool {
     let Some(parent) = target.parent() else {
         return false;
     };
@@ -242,19 +287,56 @@ pub(crate) fn is_inside_app_dirs(app: &AppHandle, target: &std::path::Path) -> b
         .any(|root| full.starts_with(root))
 }
 
+/// True when `target` sits inside the app's own data or install directory.
+///
+/// Those trees belong to the app, not to the operator: the database, the
+/// provider keys, the staged updater receipt and the compiled frontend live
+/// there. An export or a saved PDF must never overwrite them - a webview that
+/// could write `dist/index.html` or `jarvis-ai.json` turns a file save into
+/// code execution or credential theft. The save dialogs still let the operator
+/// choose any OTHER destination.
+pub(crate) fn is_inside_app_dirs(app: &AppHandle, target: &std::path::Path) -> bool {
+    let roots = protected_export_roots(
+        app.path().app_data_dir().ok(),
+        app.path().app_local_data_dir().ok(),
+        std::env::current_exe()
+            .ok()
+            .and_then(|exe| exe.parent().map(|p| p.to_path_buf())),
+    );
+    is_inside_roots(&roots, target)
+}
+
 /// Opens (creating if needed) the real SQLite file and remembers its path.
 #[tauri::command]
 fn db_load(app: AppHandle, state: State<DbState>) -> Result<DbLoadResult, String> {
     let db_path = resolve_db_path(&app)?;
     recover_interrupted_save(&db_path)?;
     let existed = db_path.exists();
-    // Validate + normalize the file (creates it if missing, enables FK),
-    // then close: the sql.js engine in the webview owns all SQL work.
-    let conn = Connection::open(&db_path)
-        .map_err(|e| format!("cannot open database file: {e}"))?;
-    conn.pragma_update(None, "foreign_keys", "ON")
-        .map_err(|e| e.to_string())?;
-    drop(conn);
+    // A 0-byte file holds nothing to protect: SQLite leaves one behind when
+    // db_load ran but no save ever landed, and refusing it would leave the
+    // app unbootable with no restore UI reachable. The webview reads empty
+    // bytes as "no snapshot" and starts fresh.
+    let empty = fs::metadata(&db_path)
+        .map(|m| m.len() == 0)
+        .unwrap_or(false);
+    if !empty {
+        match db_file_payload_kind(&db_path)? {
+            // Sealed at rest: decryption and authentication belong to the
+            // webview. SQLite must never touch these bytes - a header rewrite
+            // or a journal rollback would destroy the only copy.
+            Some(DbPayloadKind::Sealed) => {}
+            // Plaintext (or a fresh install): validate + normalize the file
+            // (creates it if missing, enables FK), then close - the sql.js
+            // engine in the webview owns all SQL work.
+            Some(DbPayloadKind::Sqlite) | None => {
+                let conn = Connection::open(&db_path)
+                    .map_err(|e| format!("cannot open database file: {e}"))?;
+                conn.pragma_update(None, "foreign_keys", "ON")
+                    .map_err(|e| e.to_string())?;
+                drop(conn);
+            }
+        }
+    }
 
     *state.path.lock().unwrap() = Some(db_path.clone());
 
@@ -282,7 +364,128 @@ fn db_read_bytes(state: State<'_, DbState>) -> Result<String, String> {
     Ok(base64_encode(&bytes))
 }
 
+/// The two payload shapes the one database file may hold.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum DbPayloadKind {
+    /// A plaintext SQLite file - SQLite itself can validate it completely.
+    Sqlite,
+    /// The encrypted-at-rest envelope (`DENTALDB1`): only the webview can
+    /// decrypt and authenticate it.
+    Sealed,
+}
+
+/// Classifies a payload by its magic and minimum framing length.
+///
+/// `head` only needs the first bytes; `len` is the length of the whole
+/// payload. `None` means the bytes cannot be either shape the app stores.
+fn db_payload_kind(head: &[u8], len: usize) -> Option<DbPayloadKind> {
+    const SQLITE_MAGIC: &[u8] = b"SQLite format 3\0";
+    const SEALED_MAGIC: &[u8] = b"DENTALDB1";
+    // Magic + 12-byte IV + AEAD tag + at least one ciphertext byte.
+    const SEALED_MIN_LEN: usize = 8 + 12 + 16 + 1;
+    if head.starts_with(SQLITE_MAGIC) {
+        // Header + at least one page.
+        return (len >= 512).then_some(DbPayloadKind::Sqlite);
+    }
+    if head.starts_with(SEALED_MAGIC) {
+        return (len >= SEALED_MIN_LEN).then_some(DbPayloadKind::Sealed);
+    }
+    None
+}
+
+/// Whether `bytes` can be the database payload the webview sends: a plaintext
+/// SQLite file or the encrypted-at-rest envelope (`DENTALDB1`). Rust cannot
+/// decrypt the envelope; the webview's AEAD check remains the authority on its
+/// contents. This only refuses payloads that cannot be either.
+fn is_plausible_db_payload(bytes: &[u8]) -> bool {
+    db_payload_kind(bytes, bytes.len()).is_some()
+}
+
+/// Classifies the database file on disk without opening it in SQLite.
+///
+/// `Ok(None)` is a file that does not exist yet (a fresh install). Anything
+/// that is neither shape - empty, a truncated header, random bytes - is an
+/// error: handing such a file to `Connection::open` would let SQLite treat
+/// bytes it does not own as a database. Only the first 16 bytes are read, so
+/// this costs the same for a 1 KB and a 1 GB file.
+fn db_file_payload_kind(path: &std::path::Path) -> Result<Option<DbPayloadKind>, String> {
+    use std::io::Read;
+    let f = match fs::File::open(path) {
+        Ok(f) => f,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+        Err(e) => return Err(format!("cannot read database file: {e}")),
+    };
+    let len = f.metadata().map(|m| m.len() as usize).unwrap_or(0);
+    let mut head = Vec::with_capacity(16);
+    f.take(16)
+        .read_to_end(&mut head)
+        .map_err(|e| format!("cannot read database file: {e}"))?;
+    db_payload_kind(&head, len).map(Some).ok_or_else(|| {
+        "the database file is neither a SQLite database nor a sealed snapshot".to_string()
+    })
+}
+
 /// Durably writes engine bytes to the real file (atomic tmp + replace + fsync).
+///
+/// Separated from the command so the failure paths can be tested on a real
+/// path without Tauri state. `bytes` is either a plaintext SQLite file or the
+/// encrypted-at-rest envelope (`DENTALDB1`); anything else is refused rather
+/// than allowed to overwrite a good database.
+fn save_db_bytes_to(path: &std::path::Path, bytes: &[u8]) -> Result<(), String> {
+    if !is_plausible_db_payload(bytes) {
+        return Err(
+            "refusing to save bytes that are neither a SQLite database nor a sealed snapshot"
+                .to_string(),
+        );
+    }
+    // The clinic database must never be world-readable: restrict the directory
+    // before the first byte lands (idempotent; also covers callers that did not
+    // come through resolve_db_path).
+    if let Some(dir) = path.parent() {
+        dir_guard::harden_private_dir(dir)?;
+    }
+    let tmp = path.with_extension("sqlite.tmp");
+    // Write to the temp file first, cleaning it up on ANY error so a
+    // half-written .tmp never lingers in the app data directory.
+    {
+        let mut f = dir_guard::create_private_file(&tmp).map_err(|e| {
+            let _ = fs::remove_file(&tmp);
+            format!("cannot create temp file: {e}")
+        })?;
+        if let Err(e) = f.write_all(bytes) {
+            let _ = fs::remove_file(&tmp);
+            return Err(format!("cannot write temp file: {e}"));
+        }
+        if let Err(e) = f.sync_all() {
+            let _ = fs::remove_file(&tmp);
+            return Err(format!("cannot flush temp file: {e}"));
+        }
+    }
+    // Atomic replace: rename over the live file — the DB never exists in a
+    // half-written state (Windows rename uses MOVEFILE_REPLACE_EXISTING).
+    // If the filesystem refuses the overwrite (e.g. an antivirus scanner
+    // briefly holding the target), rotate the live file to `.prev` instead of
+    // deleting it: the old database must never be the price of a failed save.
+    if fs::rename(&tmp, path).is_err() {
+        let prev = path.with_extension("sqlite.prev");
+        if path.exists() {
+            let _ = fs::remove_file(&prev);
+            fs::rename(path, &prev)
+                .map_err(|e| format!("cannot move the live database aside: {e}"))?;
+        }
+        if let Err(e) = fs::rename(&tmp, path) {
+            // Put the old database back if it is missing, and leave the new
+            // save under its temp name so recovery can still find it.
+            if !path.exists() && prev.exists() {
+                let _ = fs::rename(&prev, path);
+            }
+            return Err(format!("cannot finalize database file: {e}"));
+        }
+        let _ = fs::remove_file(&prev);
+    }
+    Ok(())
+}
+
 // `async`: base64 decode, the whole-file write and the fsync are blocking
 // work that must not run on the main thread between UI events.
 #[tauri::command(async)]
@@ -296,39 +499,11 @@ fn db_save_bytes(state: State<'_, DbState>, bytes_b64: String) -> Result<SaveRes
     };
 
     let bytes = base64_decode(&bytes_b64)?;
-    let tmp = path.with_extension("sqlite.tmp");
-    // Write to the temp file first, cleaning it up on ANY error so a
-    // half-written .tmp never lingers in the app data directory.
-    {
-        let mut f = fs::File::create(&tmp).map_err(|e| {
-            let _ = fs::remove_file(&tmp);
-            format!("cannot create temp file: {e}")
-        })?;
-        if let Err(e) = f.write_all(&bytes) {
-            let _ = fs::remove_file(&tmp);
-            return Err(format!("cannot write temp file: {e}"));
-        }
-        if let Err(e) = f.sync_all() {
-            let _ = fs::remove_file(&tmp);
-            return Err(format!("cannot flush temp file: {e}"));
-        }
-    }
-    // Atomic replace: rename over the live file — the DB never exists in a
-    // half-written state (Windows rename uses MOVEFILE_REPLACE_EXISTING).
-    // Fall back to remove+rename only if the filesystem refuses the overwrite
-    // (e.g. an antivirus scanner briefly holding the target). Note: between
-    // remove_file and the second rename there is a brief window where the
-    // database file does not exist; this fallback is only used when the
-    // filesystem refuses an in-place rename.
-    if fs::rename(&tmp, &path).is_err() {
-        if path.exists() {
-            fs::remove_file(&path).map_err(|e| format!("cannot replace database file: {e}"))?;
-        }
-        fs::rename(&tmp, &path).map_err(|e| {
-            let _ = fs::remove_file(&tmp);
-            format!("cannot finalize database file: {e}")
-        })?;
-    }
+    let saved = save_db_bytes_to(&path, &bytes);
+    // Remember the outcome: update_apply must not exit the app on top of an
+    // unflushed database (flushNow() in the webview swallows this error).
+    *state.last_save_ok.lock().unwrap() = Some(saved.is_ok());
+    saved?;
 
     Ok(SaveResult {
         path: path.to_string_lossy().to_string(),
@@ -366,7 +541,12 @@ fn auth_index_save(app: AppHandle, text: String) -> Result<(), String> {
     dir_guard::harden_private_dir(&dir)?;
     let path = dir.join("auth-index.json");
     let tmp = path.with_extension("json.tmp");
-    fs::write(&tmp, text.as_bytes()).map_err(|e| format!("cannot write the auth index: {e}"))?;
+    {
+        let mut f = dir_guard::create_private_file(&tmp)
+            .map_err(|e| format!("cannot write the auth index: {e}"))?;
+        f.write_all(text.as_bytes())
+            .map_err(|e| format!("cannot write the auth index: {e}"))?;
+    }
     fs::rename(&tmp, &path).map_err(|e| format!("cannot replace the auth index: {e}"))
 }
 
@@ -466,50 +646,16 @@ fn db_premigration_delete(state: State<DbState>) -> Result<bool, String> {
     Ok(true)
 }
 
-/// SHA-256 of a file inside an approved directory — used to verify offline
-/// update packages and backup integrity. Restricted to the app's database
-/// directory (backups live there) and the staged-update temp dir; an
-/// unrestricted read-hash primitive would let a compromised webview probe
-/// arbitrary files on disk.
-#[tauri::command(async)]
-fn file_sha256(state: State<'_, DbState>, path: String) -> Result<String, String> {
-    let requested = PathBuf::from(&path);
-    let mut allowed_dirs: Vec<PathBuf> = Vec::new();
-    // Scope the lock to the path lookup: hashing runs on the thread pool and
-    // must not hold the database mutex while it reads the whole file.
-    let db_dir = {
-        let path_lock = state.path.lock().unwrap();
-        path_lock
-            .as_ref()
-            .and_then(|p| p.parent().map(|d| d.to_path_buf()))
-    };
-    if let Some(dir) = db_dir {
-        allowed_dirs.push(dir);
-    }
-    allowed_dirs.push(std::env::temp_dir().join("dental-solutions-update"));
-
-    let canonical = requested
-        .canonicalize()
-        .map_err(|e| format!("cannot resolve file: {e}"))?;
-    let in_allowed = allowed_dirs.iter().any(|dir| {
-        dir.canonicalize().ok().map(|c| canonical.starts_with(&c)).unwrap_or(false)
-    });
-    if !in_allowed {
-        return Err("file_sha256: path is outside approved directories".into());
-    }
-
-    // Stream through hash_file instead of loading the whole installer into
-    // memory just to hash it.
-    let digest = hash_file(&canonical).map_err(|e| format!("cannot read file: {e}"))?;
-    Ok(format!("sha256:{digest}"))
+/// Formats calendar fields as the YYYYMMDD-HHMMSS stamp used in backup file
+/// names and update receipts.
+fn format_stamp(y: i64, mo: u32, d: u32, h: u32, m: u32, s: u32) -> String {
+    format!("{y:04}{mo:02}{d:02}-{h:02}{m:02}{s:02}")
 }
 
-/// Minimal local-time filename stamp (YYYYMMDD-HHMMSS) without a chrono dep.
-fn chrono_like_stamp() -> String {
-    let secs = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .unwrap_or_default()
-        .as_secs();
+/// UTC civil date for a unix timestamp, for platforms with no local clock
+/// available. Windows reads the OS local time instead.
+#[cfg(any(not(windows), test))]
+fn utc_stamp_from_secs(secs: u64) -> String {
     let days = secs / 86400;
     let rem = secs % 86400;
     let (h, m, s) = (rem / 3600, (rem % 3600) / 60, rem % 60);
@@ -523,7 +669,36 @@ fn chrono_like_stamp() -> String {
     let d = doy - (153 * mp + 2) / 5 + 1;
     let mo = if mp < 10 { mp + 3 } else { mp - 9 };
     let y = if mo <= 2 { y + 1 } else { y };
-    format!("{y:04}{mo:02}{d:02}-{h:02}{m:02}{s:02}")
+    format_stamp(y, mo as u32, d as u32, h as u32, m as u32, s as u32)
+}
+
+/// Local-time filename stamp (YYYYMMDD-HHMMSS) without a chrono dep.
+///
+/// Windows asks the OS for local time (`GetLocalTime`), so the value shown in
+/// update history and written into receipts matches the operator's clock.
+/// Non-Windows builds have no std timezone API and use the UTC date.
+fn chrono_like_stamp() -> String {
+    #[cfg(windows)]
+    {
+        // SAFETY: GetLocalTime fills a SYSTEMTIME value; no pointers involved.
+        let t = unsafe { windows::Win32::System::SystemInformation::GetLocalTime() };
+        format_stamp(
+            t.wYear as i64,
+            t.wMonth as u32,
+            t.wDay as u32,
+            t.wHour as u32,
+            t.wMinute as u32,
+            t.wSecond as u32,
+        )
+    }
+    #[cfg(not(windows))]
+    {
+        let secs = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap_or_default()
+            .as_secs();
+        utc_stamp_from_secs(secs)
+    }
 }
 
 // ---- minimal base64 (std-only, avoids another dependency) ----
@@ -750,6 +925,13 @@ fn is_valid_version_string(version: &str) -> bool {
 /// SHA256SUMS.txt: when the manifest provides one, both sources have to agree
 /// exactly; the sums file is the authority either way. Any absence,
 /// unparsable entry, or disagreement fails closed — no install, ever.
+/// First 12 characters of a digest for the mismatch message. `chars`, not
+/// bytes: the caller-controlled checksum is only length/prefix-checked, so
+/// byte slicing can land inside a multibyte UTF-8 character and panic.
+fn short_digest(digest: &str) -> String {
+    digest.chars().take(12).collect()
+}
+
 async fn resolve_expected_checksum(
     client: &reqwest::Client,
     version: &str,
@@ -775,8 +957,8 @@ async fn resolve_expected_checksum(
         if provided_hex != sums {
             return Err(format!(
                 "Manifest checksum ({}) and release checksum file ({}) disagree — update aborted.",
-                &provided_hex[..12],
-                &sums[..12]
+                short_digest(&provided_hex),
+                short_digest(&sums)
             ));
         }
     }
@@ -809,8 +991,7 @@ fn emit_progress(app: &AppHandle, version: &str, received: u64, total: u64, stag
 }
 
 /// Reads and validates the stage receipt written by `update_install`.
-fn read_stage_receipt() -> serde_json::Value {
-    let dir = std::env::temp_dir().join("dental-solutions-update");
+fn read_stage_receipt_in(dir: &std::path::Path) -> serde_json::Value {
     fs::read_to_string(dir.join("stage-receipt.json"))
         .ok()
         .and_then(|s| serde_json::from_str(&s).ok())
@@ -818,6 +999,10 @@ fn read_stage_receipt() -> serde_json::Value {
             r.get("magic").and_then(|m| m.as_str()) == Some(STAGE_RECEIPT_MAGIC)
         })
         .unwrap_or(serde_json::Value::Null)
+}
+
+fn read_stage_receipt() -> serde_json::Value {
+    read_stage_receipt_in(&staging_dir())
 }
 
 /// SHA-256 of an already-staged installer file, hex-encoded.
@@ -832,6 +1017,71 @@ fn hash_file(path: &std::path::Path) -> std::io::Result<String> {
 /// (staged installer, receipt, log) lives here, and nowhere else.
 fn staging_dir() -> PathBuf {
     std::env::temp_dir().join("dental-solutions-update")
+}
+
+/// Serializes mutations of the staging directory between install, apply,
+/// discard and boot cleanup.
+///
+/// Boot cleanup reads the stage receipt, decides, and deletes - while a stage
+/// commit writes the receipt. Without one lock, cleanup can read the previous
+/// (settled) receipt, the stage can write the new one, and cleanup can then
+/// delete it: the verified installer is stranded as "interrupted" even though
+/// nothing failed. The lock is only ever held for the short commit/cleanup
+/// sections, never across a download.
+static STAGING_LOCK: Mutex<()> = Mutex::new(());
+
+fn staging_guard() -> std::sync::MutexGuard<'static, ()> {
+    STAGING_LOCK
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner())
+}
+
+/// Removes the settled stage artifacts from `dir` unless its receipt names a
+/// version other than the running build (a stage is downloaded or in flight).
+///
+/// Returns whether the directory was cleaned. Split from the command so the
+/// pending/settled decision is unit-testable on a scratch directory.
+fn cleanup_staging_dir(dir: &std::path::Path, running_version: &str) -> bool {
+    let receipt = read_stage_receipt_in(dir);
+    let receipt_version = receipt
+        .get("version")
+        .and_then(|v| v.as_str())
+        .unwrap_or("");
+    // A live receipt for a different version means a new update is staged or
+    // in flight - touch nothing.
+    if !receipt.is_null() && !receipt_version.is_empty() && receipt_version != running_version {
+        return false;
+    }
+    if let Ok(entries) = fs::read_dir(dir) {
+        for entry in entries.flatten() {
+            let name = entry.file_name().to_string_lossy().to_string();
+            let removable = name == "stage-receipt.json"
+                || name == "last-update.log"
+                || (name.starts_with("Dental.Solutions_") && name.ends_with("_x64-setup.exe"));
+            if removable {
+                let _ = fs::remove_file(entry.path());
+            }
+        }
+    }
+    true
+}
+
+/// [`cleanup_staging_dir`] behind the staging lock.
+///
+/// Deferring (`false`, nothing touched) while a stage holds the lock is the
+/// point: the in-flight stage owns the directory, and boot cleanup is
+/// best-effort - the next boot cleans up.
+fn cleanup_staging_dir_locked(
+    dir: &std::path::Path,
+    running_version: &str,
+    lock: &Mutex<()>,
+) -> bool {
+    let _guard = match lock.try_lock() {
+        Ok(guard) => guard,
+        Err(std::sync::TryLockError::WouldBlock) => return false,
+        Err(std::sync::TryLockError::Poisoned(poisoned)) => poisoned.into_inner(),
+    };
+    cleanup_staging_dir(dir, running_version)
 }
 
 /// Canonicalize `candidate` and require it to live inside the staging dir.
@@ -885,13 +1135,7 @@ async fn update_install(
        its own release sums just as well as a new one. The webview chooses
        `version`, so the floor is enforced here, never in the UI alone. */
     let running_version = app.package_info().version.to_string();
-    if let (Some(target), Some(running)) = (parse_semver(&version), parse_semver(&running_version)) {
-        if semver_cmp(&target, &running) != std::cmp::Ordering::Greater {
-            return Err(format!(
-                "Refusing to install {version}: it is not newer than the running {running_version}."
-            ));
-        }
-    }
+    ensure_version_is_newer(&version, &running_version)?;
 
     // 600s covers the installer with enormous headroom: the bundle is ~4 MB, so
     // even a 100 kbps link finishes in well under a minute. This used to be
@@ -1017,16 +1261,6 @@ async fn update_install(
         return Err(format!("Could not back up the database before updating: {e}"));
     }
 
-    let _ = fs::write(
-        dir.join("last-update.log"),
-        format!(
-            "{}: verified {} ({} bytes) — staged, waiting for restart approval\n",
-            version,
-            &actual[..12],
-            received
-        ),
-    );
-
     let current_exe = std::env::current_exe()
         .map_err(|e| format!("cannot resolve app executable for relaunch: {e}"))?;
     let relaunch_target = installed_relaunch_target(&current_exe);
@@ -1046,14 +1280,32 @@ async fn update_install(
         &running_version,
     );
     let receipt_path = dir.join("stage-receipt.json");
-    if let Err(e) = fs::write(&receipt_path, serde_json::to_string_pretty(&receipt).unwrap_or_default()) {
-        // Returning here is the whole point: the UI must not offer "Restart &
-        // Apply" for a staged update whose receipt does not exist — boot
-        // would find no staged update and report failure, or worse, strand
-        // the installer silently.
-        return Err(format!(
-            "Update staged but its receipt could not be written to {receipt_path:?}: {e}. Check that the temp directory is writable, then try again."
-        ));
+    /* Commit under the staging lock. Boot cleanup reads this receipt and
+       deletes by name; without the lock it could read the previous (settled)
+       one, delete it after this write, and strand the verified installer as
+       "interrupted" even though nothing failed (RB-18). */
+    {
+        let _staging = staging_guard();
+        let _ = fs::write(
+            dir.join("last-update.log"),
+            format!(
+                "{}: verified {} ({} bytes) — staged, waiting for restart approval\n",
+                version,
+                &actual[..12],
+                received
+            ),
+        );
+        if let Err(e) =
+            fs::write(&receipt_path, serde_json::to_string_pretty(&receipt).unwrap_or_default())
+        {
+            // Returning here is the whole point: the UI must not offer "Restart &
+            // Apply" for a staged update whose receipt does not exist — boot
+            // would find no staged update and report failure, or worse, strand
+            // the installer silently.
+            return Err(format!(
+                "Update staged but its receipt could not be written to {receipt_path:?}: {e}. Check that the temp directory is writable, then try again."
+            ));
+        }
     }
 
     emit_progress(&app, &version, received, total, "ready");
@@ -1251,6 +1503,39 @@ fn verify_authenticode(_path: &std::path::Path) -> Result<(), String> {
     Err("Signature verification is only implemented on Windows.".into())
 }
 
+/// Refuses a version that is not strictly newer than the running build.
+///
+/// A downgrade is not an update: an OLD official installer verifies against
+/// its own release sums just as well as a new one. Both the staging and the
+/// apply path enforce this in Rust, never in the UI alone.
+fn ensure_version_is_newer(target: &str, running: &str) -> Result<(), String> {
+    if let (Some(target_v), Some(running_v)) = (parse_semver(target), parse_semver(running)) {
+        if semver_cmp(&target_v, &running_v) != std::cmp::Ordering::Greater {
+            return Err(format!(
+                "Refusing to install {target}: it is not newer than the running {running}."
+            ));
+        }
+    }
+    Ok(())
+}
+
+/// Whether `update_apply` may exit the app, given the outcome of the last
+/// database save attempt in this process (`None` = nothing saved yet).
+///
+/// Exiting a clinic app with an in-memory database that could not be flushed
+/// loses every case, payment and ledger entry written since the last good
+/// save. A failed final flush must abort the update instead.
+fn update_may_exit(last_save_ok: Option<bool>) -> Result<(), String> {
+    if last_save_ok == Some(false) {
+        return Err(
+            "The database could not be saved, so the update was not applied. Fix the storage \
+             problem (disk space, permissions, antivirus) and try again."
+                .into(),
+        );
+    }
+    Ok(())
+}
+
 /// Applies a staged update and closes the app — the ONLY path that exits.
 ///
 /// Called exclusively from the user's "Restart & Apply Updates" action: the
@@ -1261,7 +1546,9 @@ fn verify_authenticode(_path: &std::path::Path) -> Result<(), String> {
 /// vouch for itself). Any absence or disagreement fails closed — no install,
 /// ever, including offline.
 #[tauri::command]
-async fn update_apply(app: AppHandle) -> Result<bool, String> {
+async fn update_apply(app: AppHandle, state: State<'_, DbState>) -> Result<bool, String> {
+    // Never exit with an in-memory database whose last flush failed.
+    update_may_exit(*state.last_save_ok.lock().unwrap())?;
     let mut receipt = read_stage_receipt();
 
     // The version drives the SHA256SUMS.txt URL; validate it like the staging
@@ -1274,6 +1561,10 @@ async fn update_apply(app: AppHandle) -> Result<bool, String> {
             "The stage receipt carries an invalid version — check for updates again.".to_string()
         })?
         .to_string();
+
+    // Same floor as update_install: a forged receipt must not downgrade the
+    // app to an older (genuine, correctly checksummed) installer.
+    ensure_version_is_newer(&version, &app.package_info().version.to_string())?;
 
     let staged_path = receipt
         .get("staged_path")
@@ -1332,11 +1623,16 @@ async fn update_apply(app: AppHandle) -> Result<bool, String> {
             serde_json::Value::String(chrono_like_stamp()),
         );
     }
-    fs::write(
-        &receipt_path,
-        serde_json::to_string_pretty(&receipt).unwrap_or_default(),
-    )
-    .map_err(|e| format!("Installer was launched, but its receipt could not be updated: {e}"))?;
+    {
+        // Same lock as boot cleanup: the receipt update and its deletion must
+        // not interleave.
+        let _staging = staging_guard();
+        fs::write(
+            &receipt_path,
+            serde_json::to_string_pretty(&receipt).unwrap_or_default(),
+        )
+        .map_err(|e| format!("Installer was launched, but its receipt could not be updated: {e}"))?;
+    }
 
     // Let the invoke response (Ok) reach the webview first, then exit. A hard
     // app.exit(0) raced the IPC reply on the download path and left the UI
@@ -1354,6 +1650,9 @@ async fn update_apply(app: AppHandle) -> Result<bool, String> {
 /// a multi-MB installer on disk or a receipt that nags on every boot.
 #[tauri::command]
 fn update_discard() -> Result<bool, String> {
+    // Same lock as boot cleanup: discarding must not delete a receipt a
+    // concurrent stage just wrote.
+    let _staging = staging_guard();
     let dir = staging_dir();
     let receipt = read_stage_receipt();
     if let Some(staged) = receipt.get("staged_path").and_then(|p| p.as_str()) {
@@ -1374,40 +1673,19 @@ fn update_discard() -> Result<bool, String> {
 /// the database directory.
 ///
 /// Race safety: the caller fires this asynchronously, so a fresh automatic
-/// check may have staged a NEWER update by the time this runs. If the receipt
-/// on disk now describes a version other than the running build, that is an
-/// in-flight stage — the staging dir and its backups are left fully alone.
+/// check may have staged a NEWER update by the time this runs. The receipt
+/// check and the deletes run under the staging lock (`STAGING_LOCK`), which
+/// the stage commit takes too: if the receipt names a version other than the
+/// running build - or a stage currently holds the lock - the staging dir is
+/// left alone. Backups are still pruned down to the newest one, which is the
+/// safety copy a pending stage just wrote.
 #[tauri::command]
 fn update_cleanup_settled(app: AppHandle, state: State<'_, DbState>) -> Result<bool, String> {
     let running_version = app.package_info().version.to_string();
-    let receipt = read_stage_receipt();
-    let receipt_version = receipt
-        .get("version")
-        .and_then(|v| v.as_str())
-        .unwrap_or("")
-        .to_string();
-    // A live receipt for a different version means a new update is staged or
-    // in flight — touch nothing out of the staging dir, and not the staged
-    // exe either. Backups are still pruned (the keep-newest rule cannot reach
-    // the backup the pending stage just wrote).
-    let pending = !receipt.is_null()
-        && !receipt_version.is_empty()
-        && receipt_version != running_version;
-
-    let dir = staging_dir();
-    if !pending {
-        if let Ok(entries) = fs::read_dir(&dir) {
-            for entry in entries.flatten() {
-                let name = entry.file_name().to_string_lossy().to_string();
-                let removable = name == "stage-receipt.json"
-                    || name == "last-update.log"
-                    || (name.starts_with("Dental.Solutions_") && name.ends_with("_x64-setup.exe"));
-                if removable {
-                    let _ = fs::remove_file(entry.path());
-                }
-            }
-        }
-    }
+    // The receipt check and the deletes run under the staging lock: a stage
+    // commit cannot slip a fresh receipt in between them (RB-18). While a
+    // stage holds the lock, cleanup defers.
+    let cleaned = cleanup_staging_dir_locked(&staging_dir(), &running_version, &STAGING_LOCK);
     if let Some(db_path) = state.path.lock().unwrap().clone() {
         if let Some(db_dir) = db_path.parent() {
             let mut backups: Vec<PathBuf> = fs::read_dir(db_dir)
@@ -1437,7 +1715,7 @@ fn update_cleanup_settled(app: AppHandle, state: State<'_, DbState>) -> Result<b
             }
         }
     }
-    Ok(true)
+    Ok(cleaned)
 }
 
 /// Magic string marking a genuine stage receipt (updateInstaller.ts filters
@@ -1639,6 +1917,7 @@ pub fn run() {
     tauri::Builder::default()
         .manage(DbState {
             path: Mutex::new(None),
+            last_save_ok: Mutex::new(None),
         })
         .invoke_handler(tauri::generate_handler![
             db_load,
@@ -1651,7 +1930,6 @@ pub fn run() {
             db_premigration_delete,
             backup_list,
             backup_delete,
-            file_sha256,
             open_external,
             update_install,
             update_apply,
@@ -1669,7 +1947,9 @@ pub fn run() {
             jarvis_ai::jarvis_ai_keys_present,
             jarvis_ai::jarvis_ai_list_models,
             jarvis_ai::jarvis_chat,
+            jarvis_ai::jarvis_probe,
             jarvis_ai::jarvis_transcribe,
+            jarvis_ai::jarvis_ui_action_nonce,
             gdrive_backup::gdrive_connect_start,
             gdrive_backup::gdrive_connect_poll,
             gdrive_backup::gdrive_status,
@@ -1709,6 +1989,11 @@ pub fn run() {
             }
         }))
         .plugin(tauri_plugin_dialog::init())
+        /* `open_external` and the print hand-off call `app.opener()`, which
+           resolves the plugin's managed state. Without this registration the
+           call panics after the PDF is rendered and the JS promise never
+           settles, so Print hangs instead of falling back. */
+        .plugin(tauri_plugin_opener::init())
         .run(tauri::generate_context!())
         .expect("error while running tauri application");
 }
@@ -1731,6 +2016,15 @@ mod tests {
         let conn =
             Connection::open_with_flags(path, rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY).unwrap();
         conn.query_row("SELECT x FROM marker", [], |r| r.get(0)).unwrap()
+    }
+
+    /// A plausible sealed-at-rest envelope: magic plus enough framing to be a
+    /// real payload. Rust cannot decrypt it - the webview's AEAD check is the
+    /// authority on its contents.
+    fn sealed_envelope() -> Vec<u8> {
+        let mut sealed = b"DENTALDB1".to_vec();
+        sealed.extend_from_slice(&[7u8; 64]);
+        sealed
     }
 
     fn scratch_dir(name: &str) -> PathBuf {
@@ -1801,6 +2095,209 @@ mod tests {
         assert!(!recover_interrupted_save(&main).unwrap());
         assert!(!main.exists());
         assert!(tmp.exists());
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    /// The sealed save that crashed between fsync and rename: the newest
+    /// clinic data is the DENTALDB1 temp. Rust cannot decrypt it, but a
+    /// plausible envelope is enough to promote - the webview authenticates
+    /// it on load - otherwise the newest save is stranded forever.
+    #[test]
+    fn promotes_a_newer_sealed_temp_over_an_older_main() {
+        let dir = scratch_dir("dental-recover-sealed-newer");
+        let main = dir.join("dental_solutions.sqlite");
+        let tmp = main.with_extension("sqlite.tmp");
+        write_sqlite(&main, "old");
+        std::thread::sleep(std::time::Duration::from_millis(30));
+        let sealed = sealed_envelope();
+        fs::write(&tmp, &sealed).unwrap();
+
+        assert!(recover_interrupted_save(&main).unwrap());
+        assert_eq!(fs::read(&main).unwrap(), sealed);
+        assert!(!tmp.exists());
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    /// An OLDER sealed temp is a leftover, not the newest save: it must not
+    /// replace a newer main file - and is never deleted on a guess.
+    #[test]
+    fn keeps_an_older_sealed_temp() {
+        let dir = scratch_dir("dental-recover-sealed-old");
+        let main = dir.join("dental_solutions.sqlite");
+        let tmp = main.with_extension("sqlite.tmp");
+        fs::write(&tmp, sealed_envelope()).unwrap();
+        std::thread::sleep(std::time::Duration::from_millis(30));
+        write_sqlite(&main, "live");
+
+        assert!(!recover_interrupted_save(&main).unwrap());
+        assert_eq!(marker_of(&main), "live");
+        assert!(tmp.exists());
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    /// Sealed promotion must not weaken the plaintext rule: a truncated real
+    /// SQLite temp still fails the header page arithmetic and quick_check.
+    #[test]
+    fn refuses_a_truncated_plaintext_temp() {
+        let dir = scratch_dir("dental-recover-truncated");
+        let main = dir.join("dental_solutions.sqlite");
+        let tmp = main.with_extension("sqlite.tmp");
+        let src = dir.join("src.sqlite");
+        write_sqlite(&src, "new");
+        let bytes = fs::read(&src).unwrap();
+        fs::write(&tmp, &bytes[..bytes.len() / 2]).unwrap();
+
+        assert!(!recover_interrupted_save(&main).unwrap());
+        assert!(!main.exists());
+        assert!(tmp.exists());
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    /// A sealed envelope too short to hold magic + IV + tag is not the newest
+    /// save, just a broken file: leave it and the main database alone.
+    #[test]
+    fn never_promotes_a_truncated_sealed_temp() {
+        let dir = scratch_dir("dental-recover-sealed-short");
+        let main = dir.join("dental_solutions.sqlite");
+        let tmp = main.with_extension("sqlite.tmp");
+        write_sqlite(&main, "old");
+        std::thread::sleep(std::time::Duration::from_millis(30));
+        fs::write(&tmp, b"DENTALDB1").unwrap();
+
+        assert!(!recover_interrupted_save(&main).unwrap());
+        assert_eq!(marker_of(&main), "old");
+        assert!(tmp.exists());
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    /// Boot must classify the file before SQLite touches it: a real database
+    /// and a sealed envelope are accepted, while empty or garbage bytes are
+    /// refused instead of being opened as a database.
+    #[test]
+    fn db_load_validation_accepts_sqlite_and_sealed_and_rejects_empty_or_garbage() {
+        let dir = scratch_dir("dental-load-validate");
+        let main = dir.join("dental_solutions.sqlite");
+
+        // Missing file: a fresh install, created by the load path.
+        assert_eq!(db_file_payload_kind(&main).unwrap(), None);
+
+        // A real SQLite database is plaintext.
+        write_sqlite(&main, "real");
+        assert_eq!(
+            db_file_payload_kind(&main).unwrap(),
+            Some(DbPayloadKind::Sqlite)
+        );
+
+        // The sealed at-rest envelope is accepted - the webview decrypts it.
+        fs::write(&main, sealed_envelope()).unwrap();
+        assert_eq!(
+            db_file_payload_kind(&main).unwrap(),
+            Some(DbPayloadKind::Sealed)
+        );
+
+        // Empty: nothing SQLite could ever open.
+        fs::write(&main, b"").unwrap();
+        assert!(db_file_payload_kind(&main).is_err());
+
+        // Garbage is refused, not handed to SQLite.
+        fs::write(&main, b"definitely not a database").unwrap();
+        assert!(db_file_payload_kind(&main).is_err());
+
+        // A sealed envelope shorter than magic + IV + tag is not plausible.
+        fs::write(&main, b"DENTALDB1").unwrap();
+        assert!(db_file_payload_kind(&main).is_err());
+
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    // --- db save path: never trade the only database copy for a bad write ---
+
+    #[test]
+    fn refuses_to_save_an_empty_payload() {
+        let dir = scratch_dir("dental-save-empty");
+        let main = dir.join("dental_solutions.sqlite");
+        write_sqlite(&main, "live");
+
+        assert!(save_db_bytes_to(&main, b"").is_err());
+        assert_eq!(marker_of(&main), "live");
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn refuses_to_save_bytes_that_cannot_be_a_database() {
+        let dir = scratch_dir("dental-save-garbage");
+        let main = dir.join("dental_solutions.sqlite");
+        write_sqlite(&main, "live");
+
+        assert!(save_db_bytes_to(&main, b"SQLite format 3\0 truncated").is_err());
+        assert!(save_db_bytes_to(&main, b"definitely not a database").is_err());
+        assert_eq!(marker_of(&main), "live");
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn saves_a_complete_database_and_leaves_no_prev_on_success() {
+        let dir = scratch_dir("dental-save-ok");
+        let main = dir.join("dental_solutions.sqlite");
+        let src = dir.join("src.sqlite");
+        write_sqlite(&main, "old");
+        write_sqlite(&src, "new");
+        let bytes = fs::read(&src).unwrap();
+
+        save_db_bytes_to(&main, &bytes).unwrap();
+        assert_eq!(marker_of(&main), "new");
+        assert!(!main.with_extension("sqlite.prev").exists());
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn accepts_a_sealed_at_rest_envelope() {
+        let dir = scratch_dir("dental-save-sealed");
+        let main = dir.join("dental_solutions.sqlite");
+        let mut sealed = b"DENTALDB1".to_vec();
+        sealed.extend_from_slice(&[7u8; 64]);
+
+        save_db_bytes_to(&main, &sealed).unwrap();
+        assert_eq!(fs::read(&main).unwrap(), sealed);
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    /// The saved bytes are the clinic's whole database: the directory that
+    /// holds it must not keep the permissive ACL it inherited.
+    #[cfg(windows)]
+    #[test]
+    fn saving_the_database_restricts_the_directory_acl() {
+        let dir = scratch_dir("dental-save-acl");
+        let main = dir.join("dental_solutions.sqlite");
+
+        save_db_bytes_to(&main, &sealed_envelope()).unwrap();
+
+        let out = std::process::Command::new("icacls")
+            .arg(&dir)
+            .output()
+            .expect("icacls runs on Windows");
+        let text = String::from_utf8_lossy(&out.stdout);
+        assert!(!text.contains("(I)"), "inherited entries remain:\n{text}");
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn saving_the_database_keeps_it_owner_only() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = scratch_dir("dental-save-unix");
+        let main = dir.join("dental_solutions.sqlite");
+
+        save_db_bytes_to(&main, &sealed_envelope()).unwrap();
+
+        assert_eq!(
+            fs::metadata(&dir).unwrap().permissions().mode() & 0o777,
+            0o700
+        );
+        assert_eq!(
+            fs::metadata(&main).unwrap().permissions().mode() & 0o777,
+            0o600
+        );
         let _ = fs::remove_dir_all(&dir);
     }
 
@@ -1937,6 +2434,45 @@ mod tests {
         assert!(!is_valid_version_string(&"1".repeat(33)));
     }
 
+    // --- Local-time stamp ---
+    #[test]
+    fn stamp_zero_pads_every_field() {
+        assert_eq!(format_stamp(2026, 1, 2, 3, 4, 5), "20260102-030405");
+        assert_eq!(format_stamp(999, 12, 31, 23, 59, 59), "09991231-235959");
+    }
+
+    #[test]
+    fn utc_stamp_matches_known_instants() {
+        assert_eq!(utc_stamp_from_secs(0), "19700101-000000");
+        // 2000-02-29T00:00:00Z: the leap-day branch of the civil-date math.
+        assert_eq!(utc_stamp_from_secs(951_782_400), "20000229-000000");
+        assert_eq!(utc_stamp_from_secs(1_700_000_000), "20231114-221320");
+    }
+
+    /// The stamp must follow the operator's wall clock, not UTC: in Pakistan
+    /// (UTC+5) the old implementation showed "staged at" five hours early.
+    /// Compare to the minute, accepting the before/after reading because the
+    /// clock can tick over between the two calls.
+    #[cfg(windows)]
+    #[test]
+    fn stamp_follows_the_local_clock() {
+        use windows::Win32::System::SystemInformation::GetLocalTime;
+        let head = |t: windows::Win32::Foundation::SYSTEMTIME| {
+            format!(
+                "{:04}{:02}{:02}-{:02}{:02}",
+                t.wYear, t.wMonth, t.wDay, t.wHour, t.wMinute
+            )
+        };
+        let before = unsafe { GetLocalTime() };
+        let stamp = chrono_like_stamp();
+        let after = unsafe { GetLocalTime() };
+        let got = &stamp[..13];
+        assert!(
+            got == head(before) || got == head(after),
+            "stamp {stamp} does not match the local clock"
+        );
+    }
+
     // --- SHA256SUMS.txt parser (audit #26) ---
     #[test]
     fn sums_parser_picks_the_setup_exe_entry() {
@@ -1970,6 +2506,17 @@ mod tests {
         assert!(parse_sums_installer_hash("no lines here\n").is_none());
     }
 
+    /// A crafted `expectedChecksum` used to panic the mismatch message:
+    /// `&provided_hex[..12]` slices at byte 12, which can fall inside a
+    /// multibyte UTF-8 character. The length/prefix check does not require hex.
+    #[test]
+    fn short_digest_never_splits_a_multibyte_char() {
+        let hostile = format!("{}é{}", "a".repeat(11), "b".repeat(52));
+        assert_eq!(short_digest(&hostile), format!("{}é", "a".repeat(11)));
+        // Plain ASCII digests keep the familiar 12-char abbreviation.
+        assert_eq!(short_digest("0123456789abcdef"), "0123456789ab");
+    }
+
     // --- Path confinement for the apply/discard paths ---
     #[test]
     fn confined_staged_path_rejects_files_outside_staging_dir() {
@@ -1989,6 +2536,177 @@ mod tests {
 
         let _ = fs::remove_file(&inside);
         let _ = fs::remove_file(&outside);
+    }
+
+    // --- boot cleanup vs an in-flight stage: one lock for the staging dir ---
+
+    /// Writes a receipt for `version` plus the other stage artifacts into `dir`.
+    fn stage_artifacts(dir: &std::path::Path, version: &str) -> (PathBuf, PathBuf, PathBuf) {
+        let receipt = dir.join("stage-receipt.json");
+        let log = dir.join("last-update.log");
+        let installer = dir.join(format!("Dental.Solutions_{version}_x64-setup.exe"));
+        fs::write(
+            &receipt,
+            serde_json::to_string(&build_stage_receipt(
+                version,
+                "sha256:x",
+                1,
+                installer.to_str().unwrap(),
+                "relaunch.exe",
+                "2.45.0",
+            ))
+            .unwrap(),
+        )
+        .unwrap();
+        fs::write(&log, "staged").unwrap();
+        fs::write(&installer, "installer").unwrap();
+        (receipt, log, installer)
+    }
+
+    /// The install landed: the receipt describes the running build, so the
+    /// staged installer, the log and the receipt itself are dead weight.
+    #[test]
+    fn settled_cleanup_removes_the_stage_artifacts() {
+        let dir = scratch_dir("dental-stage-cleanup");
+        let (receipt, log, installer) = stage_artifacts(&dir, "2.46.0");
+
+        assert!(cleanup_staging_dir(&dir, "2.46.0"));
+        assert!(!receipt.exists());
+        assert!(!log.exists());
+        assert!(!installer.exists());
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    /// A receipt for a version that is not the running build means a stage is
+    /// downloaded/in flight: deleting it would strand the update (the UI would
+    /// see "interrupted" even though the installer is on disk).
+    #[test]
+    fn a_pending_stage_is_never_cleaned_up() {
+        let dir = scratch_dir("dental-stage-pending");
+        let (receipt, log, installer) = stage_artifacts(&dir, "2.47.0");
+
+        assert!(!cleanup_staging_dir(&dir, "2.46.0"));
+        assert!(receipt.exists());
+        assert!(log.exists());
+        assert!(installer.exists());
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    /// The read-then-delete in cleanup is exactly the window the stage commit
+    /// can slip through: it reads the settled receipt, the stage writes the
+    /// new one, and cleanup deletes the new one. The staging lock closes it -
+    /// cleanup must defer while a stage holds it.
+    #[test]
+    fn cleanup_defers_to_a_stage_that_holds_the_lock() {
+        let dir = scratch_dir("dental-stage-locked");
+        let (receipt, log, installer) = stage_artifacts(&dir, "2.46.0");
+        let lock = Mutex::new(());
+
+        let held = lock.lock().unwrap();
+        assert!(
+            !cleanup_staging_dir_locked(&dir, "2.46.0", &lock),
+            "cleanup must not run while the stage lock is held"
+        );
+        assert!(receipt.exists() && log.exists() && installer.exists());
+        drop(held);
+
+        assert!(cleanup_staging_dir_locked(&dir, "2.46.0", &lock));
+        assert!(!receipt.exists());
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+
+    #[test]
+    fn the_export_boundary_owns_the_updater_staging_dir() {
+        let roots = protected_export_roots(None, None, None);
+        assert!(
+            roots.contains(&staging_dir()),
+            "staging_dir must be a protected export root, got {roots:?}"
+        );
+    }
+
+    #[test]
+    fn staging_dir_files_are_inside_the_protected_roots() {
+        let dir = staging_dir();
+        fs::create_dir_all(&dir).unwrap();
+        let receipt = dir.join("dental-test-stage-receipt.json");
+        fs::write(&receipt, b"{}").unwrap();
+
+        assert!(is_inside_roots(
+            &protected_export_roots(None, None, None),
+            &receipt
+        ));
+        let _ = fs::remove_file(&receipt);
+    }
+
+    #[test]
+    fn an_ordinary_export_destination_is_outside_the_protected_roots() {
+        let dir = scratch_dir("dental-export-target");
+        let target = dir.join("report.csv");
+        assert!(!is_inside_roots(
+            &protected_export_roots(None, None, None),
+            &target
+        ));
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    // --- update apply: no downgrade, no exit with an unsaved database ---
+
+    #[test]
+    fn apply_refuses_a_receipt_that_is_not_newer_than_the_running_build() {
+        assert!(ensure_version_is_newer("2.47.0", "2.46.0").is_ok());
+        assert!(ensure_version_is_newer("2.46.0", "2.46.0").is_err());
+        assert!(ensure_version_is_newer("2.45.0", "2.46.0").is_err());
+        // Unparseable versions fall through: the SHA256SUMS chain still holds.
+        assert!(ensure_version_is_newer("not-a-version", "2.46.0").is_ok());
+    }
+
+    #[test]
+    fn apply_is_aborted_when_the_last_database_save_failed() {
+        assert!(update_may_exit(Some(false)).is_err());
+        assert!(update_may_exit(Some(true)).is_ok());
+        // Nothing saved this session: flushNow() had nothing to flush.
+        assert!(update_may_exit(None).is_ok());
+    }
+
+    // --- backup rotation names: only the files db_backup_file writes ---
+
+    #[test]
+    fn rotation_backup_names_accept_the_scheduler_stamp() {
+        assert!(is_rotation_backup_name(
+            "dental_solutions.sqlite.20261207-120000.bak",
+            "dental_solutions"
+        ));
+    }
+
+    /// The updater's safety copy lives beside the database with the same
+    /// prefix. A prefix-only check let the webview delete it right before an
+    /// update needed it.
+    #[test]
+    fn rotation_backup_names_reject_the_pre_update_safety_backup() {
+        assert!(!is_rotation_backup_name(
+            "dental_solutions.sqlite.pre-update-2.46.0-20261207-120000.bak",
+            "dental_solutions"
+        ));
+    }
+
+    #[test]
+    fn rotation_backup_names_reject_foreign_and_malformed_names() {
+        for name in [
+            "other.bak",
+            "dental_solutions.sqlite.bak",              // no stamp
+            "dental_solutions.sqlite.2026120-120000.bak", // short date
+            "dental_solutions.sqlite.20261207-12000a.bak", // non-digit
+            "dental_solutions.sqlite.20261207-120000.bak.tmp",
+            "dental_solutions.sqlite.20261207-120000.BAK",
+            "..\\x.bak",
+            "x.bak/",
+        ] {
+            assert!(
+                !is_rotation_backup_name(name, "dental_solutions"),
+                "{name} must not be treated as a rotation backup"
+            );
+        }
     }
 
     #[cfg(windows)]

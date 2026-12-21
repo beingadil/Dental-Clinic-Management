@@ -23,6 +23,7 @@
  */
 import React, { useMemo, useState } from 'react';
 import { useApp } from '../../context/AppContext';
+import { can, deniedTooltip } from '../../services/permissions';
 import { GlassSelect } from '../common/ui/GlassSelect';
 import {
   QC_REASON_CODES,
@@ -53,6 +54,11 @@ export const CaseQcPanel: React.FC<CaseQcPanelProps> = ({ caseId, caseNumber, lo
   const { qcInspections, getQcState, recordQcCase, user } = useApp();
 
   const state = getQcState(caseId);
+
+  /* A QC row is append-only, so the composer is a write surface: it needs
+     `case:edit`, the same permission `recordQcCase` and `updateCase` enforce.
+     The history below stays readable for a read-only role. */
+  const mayRecord = !!user && can(user, 'case:edit');
 
   /* `effectiveQcEvents` is the domain's own filter: it drops events that a later
      correction superseded. Reading the raw array here would show a failed
@@ -245,7 +251,7 @@ export const CaseQcPanel: React.FC<CaseQcPanelProps> = ({ caseId, caseNumber, lo
                         {e.inspector} · {e.created_at}
                       </p>
                     </div>
-                    {!locked && (
+                    {!locked && mayRecord && (
                       <button
                         type="button"
                         onClick={() => startCorrection(e)}
@@ -266,6 +272,12 @@ export const CaseQcPanel: React.FC<CaseQcPanelProps> = ({ caseId, caseNumber, lo
             <p className="flex items-center gap-1.5 text-[11px] text-slate-500">
               <AlertTriangle className="w-3.5 h-3.5" />
               This case is closed, so no further inspection can be recorded.
+            </p>
+          ) : !mayRecord ? (
+            <p className="flex items-center gap-1.5 text-[11px] text-slate-500">
+              <AlertTriangle className="w-3.5 h-3.5" />
+              {deniedTooltip}: your role can read the QC log but cannot record an
+              inspection.
             </p>
           ) : (
             <form onSubmit={submit} className="space-y-3 pt-1">

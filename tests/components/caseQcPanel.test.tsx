@@ -21,6 +21,13 @@ import type { QcInspection, QcReceipt } from '../../src/types';
 const recordQcCase = vi.fn<(...args: any[]) => QcReceipt>();
 const getQcState = vi.fn<(...args: any[]) => any>();
 
+/* Mutable so a test can hand the panel a read-only role. The default holds
+   `case:edit`, the permission the composer actually requires. */
+let currentUser: { name: string; permissions: string[] } = {
+  name: 'Nadia Sheikh',
+  permissions: ['case:edit'],
+};
+
 const EMPTY_STATE = {
   case_id: 'case-1',
   inspection_no: 0,
@@ -36,7 +43,7 @@ vi.mock('../../src/context/AppContext', () => ({
     qcInspections,
     getQcState,
     recordQcCase,
-    user: { name: 'Nadia Sheikh' },
+    user: currentUser,
   }),
 }));
 
@@ -64,6 +71,7 @@ const inspection = (over: Partial<QcInspection> = {}): QcInspection =>
 beforeEach(() => {
   cleanup();
   qcInspections = [];
+  currentUser = { name: 'Nadia Sheikh', permissions: ['case:edit'] };
   recordQcCase.mockReset();
   getQcState.mockReset();
   getQcState.mockReturnValue(EMPTY_STATE);
@@ -155,5 +163,21 @@ describe('CaseQcPanel', () => {
     openPanel();
     expect(screen.getByText(/closed, so no further inspection/i)).toBeTruthy();
     expect(screen.queryByRole('button', { name: /^record inspection$/i })).toBeNull();
+  });
+
+  it('hides the composer and the amend action for a role that cannot edit cases', () => {
+    // A QC row is append-only: a read-only role must not be able to mint one.
+    // The panel is one of three layers (UI + recordQcCase guard + audit).
+    currentUser = { name: 'Audit Checker', permissions: [] };
+    qcInspections = [inspection()];
+    getQcState.mockReturnValue({ ...EMPTY_STATE, inspection_no: 1, passed: true, first_pass: true });
+    render(<CaseQcPanel caseId="case-1" />);
+    openPanel();
+
+    expect(screen.getByText(/insufficient permission/i)).toBeTruthy();
+    expect(screen.queryByRole('button', { name: /^record inspection$/i })).toBeNull();
+    expect(screen.queryByRole('button', { name: /amend/i })).toBeNull();
+    // The history stays readable - only the writes disappear.
+    expect(screen.getByText(/inspection #1/i)).toBeTruthy();
   });
 });

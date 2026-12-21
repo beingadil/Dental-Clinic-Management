@@ -68,11 +68,10 @@ const REGISTRY_TOOL_IDS = [
  * WriteCommand kinds the shell must branch on. Every kind listed here also
  * needs a member in the WriteCommand union (see tests below).
  *
- * Note on 'advance': the shell handles the advance-deposit confirmation in an
- * `else` branch of the `pending.kind === 'payment'` block (it calls
- * recordAdvanceDepositV2), so there is deliberately no literal
- * `kind === 'advance'` comparison. The assertion below checks that fallback
- * branch instead of a strict equality.
+ * Note on 'advance': the advance-deposit confirmation is an explicit
+ * `kind === 'advance'` branch. It used to be the catch-all `else` after the
+ * payment branch, which posted an advance deposit for any unknown kind
+ * (J-18) — a money write must never have that default.
  */
 const SHELL_BRANCH_KINDS = [
   'createClinic',
@@ -144,12 +143,12 @@ describe('VoiceShell write execution', () => {
     const missing: string[] = [];
     for (const kind of SHELL_BRANCH_KINDS) {
       if (kind === 'advance') {
-        // 'advance' is the else-branch of the payment block: it calls
-        // recordAdvanceDepositV2 when kind === 'payment' is not the case.
+        // An explicit branch: the advance deposit must never be the default
+        // for an unknown kind.
         const hasAdvanceBranch =
-          shell.includes("kind === 'payment'")
+          shell.includes("else if (cmd.kind === 'advance')")
           && /recordAdvanceDepositV2/.test(shell);
-        if (!hasAdvanceBranch) missing.push('advance (expected an advance-deposit branch calling recordAdvanceDepositV2)');
+        if (!hasAdvanceBranch) missing.push('advance (expected `else if (cmd.kind === \'advance\')` calling recordAdvanceDepositV2)');
         continue;
       }
       if (!shell.includes(`kind === '${kind}'`)) {
@@ -159,6 +158,35 @@ describe('VoiceShell write execution', () => {
     expect(
       missing,
       `VoiceShell.tsx is missing a write branch for kind(s): ${missing.join(', ')}`,
+    ).toEqual([]);
+  });
+
+  it('never treats an unsupported kind as an advance deposit', () => {
+    const start = shell.indexOf('const executeWrite');
+    const end = shell.indexOf('const listen');
+    expect(start, 'executeWrite is defined in VoiceShell').toBeGreaterThan(-1);
+    expect(end, 'listen follows executeWrite').toBeGreaterThan(start);
+    const block = shell.slice(start, end);
+    // The advance branch is explicit...
+    expect(block).toMatch(/else if \(cmd\.kind === 'advance'\)/);
+    // ...so an unknown kind cannot reach recordAdvanceDepositV2...
+    expect(block).not.toMatch(/\}\s*else\s*\{\s*const result = recordAdvanceDepositV2/);
+    // ...and executeWrite refuses it instead of returning a fake success.
+    expect(block).toMatch(/return failed\(['"]Unsupported command/);
+  });
+
+  it('names every WriteCommand union member somewhere in executeWrite', () => {
+    const ifaceStart = write.indexOf('export interface WriteCommand');
+    const unionMatch = ifaceStart === -1 ? null : write.slice(ifaceStart).match(/kind:\s*([^;]+);/);
+    const kinds = unionMatch ? [...unionMatch[1].matchAll(/'([^']+)'/g)].map((m) => m[1]) : [];
+    expect(kinds.length, 'WriteCommand union members are readable').toBeGreaterThan(0);
+    const start = shell.indexOf('const executeWrite');
+    const end = shell.indexOf('const listen');
+    const block = shell.slice(start, end);
+    const missing = kinds.filter((kind) => !block.includes(`'${kind}'`));
+    expect(
+      missing,
+      `executeWrite has no branch naming kind(s): ${missing.join(', ')}`,
     ).toEqual([]);
   });
 

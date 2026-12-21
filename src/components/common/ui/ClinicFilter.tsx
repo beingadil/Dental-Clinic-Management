@@ -1,4 +1,4 @@
-import React, { useEffect, useMemo, useRef, useState } from 'react';
+import React, { useEffect, useId, useMemo, useRef, useState } from 'react';
 import { Building2, Check, ChevronDown, Search, X } from 'lucide-react';
 import type { DentalLab } from '../../../types';
 import { formatDoctorName } from '../../../utils/doctorName';
@@ -61,8 +61,12 @@ export const ClinicFilter: React.FC<ClinicFilterProps> = ({
 }) => {
   const [open, setOpen] = useState(false);
   const [query, setQuery] = useState('');
+  /* Highlighted option, mirrored by aria-activedescendant (SHELL-19). */
+  const [active, setActive] = useState(0);
   const wrapRef = useRef<HTMLDivElement>(null);
   const inputRef = useRef<HTMLInputElement>(null);
+  const listId = useId();
+  const optionId = (index: number) => `${listId}-opt-${index}`;
   const t = TONES[tone];
 
   useEffect(() => {
@@ -103,6 +107,28 @@ export const ClinicFilter: React.FC<ClinicFilterProps> = ({
     );
   };
 
+  const openPanel = () => {
+    setOpen((v) => !v);
+    setActive(0);
+    requestAnimationFrame(() => inputRef.current?.focus());
+  };
+
+  const onFilterKeyDown = (e: React.KeyboardEvent<HTMLInputElement>) => {
+    if (e.key === 'ArrowDown') {
+      e.preventDefault();
+      setActive((a) => Math.min(filtered.length - 1, a + 1));
+    } else if (e.key === 'ArrowUp') {
+      e.preventDefault();
+      setActive((a) => Math.max(0, a - 1));
+    } else if (e.key === 'Enter') {
+      e.preventDefault();
+      if (filtered[active]) toggle(filtered[active].id);
+    } else if (e.key === 'Escape') {
+      e.preventDefault();
+      setOpen(false);
+    }
+  };
+
   const triggerText = (() => {
     if (selected.length === 0) return placeholder;
     if (allChosen) return `All ${clinics.length} clinics`;
@@ -119,17 +145,14 @@ export const ClinicFilter: React.FC<ClinicFilterProps> = ({
         role="combobox"
         aria-expanded={open}
         aria-haspopup="listbox"
+        aria-controls={open ? listId : undefined}
         aria-label="Filter by dental clinic"
         tabIndex={0}
-        onClick={() => {
-          setOpen((v) => !v);
-          requestAnimationFrame(() => inputRef.current?.focus());
-        }}
+        onClick={openPanel}
         onKeyDown={(e) => {
           if (e.key === 'Enter' || e.key === ' ') {
             e.preventDefault();
-            setOpen((v) => !v);
-            requestAnimationFrame(() => inputRef.current?.focus());
+            openPanel();
           }
         }}
         className={`w-full border rounded-xl flex items-center justify-between gap-2 cursor-pointer transition-all p-2.5 ${
@@ -158,7 +181,10 @@ export const ClinicFilter: React.FC<ClinicFilterProps> = ({
                 ref={inputRef}
                 type="text"
                 value={query}
-                onChange={(e) => setQuery(e.target.value)}
+                onChange={(e) => { setQuery(e.target.value); setActive(0); }}
+                onKeyDown={onFilterKeyDown}
+                aria-controls={listId}
+                aria-activedescendant={filtered[active] ? optionId(active) : undefined}
                 placeholder="Type to filter clinics…"
                 aria-label="Filter clinics"
                 className={`w-full pl-8 pr-3 py-1.5 text-xs bg-slate-50 border border-slate-200 rounded-lg focus:outline-none ${t.filterFocus}`}
@@ -188,18 +214,21 @@ export const ClinicFilter: React.FC<ClinicFilterProps> = ({
             </span>
           </div>
 
-          <div role="listbox" aria-multiselectable="true" className="max-h-64 overflow-y-auto space-y-0.5">
+          <div id={listId} role="listbox" aria-multiselectable="true" className="max-h-64 overflow-y-auto space-y-0.5">
             {filtered.length === 0 ? (
               <div className="p-4 text-center text-xs text-slate-500">{emptyLabel(query)}</div>
             ) : (
-              filtered.map((clinic) => {
+              filtered.map((clinic, index) => {
                 const isSelected = chosen.has(clinic.id);
                 return (
                   <button
                     key={clinic.id}
+                    id={optionId(index)}
                     type="button"
                     role="option"
                     aria-selected={isSelected}
+                    data-active={index === active}
+                    onMouseEnter={() => setActive(index)}
                     onClick={() => toggle(clinic.id)}
                     className={`w-full text-left p-2 rounded-lg text-xs transition-colors flex items-start gap-2.5 ${
                       isSelected ? 'bg-slate-50' : 'hover:bg-slate-50 text-slate-800'

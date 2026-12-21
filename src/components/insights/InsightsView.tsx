@@ -30,7 +30,7 @@ import './insight.css';
  * the board instead of a second set of dead icons.
  */
 export const InsightsView: React.FC = () => {
-  const { cases, invoices, labs, caseTypes } = useApp();
+  const { cases, invoices, allPayments, labs, caseTypes } = useApp();
   const [fromDate, setFromDate] = useState<string>(() => {
     const d = new Date();
     return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-01`;
@@ -70,12 +70,13 @@ export const InsightsView: React.FC = () => {
     const dates = [
       ...invoices.map((invoice) => (invoice as unknown as { invoice_date?: string }).invoice_date || invoice.created_at),
       ...cases.map((item) => item.created_at),
+      ...allPayments.map((payment) => payment.payment_date),
     ]
       .filter(Boolean)
       .sort();
     const last = dates[dates.length - 1];
     return last ? last.slice(0, 7) : null;
-  }, [invoices, cases]);
+  }, [invoices, cases, allPayments]);
 
   const fallbackRange = useMemo(() => {
     if (!latestActiveMonth) return null;
@@ -88,17 +89,17 @@ export const InsightsView: React.FC = () => {
      empty board builds the fallback snapshot once instead of building the
      chosen window and then the fallback. */
   const boardIsEmpty = useMemo(
-    () => isInsightsPeriodEmpty({ cases, invoices }, { from: fromDate, to: toDate }, filters),
-    [cases, invoices, fromDate, toDate, filters],
+    () => isInsightsPeriodEmpty({ cases, invoices, payments: allPayments }, { from: fromDate, to: toDate }, filters),
+    [cases, invoices, allPayments, fromDate, toDate, filters],
   );
   const usingFallback = boardIsEmpty && !rangeTouched && fallbackRange !== null;
 
   const metrics = useMemo(
     () =>
       usingFallback && fallbackRange
-        ? buildInsightsSnapshot({ cases, invoices, labs, caseTypes }, fallbackRange, filters)
-        : buildInsightsSnapshot({ cases, invoices, labs, caseTypes }, { from: fromDate, to: toDate }, filters),
-    [usingFallback, fallbackRange, cases, invoices, labs, caseTypes, fromDate, toDate, filters],
+        ? buildInsightsSnapshot({ cases, invoices, labs, caseTypes, payments: allPayments }, fallbackRange, filters)
+        : buildInsightsSnapshot({ cases, invoices, labs, caseTypes, payments: allPayments }, { from: fromDate, to: toDate }, filters),
+    [usingFallback, fallbackRange, cases, invoices, allPayments, labs, caseTypes, fromDate, toDate, filters],
   );
 
   const inScopeInvoices = useMemo(() => {

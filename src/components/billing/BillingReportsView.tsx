@@ -47,6 +47,7 @@ import {
   OWNER_PERSON_ID,
   OWNER_PERSON_NAME,
 } from '../../services/ownership';
+import { commissionPreview } from '../../services/commission';
 
 interface BillingReportsViewProps {
   onPrintInvoice: (invoice: Invoice) => void;
@@ -782,27 +783,31 @@ export const BillingReportsView: React.FC<BillingReportsViewProps> = ({
             {personFilter !== 'all' && displayedBlocks.length > 0 && (() => {
               const owner = isOwnerPersonId(personFilter);
               const p = owner ? null : persons.find((x) => x.id === personFilter);
-              const billed = displayedBlocks.reduce(
-                (s, b) => s + b.rows.reduce((rs, r) => rs + (r.billed || 0), 0),
-                0
+              const rows = displayedBlocks.reduce<MonthlyClinicRow[]>(
+                (acc, b) => acc.concat(b.rows),
+                [],
               );
+              const billed = rows.reduce((s, r) => s + (r.billed || 0), 0);
+              const collected = rows.reduce((s, r) => s + (r.collected || 0), 0);
               /* The owner earns nothing: it is the practice, not a payee. Its
                  clinics may still carry a per-clinic override from an earlier
                  partner, and reading that as the owner's commission would pay
-                 a share to nobody. */
+                 a share to nobody.
+
+                 Commission follows CASH COLLECTED, the basis the payout
+                 statement pays on. Multiplying the billed value printed a
+                 banner several times the amount a partner would receive
+                 (BILL-11) - the same profit-sharing rule, two numbers. */
               const commission =
                 owner
                   ? 0
                   : p?.rateScope === 'person'
-                    ? Math.round((billed * (p?.commissionRate || 0)) / 100)
-                    : displayedBlocks.reduce(
-                        (s, b) =>
-                          s +
-                          b.rows.reduce((rs, r) => {
-                            const rate = assignments[r.lab_id]?.rateOverride ?? 0;
-                            return rs + Math.round(((r.billed || 0) * rate) / 100);
-                          }, 0),
-                        0
+                    ? commissionPreview([{ collected, rate: p?.commissionRate || 0 }])
+                    : commissionPreview(
+                        rows.map((r) => ({
+                          collected: r.collected || 0,
+                          rate: assignments[r.lab_id]?.rateOverride ?? 0,
+                        })),
                       );
               return (
                 <div className="rounded-xl border border-indigo-200 bg-indigo-50/60 px-5 py-3 flex items-center justify-between">
@@ -812,7 +817,7 @@ export const BillingReportsView: React.FC<BillingReportsViewProps> = ({
                       : `${p?.name} — commission (${p?.commissionRate}%${p?.rateScope === 'clinic' ? ' per clinic' : ''})`}
                   </div>
                   <div className="text-sm font-bold text-indigo-700">
-                    Billed {formatPKR(billed)} · Commission {formatPKR(commission)}
+                    Billed {formatPKR(billed)} · Received {formatPKR(collected)} · Commission {formatPKR(commission)}
                   </div>
                 </div>
               );

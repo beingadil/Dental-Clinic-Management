@@ -111,6 +111,70 @@ export const businessDayFor = (
   return /^\d{4}-\d{2}-\d{2}$/.test(day) ? day : fallback;
 };
 
+/**
+ * One comparable instant for every stored business date.
+ *
+ * Stored values come in two shapes: a local wall-clock stamp
+ * `YYYY-MM-DD HH:mm` (`created_at`, audit `timestamp`) and a bare local day
+ * `YYYY-MM-DD` (`payment_date`, adjustment `date`). `new Date('2026-10-05')`
+ * reads a bare day as UTC midnight, which in PKT is 05:00 local - five hours
+ * before a same-day `10:00` stamp - so a payment could sort BEFORE the invoice
+ * it settles and print a negative running balance.
+ *
+ * Both shapes are read on the operator's local clock here, and a bare day is
+ * placed at the CLOSE of its day: it names a posting day, not an instant, and
+ * a posting dated that day must never undercut a timed event of the same day.
+ * Values that carry an explicit zone (`Z`, `+05:00`) are already instants and
+ * are parsed as such. Unparseable values return NaN; the caller decides the
+ * fallback.
+ */
+export const businessTimestamp = (value?: string | null): number => {
+  const text = String(value ?? '').trim();
+  if (!text) return NaN;
+  const match = text.match(
+    /^(\d{4})-(\d{2})-(\d{2})(?:[ T](\d{2}):(\d{2})(?::(\d{2})(?:\.\d+)?)?)?(Z|[+-]\d{2}:?\d{2})?$/,
+  );
+  if (!match) {
+    // Legacy shapes ("2026/10/05", RFC strings): keep the old Date reading
+    // rather than dropping a row on a format we no longer write.
+    const parsed = Date.parse(text);
+    return Number.isNaN(parsed) ? NaN : parsed;
+  }
+  const [, y, m, d, hh, mm, ss, zone] = match;
+  const year = Number(y);
+  const month = Number(m) - 1;
+  const day = Number(d);
+  if (month < 0 || month > 11 || day < 1 || day > 31) return NaN;
+  if (hh !== undefined && (Number(hh) > 23 || Number(mm) > 59 || Number(ss ?? 0) > 59)) return NaN;
+  // An explicit zone is an instant; Date.parse reads it exactly.
+  if (zone) return Date.parse(text);
+  if (hh === undefined) return new Date(year, month, day, 23, 59, 0, 0).getTime();
+  return new Date(year, month, day, Number(hh), Number(mm), Number(ss ?? 0)).getTime();
+};
+
+/**
+ * One stored timestamp in the canonical business format `YYYY-MM-DD HH:mm`.
+ *
+ * Values written before DATA-14 mixed this local wall-clock stamp with
+ * `new Date().toISOString()` output in the same columns. Both name an instant,
+ * but the ISO text sorts before every local stamp of the same day (space < T)
+ * and its date part is a UTC day. This renders either shape on the operator's
+ * local clock, so a column can be ordered and day-filtered as text. A value
+ * that is already local passes through unchanged.
+ */
+export const normalizeTimestamp = (value?: string | null): string => {
+  const text = String(value ?? '').trim();
+  if (!text) return '';
+  // No T, Z or numeric offset: already a local wall-clock stamp or a bare day.
+  if (!/T|Z|[+-]\d{2}:?\d{2}$/i.test(text)) return text;
+  const parsed = businessTimestamp(text);
+  if (Number.isNaN(parsed)) return text;
+  const d = new Date(parsed);
+  const hours = String(d.getHours()).padStart(2, '0');
+  const minutes = String(d.getMinutes()).padStart(2, '0');
+  return `${getDateStr(d)} ${hours}:${minutes}`;
+};
+
 export const daysDiff = (targetDateStr: string, baseDateStr = getTodayStr()): number => {
   try {
     const t = new Date(targetDateStr.split('T')[0]).getTime();

@@ -51,12 +51,34 @@ const WINANSI_MAP: Record<string, number> = {
 };
 
 /** WinAnsiEncoding escape for a raw JS string (\\, (), mapped quotes/dashes →
- *  octal, anything unmappable → '?'). Output is pure ASCII. */
+ *  octal, anything unmappable → '?'). Output is pure ASCII.
+ *
+ *  `?` is a documented limitation, not a fix: no Unicode font is embedded, so
+ *  scripts outside WinAnsi (Urdu, Arabic, CJK) cannot be drawn. Callers can
+ *  ask `hasUnencodableText` first, and `assemblePdf` prints a visible note on
+ *  the page so a reader is never shown a silent `?` run as if it were a name. */
 const esc = (s: string) => String(s ?? '').replace(/[\\()]/g, (c) => `\\${c}`)
   .replace(/[\u0080-\uFFFF]/g, (c) => {
     const cp = WINANSI_MAP[c] ?? (c.charCodeAt(0) <= 0xff ? c.charCodeAt(0) : null);
     return cp === null ? '?' : '\\' + cp.toString(8).padStart(3, '0');
   });
+
+/**
+ * True when `s` carries characters the WinAnsi writer cannot represent.
+ *
+ * A PDF built from such text prints `?` where the name was. Until a subsetted
+ * Unicode font is embedded, callers can use this to route the document through
+ * the HTML print path (or warn the operator) instead of silently shipping a
+ * statement that cannot identify its clinic.
+ */
+export function hasUnencodableText(s: string): boolean {
+  return [...String(s ?? '')].some((c) => {
+    const code = c.codePointAt(0) as number;
+    if (code < 0x80) return false;
+    if (WINANSI_MAP[c] !== undefined) return false;
+    return code > 0xff;
+  });
+}
 
 /* ---------- PDF object assembly ---------- */
 
@@ -197,6 +219,31 @@ const byteLength = (s: string): number => new TextEncoder().encode(s).length;
  */
 export function assemblePdf(pages: PageSpec[], meta?: PdfDocumentMeta): PdfBuildResult {
   if (pages.length === 0) pages = [{ ops: [], geo: GEOS['a4-portrait'] }];
+
+  /* Helvetica + WinAnsi cannot draw every script. The writer already turns
+     what it cannot encode into '?', but silently: a clinic named in Urdu
+     printed as `?????`, indistinguishable from another. Until a Unicode font
+     is embedded, say on the paper that something was lost. */
+  if (pages.some((p) => p.ops.some((op) => op.kind === 'text' && hasUnencodableText(op.text)))) {
+    const [first, ...rest] = pages;
+    pages = [
+      {
+        ...first,
+        ops: [
+          ...first.ops,
+          {
+            kind: 'text',
+            x: first.geo.MARGIN,
+            y: 18,
+            size: 6,
+            grey: 0.45,
+            text: 'Note: some characters could not be printed (the PDF font only covers Latin text).',
+          },
+        ],
+      },
+      ...rest,
+    ];
+  }
 
   const objects: string[] = [];
   const push = (body: string) => { objects.push(body); return objects.length; };
@@ -392,7 +439,7 @@ const fitShrink = (s: string, maxW: number, size: number): { text: string; size:
  * keeping each fact intact. This yields a clean 2–3 line arrangement with no
  * clinical or financial detail lost — every part of the source is preserved.
  */
-function formatNarrationLines(narration: string, maxW: number, size: number): string[] {
+export function formatNarrationLines(narration: string, maxW: number, size: number): string[] {
   const parts = String(narration || '')
     .split('\u2022')
     .map((p) => p.trim())
@@ -408,7 +455,15 @@ function formatNarrationLines(narration: string, maxW: number, size: number): st
     } else {
       if (cur) lines.push(cur);
       // A single fact wider than the column is wrapped on its own lines.
-      cur = textW(fact, size) <= maxW ? fact : wrapText(fact, maxW, size).pop() || '';
+      if (textW(fact, size) <= maxW) {
+        cur = fact;
+      } else {
+        // Keep EVERY wrapped line, not just the last: dropping the earlier
+        // ones removed the start of the fact (often the patient/case identity).
+        const parts = wrapText(fact, maxW, size);
+        lines.push(...parts.slice(0, -1));
+        cur = parts[parts.length - 1] || '';
+      }
     }
   }
   if (cur) lines.push(cur);
@@ -1311,11 +1366,15 @@ function drawRow(
     const size = cell.size ?? 6.5;
     if (cell.lines && cell.lines.length) {
       cell.lines.forEach((line, li) => {
+        const baseline = y - li * LINE_H;
+        /* Last line of defence: never print into the footer. The packer
+           splits an oversized row so this should never trigger. */
+        if (baseline < g.CONTENT_BOTTOM) return;
         const fit = fitShrink(line, col.w - 4, size);
         ops.push({
           kind: 'text',
           x: col.align === 'right' ? X[col.key] + col.w - textW(fit.text, fit.size) - 2 : X[col.key] + 2,
-          y: y - li * LINE_H,
+          y: baseline,
           size: fit.size,
           bold: cell.bold,
           grey: cell.grey,
@@ -1339,6 +1398,42 @@ function drawRow(
 }
 
 /**
+ * Split a row taller than one page into continuation rows.
+ *
+ * A wrapped narration cell can outgrow the page box (an imported note, a very
+ * long description). The packer used to push such a row onto an empty page
+ * regardless and drawRow printed every line past the MediaBox: the document
+ * looked complete while the text below the fold was gone. The row is cut on
+ * its wrapped LINES instead - each chunk fits the page, and cells that do not
+ * wrap print once, on the first chunk.
+ */
+function splitOversizedRow(row: TableRow, maxH: number): TableRow[] {
+  const h = row.height ?? ROW_H;
+  if (h <= maxH) return [row];
+  const maxLines = Math.max(1, ...row.cells.map((c) => c.lines?.length ?? 1));
+  if (maxLines <= 1) return [row];
+  // This row's own measure: everything beyond the first line is shared per line.
+  const perLine = Math.max(LINE_H, (h - 6) / maxLines);
+  const fits = Math.max(1, Math.floor((maxH - 6) / perLine));
+  const out: TableRow[] = [];
+  for (let start = 0; start < maxLines; start += fits) {
+    const end = Math.min(maxLines, start + fits);
+    out.push({
+      ...row,
+      cells: row.cells.map((c) => {
+        if (!c.lines) return start === 0 ? c : { ...c, text: '' };
+        return { ...c, lines: c.lines.slice(start, end) };
+      }),
+      height: Math.min(h, (end - start) * perLine + 6),
+      // The money belongs to the row once, not to every continuation chunk.
+      debit: start === 0 ? row.debit : undefined,
+      credit: start === 0 ? row.credit : undefined,
+    });
+  }
+  return out;
+}
+
+/**
  * Render a document made of table sections.
  *
  * `drawPageHeader` runs on every page; `drawPageFooter` runs once the page
@@ -1358,15 +1453,18 @@ function renderTableSections(
     const { cols, X } = layoutCols(g, section.cols);
 
     /* Pack rows into pages purely by MEASURED HEIGHT — fill each page to the
-       footer before breaking. A row is never split and a page never runs into
-       the footer. (The old even row-count split used the TALLEST row to pick a
-       uniform count, so pages with short rows ended ~40% empty — the wasted
-       space seen in multi-page ledgers.) */
+       footer before breaking. A page never runs into the footer. (The old even
+       row-count split used the TALLEST row to pick a uniform count, so pages
+       with short rows ended ~40% empty — the wasted space seen in multi-page
+       ledgers.) A row taller than a page is split into continuation chunks
+       first, leaving room for the totals band on the last page. */
     const nextTop = section.continuationTop ?? section.top;
+    const pageRoom = Math.max(ROW_H, section.top - section.bottom);
+    const rowRoom = Math.max(ROW_H, pageRoom - (section.totals ? 112 : 0));
     const chunks: TableRow[][] = [];
     let current: TableRow[] = [];
     let y = section.top;
-    for (const row of section.rows) {
+    for (const row of section.rows.flatMap((r) => splitOversizedRow(r, rowRoom))) {
       const need = (row.height ?? ROW_H) + ROW_GAP;
       if (y - need < section.bottom && current.length) {
         chunks.push(current);

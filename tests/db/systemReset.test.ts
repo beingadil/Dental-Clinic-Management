@@ -5,6 +5,7 @@ import { getDatabase, setDatabase } from '../../src/db/core';
 import { syncCollectionsToDb, getLastSyncError, type SyncCollections } from '../../src/db/syncCore';
 import { runIntegrityCheck } from '../../src/db/integrityCheck';
 import { WIPE_EXPLICIT_TABLES } from '../../src/context/hooks/useAuthDomain';
+import { auditRepo } from '../../src/db/repos';
 import { seedDatabase } from '../../src/db/seeds';
 import { INITIAL_CASE_TYPES } from '../../src/data/initialData';
 
@@ -240,8 +241,10 @@ describe('system reset on a populated database', () => {
         try { tx.run(`DELETE FROM ${table}`); } catch { /* absent in this profile */ }
       }
       /* A factory reset is the one deliberate exception to the merge: audit
-         history is wiped with everything else so the books start clean. */
-      try { tx.run('DELETE FROM audit_events'); } catch { /* absent in this profile */ }
+         history is wiped with everything else so the books start clean. The
+         table is append-only at the database level, so this goes through the
+         privileged purge (which re-arms the guard), exactly like wipeAllData. */
+      auditRepo.clear();
     });
     syncNow(emptyCollections());
 

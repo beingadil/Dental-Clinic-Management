@@ -1,9 +1,12 @@
 import React, { useEffect, useRef, useState } from 'react';
+import { createPortal } from 'react-dom';
 import { useApp } from '../../context/AppContext';
 import { verifyPassword } from '../../db/crypto';
 import { usersRepo, auditRepo } from '../../db/repos';
 import { backoffStore, backoffWaitMs, recordAttempt } from '../../context/hooks/loginBackoff';
 import { ensureUserKey, lockAtRest, unlockAtRest } from '../../db/atRestSession';
+import { useDialogBehavior } from './ui/useDialogBehavior';
+import { cancelSpeech } from '../../services/voiceUtterance';
 
 /** Idle window before the lock screen appears. */
 const IDLE_MS = 15 * 60 * 1000;
@@ -57,6 +60,36 @@ export const LockScreen: React.FC = () => {
   const [blockedUntil, setBlockedUntil] = useState(0);
   const [, setTick] = useState(0);
   const timerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const dialogRef = useRef<HTMLFormElement>(null);
+  const isLocked = !!user && locked;
+
+  /* The shell behind the lock must be unreachable, not just painted over:
+     `inert` removes it from the tab order and hit testing, `aria-hidden`
+     from the screen-reader cursor. The lock is portaled to <body>, outside
+     #root, so it is not part of the hidden subtree. Speech output is
+     cancelled as the lock engages; pausing the always-on mic belongs to
+     VoiceShell, which this overlay does not own.
+
+     Declared BEFORE the dialog hook so its cleanup (lifting inert) runs
+     before the hook's cleanup restores focus into the shell on unlock. */
+  useEffect(() => {
+    if (!isLocked) return;
+    cancelSpeech();
+    const root = document.getElementById('root');
+    if (!root) return;
+    root.setAttribute('inert', '');
+    root.setAttribute('aria-hidden', 'true');
+    return () => {
+      root.removeAttribute('inert');
+      root.removeAttribute('aria-hidden');
+    };
+  }, [isLocked]);
+
+  /* Modal behaviour while the lock is up: focus moves in, Tab cycles inside
+     the form, and Escape is deliberately left unwired - there is nothing to
+     close, the password is the only way out. Registering in the shared
+     dialog stack also means no dialog underneath reacts to keys any more. */
+  useDialogBehavior(dialogRef, isLocked);
 
   // Idle detection — only while signed in and unlocked.
   useEffect(() => {
@@ -175,14 +208,18 @@ export const LockScreen: React.FC = () => {
     }
   };
 
-  return (
-    <div className="fixed inset-0 z-[100] flex items-center justify-center bg-slate-900/80 backdrop-blur-sm p-4">
+  return createPortal(
+    <div className="fixed inset-0 z-[10000] flex items-center justify-center bg-slate-900/80 backdrop-blur-sm p-4">
       <form
+        ref={dialogRef}
+        role="dialog"
+        aria-modal="true"
+        aria-labelledby="lock-screen-title"
         onSubmit={handleUnlock}
         className="w-full max-w-sm bg-white rounded-2xl border border-slate-200 shadow-2xl p-6 space-y-4"
       >
         <div className="text-center">
-          <h2 className="text-base font-bold text-slate-900">Session locked</h2>
+          <h2 id="lock-screen-title" className="text-base font-bold text-slate-900">Session locked</h2>
           <p className="text-xs text-slate-500 mt-1">
             Inactivity timeout reached. Enter your password to resume.
           </p>
@@ -209,6 +246,7 @@ export const LockScreen: React.FC = () => {
           {checking ? 'Checking…' : waitSec > 0 ? `Locked (${waitSec}s)` : 'Unlock'}
         </button>
       </form>
-    </div>
+    </div>,
+    document.body,
   );
 };

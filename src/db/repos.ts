@@ -5,6 +5,8 @@ import { stripDoctorHonorific } from '../utils/doctorName';
 import { fromStoredNeedsTeeth, toStoredNeedsTeeth } from '../utils/catalogToothRequirement';
 import { decodeAuditState, encodeAuditState } from './auditState';
 import { nextAdjustmentNumber } from '../services/ledgerDomain';
+import { getNowStamp, normalizeTimestamp } from '../utils/dateUtils';
+import { AUDIT_APPEND_ONLY_TRIGGER_NAMES, AUDIT_APPEND_ONLY_TRIGGERS } from './migrations';
 
 /**
  * Typed repository layer. Each repository maps an app domain type to SQLite
@@ -15,7 +17,32 @@ import { nextAdjustmentNumber } from '../services/ledgerDomain';
 
 type Db = SqliteEngine;
 
-const now = () => new Date().toISOString();
+/**
+ * Business wall-clock stamp. Every stored business date comes from
+ * getNowStamp (see dateUtils): the local `YYYY-MM-DD HH:mm` the operator's
+ * day filters and newest-first lists are built on. ISO is kept only for
+ * system metadata that is compared against other ISO values (sessions).
+ */
+const now = () => getNowStamp();
+const utcNow = () => new Date().toISOString();
+
+/**
+ * Decode a JSON TEXT column without ever throwing.
+ *
+ * These mappers run during boot hydration, at the top of the render tree, so a
+ * single corrupt cell (hand-edited database, old importer, truncated write)
+ * used to take the whole app down instead of degrading one field. Unreadable
+ * input falls back to the field's typed default.
+ */
+function parseJson<T>(raw: unknown, fallback: T): T {
+  if (raw === null || raw === undefined || raw === '') return fallback;
+  if (typeof raw !== 'string') return raw as T;
+  try {
+    return JSON.parse(raw) as T;
+  } catch {
+    return fallback;
+  }
+}
 /**
  * Unpredictable identifiers. `crypto.randomUUID()` is available in every target
  * runtime (browsers + Node 19+); the timestamp+random fallback only exists for
@@ -160,20 +187,20 @@ export const sessionsRepo = {
   create(token: string, userId: string, expiresAt: string): void {
     requireEngine().run(
       'INSERT INTO sessions (token, user_id, created_at, expires_at) VALUES (?, ?, ?, ?)',
-      [token, userId, now(), expiresAt]
+      [token, userId, utcNow(), expiresAt]
     );
   },
   findValid(token: string): { token: string; user_id: string; expires_at: string } | undefined {
     return requireEngine().get(
       'SELECT * FROM sessions WHERE token = ? AND expires_at > ?',
-      [token, now()]
+      [token, utcNow()]
     );
   },
   /** Every live session a user holds, newest first (Settings → Account). */
   forUser(userId: string): { token: string; user_id: string; created_at: string; expires_at: string }[] {
     return requireEngine().all(
       'SELECT * FROM sessions WHERE user_id = ? AND expires_at > ? ORDER BY created_at DESC',
-      [userId, now()]
+      [userId, utcNow()]
     );
   },
   /** Slides a session's expiry forward after real activity. */
@@ -189,7 +216,7 @@ export const sessionsRepo = {
     requireEngine().run('DELETE FROM sessions WHERE user_id = ?', [userId]);
   },
   purgeExpired(): void {
-    requireEngine().run('DELETE FROM sessions WHERE expires_at <= ?', [now()]);
+    requireEngine().run('DELETE FROM sessions WHERE expires_at <= ?', [utcNow()]);
   },
   /** Drops pre-hash rows (raw tokens). One-time: those sessions cannot be
    *  verified any more, so their owners sign in again. */
@@ -495,13 +522,27 @@ export const personsRepo = {
     return this.byId(id);
   },
   delete(id: string): boolean {
-    const before = requireEngine().rowCount('persons');
+    const engine = requireEngine();
+    // A payout is the record that money was handed to this partner and stores
+    // its own snapshot because it cannot be recomputed (see migration 033).
+    // The schema's ON DELETE RESTRICT is the last line; this check turns it
+    // into an actionable message instead of a raw constraint error.
+    const payouts = Number(
+      engine.scalar('SELECT COUNT(*) FROM commission_payouts WHERE person_id = ?', [id]) ?? 0,
+    );
+    if (payouts > 0) {
+      throw new DbError(
+        `This partner has ${payouts} recorded commission payout(s). Remove or archive them before deleting the partner.`,
+        'CONSTRAINT',
+      );
+    }
+    const before = engine.rowCount('persons');
     // Release the clinics BEFORE the row goes: the FK's ON DELETE SET NULL
     // would clear person_id first, so the update would match nothing and the
     // per-clinic rate override would stay behind.
-    requireEngine().run('UPDATE labs SET person_id = NULL, commission_rate = NULL WHERE person_id = ?', [id]);
-    requireEngine().run('DELETE FROM persons WHERE id = ?', [id]);
-    return requireEngine().rowCount('persons') < before;
+    engine.run('UPDATE labs SET person_id = NULL, commission_rate = NULL WHERE person_id = ?', [id]);
+    engine.run('DELETE FROM persons WHERE id = ?', [id]);
+    return engine.rowCount('persons') < before;
   },
 };
 
@@ -888,6 +929,14 @@ export const categoryRepo = {
   deleteWithCascade(id: string): CategoryDeleteResult {
     const blockingProducts = this.productsIn(id);
     const removedProducts = blockingProducts.length;
+    // The last-category guard belongs HERE, before anything is destroyed.
+    // hardDelete refuses the last category, but by the time it was consulted
+    // the products below had already been deleted - the operator got "cannot
+    // delete the last category" while every product in it (prices, specs) was
+    // gone and the category survived. Refuse up front instead.
+    if (this.all().length <= 1) {
+      return { ok: false, reason: 'last_category', blockingProducts, removedProducts: 0 };
+    }
     if (removedProducts > 0) {
       requireEngine().run('DELETE FROM case_types WHERE category = ?', [id]);
     }
@@ -926,6 +975,10 @@ export interface CaseRow {
   tooth_details?: string | null;
   shade?: string | null;
   material?: string | null;
+  /** Bench department (migration 015). Written by insert/update and the sync;
+   *  the read mapper used to omit it, so hydration dropped it and the next
+   *  sync wrote NULL over it. */
+  department?: string | null;
   delivery_date: string;
   /** Day the lab received the job (migration 019). NULL for pre-019 rows. */
   received_date?: string | null;
@@ -970,10 +1023,11 @@ function caseToDomain(row: CaseRow, db: Db, preloadedHistory?: CaseHistoryRow[])
     case_type: row.case_type_name ?? undefined,
     units_count: row.units_count ?? undefined,
     doctor_name: row.doctor_name,
-    selected_teeth: JSON.parse(row.selected_teeth || '[]'),
-    tooth_details: row.tooth_details ? JSON.parse(row.tooth_details) : undefined,
+    selected_teeth: parseJson<number[]>(row.selected_teeth, []),
+    tooth_details: parseJson<Record<string, any> | undefined>(row.tooth_details, undefined),
     shade: row.shade ?? undefined,
     material: row.material ?? undefined,
+    department: row.department ?? null,
     aligner_upper_count: row.aligner_upper_count ?? null,
     aligner_lower_count: row.aligner_lower_count ?? null,
     delivery_date: row.delivery_date,
@@ -1070,8 +1124,8 @@ export const casesRepo = {
       }
       if (updates.selected_teeth || updates.tooth_details) {
         const current = tx.get<{ selected_teeth: string; tooth_details?: string }>('SELECT selected_teeth, tooth_details FROM cases WHERE id = ?', [id]);
-        const teeth = updates.selected_teeth ?? JSON.parse(current?.selected_teeth || '[]');
-        const details = updates.tooth_details ?? (current?.tooth_details ? JSON.parse(current.tooth_details) : {});
+        const teeth = updates.selected_teeth ?? parseJson<number[]>(current?.selected_teeth, []);
+        const details = updates.tooth_details ?? parseJson<Record<string, any>>(current?.tooth_details, {});
         tx.run('DELETE FROM case_teeth WHERE case_id = ?', [id]);
         for (const tooth of teeth) {
           const d = details[tooth] || {};
@@ -1254,7 +1308,7 @@ function invoiceToDomain(row: InvoiceRow, db: Db, preloadedPayments?: any[]): an
     [row.id]
   ).map((p) => ({
     ...p,
-    attachments: db.all('SELECT * FROM payment_attachments WHERE payment_id = ? ORDER BY uploaded_at', [p.id]),
+    attachments: db.all("SELECT * FROM payment_attachments WHERE owner_type = 'payment' AND payment_id = ? ORDER BY uploaded_at", [p.id]),
     allocations: db.all('SELECT * FROM payment_allocations WHERE source_id = ? ORDER BY allocated_at', [p.id]),
   }));
   return {
@@ -1295,7 +1349,9 @@ export const invoicesRepo = {
       (p) => p.invoice_id
     );
     const attachmentsByPayment = groupByParent(
-      db.all<any>('SELECT * FROM payment_attachments ORDER BY uploaded_at'),
+      // payment_id is polymorphic (payment/advance/adjustment): only a
+      // payment's own proofs belong in a payment's drawer.
+      db.all<any>("SELECT * FROM payment_attachments WHERE owner_type = 'payment' ORDER BY uploaded_at"),
       (a) => a.payment_id
     );
     const allocationsByPayment = groupByParent(
@@ -1417,7 +1473,7 @@ export interface PaymentRow {
 function paymentToDomain(row: PaymentRow, db: Db): any {
   return {
     ...row,
-    attachments: db.all('SELECT * FROM payment_attachments WHERE payment_id = ? ORDER BY uploaded_at', [row.id]),
+    attachments: db.all("SELECT * FROM payment_attachments WHERE owner_type = 'payment' AND payment_id = ? ORDER BY uploaded_at", [row.id]),
     allocations: db.all('SELECT * FROM payment_allocations WHERE source_id = ? ORDER BY allocated_at', [row.id]),
   };
 }
@@ -1449,8 +1505,8 @@ export const paymentsRepo = {
       );
       for (const att of p.attachments || []) {
         tx.run(
-          `INSERT INTO payment_attachments (id, payment_id, filename, file_type, file_size, file_url, uploaded_at, uploaded_by)
-           VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
+          `INSERT INTO payment_attachments (id, owner_type, payment_id, filename, file_type, file_size, file_url, uploaded_at, uploaded_by)
+           VALUES (?, 'payment', ?, ?, ?, ?, ?, ?, ?)`,
           [att.id || genId('pa'), id, att.file_name, att.file_type, att.file_size ?? null, att.file_url, att.uploaded_at ?? now(), att.uploaded_by ?? null]
         );
       }
@@ -1484,11 +1540,11 @@ export const paymentsRepo = {
         tx.run(`UPDATE payments SET ${sets.join(', ')} WHERE id = ?`, params);
       }
       if (updates.attachments) {
-        tx.run('DELETE FROM payment_attachments WHERE payment_id = ?', [id]);
+        tx.run("DELETE FROM payment_attachments WHERE owner_type = 'payment' AND payment_id = ?", [id]);
         for (const att of updates.attachments) {
           tx.run(
-            `INSERT INTO payment_attachments (id, payment_id, filename, file_type, file_size, file_url, uploaded_at, uploaded_by)
-             VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
+            `INSERT INTO payment_attachments (id, owner_type, payment_id, filename, file_type, file_size, file_url, uploaded_at, uploaded_by)
+             VALUES (?, 'payment', ?, ?, ?, ?, ?, ?, ?)`,
             [att.id || genId('pa'), id, att.file_name, att.file_type, att.file_size ?? null, att.file_url, att.uploaded_at ?? now(), att.uploaded_by ?? null]
           );
         }
@@ -1538,7 +1594,7 @@ export interface AdvanceRow {
 function advanceToDomain(row: AdvanceRow, db: Db): any {
   return {
     ...row,
-    attachments: db.all('SELECT * FROM payment_attachments WHERE payment_id = ? ORDER BY uploaded_at', [row.id]),
+    attachments: db.all("SELECT * FROM payment_attachments WHERE owner_type = 'advance' AND payment_id = ? ORDER BY uploaded_at", [row.id]),
     allocations: db.all(
       'SELECT * FROM advance_allocations WHERE advance_id = ? ORDER BY allocated_at',
       [row.id]
@@ -1604,7 +1660,7 @@ export const advancePaymentsRepo = {
         tx.run(`UPDATE advance_payments SET ${sets.join(', ')} WHERE id = ?`, params);
       }
       if (updates.attachments) {
-        tx.run('DELETE FROM payment_attachments WHERE payment_id = ?', [id]);
+        tx.run("DELETE FROM payment_attachments WHERE owner_type = 'advance' AND payment_id = ?", [id]);
         for (const att of updates.attachments) {
           tx.run(
             `INSERT INTO payment_attachments (id, owner_type, payment_id, filename, file_type, file_size, file_url, uploaded_at, uploaded_by)
@@ -1672,7 +1728,7 @@ function adjustmentToDomain(row: AdjustmentRow, db: Db): any {
     ...row,
     allocations: parseCreditAllocations(row.allocations),
     attachments: db.all(
-      'SELECT * FROM payment_attachments WHERE payment_id = ? ORDER BY uploaded_at',
+      "SELECT * FROM payment_attachments WHERE owner_type = 'adjustment' AND payment_id = ? ORDER BY uploaded_at",
       [row.id]
     ),
   };
@@ -2366,6 +2422,7 @@ export const expensesRepo = {
 export const auditRepo = {  all(): AuditEntry[] {
     return requireEngine().all<AuditRow>('SELECT * FROM audit_events ORDER BY timestamp DESC').map((r) => ({
       ...r,
+      timestamp: normalizeTimestamp(r.timestamp),
       entity_ref: r.entity_ref ?? undefined,
       old_state: decodeAuditState(r.old_state),
       new_state: decodeAuditState(r.new_state),
@@ -2387,7 +2444,7 @@ export const auditRepo = {  all(): AuditEntry[] {
     requireEngine().run(
       `INSERT INTO audit_events (id, timestamp, actor, action, entity_type, entity_id, entity_ref, reason, old_state, new_state, notes)
        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-      [id, event.timestamp ?? now(), event.actor ?? 'System', event.action, event.entity_type, event.entity_id,
+      [id, normalizeTimestamp(event.timestamp ?? now()), event.actor ?? 'System', event.action, event.entity_type, event.entity_id,
        event.entity_ref ?? null, event.reason ?? null,
        encodeAuditState(event.old_state),
        encodeAuditState(event.new_state),
@@ -2404,13 +2461,33 @@ export const auditRepo = {  all(): AuditEntry[] {
   forEntity(entityId: string): AuditEntry[] {
     return requireEngine().all<AuditRow>('SELECT * FROM audit_events WHERE entity_id = ? ORDER BY timestamp DESC', [entityId]).map((r) => ({
       ...r,
+      timestamp: normalizeTimestamp(r.timestamp),
       entity_ref: r.entity_ref ?? undefined,
       old_state: decodeAuditState(r.old_state),
       new_state: decodeAuditState(r.new_state),
     }));
   },
   clear(): void {
-    requireEngine().run('DELETE FROM audit_events');
+    const engine = requireEngine();
+    /* The factory reset (wipeAllData) is the only caller and it means "clean
+       slate". This is the one privileged path past the append-only guard:
+       the triggers are dropped for exactly this call and put back before it
+       returns, so no window is left where an ordinary caller can erase the
+       trail. */
+    if (engine.tableExists('audit_events')) {
+      for (const name of AUDIT_APPEND_ONLY_TRIGGER_NAMES) engine.run(`DROP TRIGGER IF EXISTS ${name}`);
+      try {
+        engine.run('DELETE FROM audit_events');
+      } finally {
+        for (const stmt of AUDIT_APPEND_ONLY_TRIGGERS) engine.run(stmt);
+      }
+    }
+    /* Two kinds of residual state used to survive the reset: the quarantine
+       of unimported legacy records and the month-close statements of the
+       clinic being erased (SCH-08). They are dropped here because this is the
+       reset's only explicit database hook. */
+    try { engine.run('DELETE FROM legacy_backup'); } catch { /* pre-001 profile */ }
+    try { engine.run('DELETE FROM month_closes'); } catch { /* pre-030 profile */ }
   },
 };
 
@@ -2453,7 +2530,7 @@ export const settingsRepo = {
 export const notificationConfigRepo = {
   get(): any | undefined {
     const row = requireEngine().get<{ config_json: string }>('SELECT config_json FROM notification_config WHERE id = 1');
-    return row ? JSON.parse(row.config_json) : undefined;
+    return row ? parseJson(row.config_json, undefined) : undefined;
   },
   set(config: any): void {
     requireEngine().run(
@@ -2511,7 +2588,7 @@ export const clinicalSpecsRepo = {
   shadeGuides: {
     all: () =>
       requireEngine().all<{ id: string; name: string; system: string; shades: string }>('SELECT * FROM shade_guides ORDER BY name')
-        .map((r) => ({ ...r, shades: JSON.parse(r.shades || '[]') })),
+        .map((r) => ({ ...r, shades: parseJson<string[]>(r.shades, []) })),
     insert: (g: any) =>
       requireEngine().run(
         'INSERT OR REPLACE INTO shade_guides (id, name, system, shades) VALUES (?, ?, ?, ?)',
@@ -2523,7 +2600,7 @@ export const clinicalSpecsRepo = {
   implantBrands: {
     all: () =>
       requireEngine().all<{ id: string; name: string; country?: string | null; popular_models?: string | null; is_active: number }>('SELECT * FROM implant_brands ORDER BY name')
-        .map((r) => ({ ...r, popular_models: r.popular_models ? JSON.parse(r.popular_models) : [], is_active: !!r.is_active })),
+        .map((r) => ({ ...r, popular_models: parseJson<string[]>(r.popular_models, []), is_active: !!r.is_active })),
     insert: (b: any) =>
       requireEngine().run(
         'INSERT OR REPLACE INTO implant_brands (id, name, country, popular_models, is_active) VALUES (?, ?, ?, ?, ?)',

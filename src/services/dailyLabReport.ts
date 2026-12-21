@@ -1,5 +1,7 @@
 import type { AdvancePayment, CaseStatus, DentalCase, Invoice, PaymentRecord, PriorityLevel } from '../types';
 import { getTodayStr } from '../utils/dateUtils';
+import { invoiceBalanceDue } from './financeDomain';
+import { isAdvanceAllocation } from './transactionDomain';
 
 /**
  * DAILY LAB REPORT — what came in, what went out, and what is still owed, for a
@@ -20,9 +22,14 @@ import { getTodayStr } from '../utils/dateUtils';
 export const caseReceivedDate = (c: DentalCase): string =>
   (c.received_date || c.created_at || '').slice(0, 10);
 
-/** The day an invoice was raised. Falls back to creation for legacy rows. */
+/** The day an invoice was raised: its booking day.
+ *
+ *  Booking day first, like the ledger, Insight and the dashboard
+ *  (`invoiceOrder.businessDayOf`): `issue_date` is rewritten to the delivery
+ *  date when a case is edited, so dating money by it moved an invoice between
+ *  reports. Falls back to `issue_date` for legacy rows with no booking stamp. */
 export const invoiceIssuedDate = (inv: Invoice): string =>
-  (inv.issue_date || inv.created_at || '').slice(0, 10);
+  (inv.created_at || inv.issue_date || '').slice(0, 10);
 
 /** The day a payment actually landed. */
 export const paymentDate = (p: PaymentRecord): string =>
@@ -282,6 +289,15 @@ export const buildDailyLabReport = (input: DailyReportInput): DailyLabReport => 
     ? liveCases
     : liveCases.filter((c) => seenTypes.has(caseTypeName(c).toLowerCase()));
 
+  /* The money sections read the same scope as the sheet. An invoice belongs to
+     the report through its case; while a type filter is active an invoice with
+     no case cannot be shown to match it, so it is left out rather than
+     widening the filter behind the operator's back. */
+  const scopedCaseIds = new Set(scopedCases.map((c) => c.id));
+  const moneyInvoices = isAllTypes
+    ? invoices
+    : invoices.filter((inv) => !!inv.case_id && scopedCaseIds.has(inv.case_id));
+
   /* ---- Production sheet: every case received in the window. */
   const production: ProductionRow[] = scopedCases
     .filter((c) => receivedInRange(caseReceivedDate(c), from, to))
@@ -329,15 +345,18 @@ export const buildDailyLabReport = (input: DailyReportInput): DailyLabReport => 
   /* ---- Cases due for delivery in the window. */
   const due = scopedCases.filter((c) => inRange((c.delivery_date || '').slice(0, 10), from, to));
 
-  /* ---- Money moved in the window. */
-  const windowInvoices = invoices.filter((inv) => inRange(invoiceIssuedDate(inv), from, to));
+  /* ---- Money moved in the window, within the same type scope as the sheet. */
+  const windowInvoices = moneyInvoices.filter((inv) => inRange(invoiceIssuedDate(inv), from, to));
   const invoicedValue = windowInvoices.reduce((s, inv) => s + (inv.final_amount || 0), 0);
 
   let paymentsReceived = 0;
   let paidValue = 0;
-  for (const inv of invoices) {
+  for (const inv of moneyInvoices) {
     for (const p of inv.payments || []) {
       if (!inRange(paymentDate(p), from, to)) continue;
+      /* Applying held credit is a 0/0 memo: the deposit was the cash. Counting
+         the application too would report the same rupees twice. */
+      if (isAdvanceAllocation(p)) continue;
       paymentsReceived += 1;
       paidValue += p.amount || 0;
     }
@@ -349,10 +368,7 @@ export const buildDailyLabReport = (input: DailyReportInput): DailyLabReport => 
 
   /* ---- Outstanding across the WHOLE lab: a day with no invoices does not mean
    *  the money stopped being owed. */
-  const totalOutstanding = invoices.reduce(
-    (s, inv) => s + Math.max(0, (inv.final_amount || 0) - (inv.amount_paid || 0)),
-    0
-  );
+  const totalOutstanding = invoices.reduce((s, inv) => s + invoiceBalanceDue(inv), 0);
 
   /* ---- Per-clinic breakdown. */
   const byLab = new Map<string, ClinicRow>();
@@ -388,7 +404,7 @@ export const buildDailyLabReport = (input: DailyReportInput): DailyLabReport => 
     }
   }
 
-  for (const inv of invoices) {
+  for (const inv of moneyInvoices) {
     const row = labFor(inv.lab_id, inv.lab_name);
     if (!row.doctor && inv.doctor_name) row.doctor = inv.doctor_name;
     if (inRange(invoiceIssuedDate(inv), from, to)) {
@@ -396,13 +412,13 @@ export const buildDailyLabReport = (input: DailyReportInput): DailyLabReport => 
       row.invoicedValue += inv.final_amount || 0;
     }
     for (const p of inv.payments || []) {
-      if (inRange(paymentDate(p), from, to)) {
-        row.paymentsReceived += 1;
-        row.paidValue += p.amount || 0;
-      }
+      if (!inRange(paymentDate(p), from, to)) continue;
+      if (isAdvanceAllocation(p)) continue;
+      row.paymentsReceived += 1;
+      row.paidValue += p.amount || 0;
     }
     // Outstanding is a standing balance, not a windowed one.
-    row.outstanding += Math.max(0, (inv.final_amount || 0) - (inv.amount_paid || 0));
+    row.outstanding += invoiceBalanceDue(inv);
   }
 
   for (const a of advancePayments) {

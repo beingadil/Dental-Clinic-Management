@@ -10,6 +10,7 @@ import { SavePdfButton } from '../print/SavePdfButton';
 import {
   SLIP_PRINT_BODY_CLASS,
   SLIP_PRINT_ROOT_CLASS,
+  enterSlipPrintMode,
   buildStandaloneHtml,
   downloadStandaloneHtml,
 } from '../print/printPipeline';
@@ -192,6 +193,9 @@ export const CaseJobSlipModal: React.FC<CaseJobSlipModalProps> = ({ caseData, on
             <SavePdfButton
               suggestedName={`Job-Slip_${caseData.case_number || 'tag'}.pdf`}
               className="px-3.5 py-2 bg-white border border-slate-300 hover:bg-slate-50 text-slate-700 font-bold text-xs rounded-xl shadow-sm flex items-center gap-1.5 transition-all cursor-pointer"
+              captureSetup={slipStyle === 'compact' ? () => enterSlipPrintMode(cardRef.current) : undefined}
+              marginMm={slipStyle === 'compact' ? 0 : undefined}
+              paper={slipStyle === 'compact' ? 'a4' : undefined}
             />
             <button
               type="button"

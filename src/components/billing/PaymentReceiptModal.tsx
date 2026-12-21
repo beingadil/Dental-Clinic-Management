@@ -190,7 +190,7 @@ export const PaymentReceiptModal: React.FC<PaymentReceiptModalProps> = ({
               </div>
               {payment.unapplied_amount && payment.unapplied_amount > 0 && (
                 <p className="mt-2 text-slate-500">
-                  Plus PKR {formatPKR(payment.unapplied_amount)} held on the clinic credit wallet.
+                  Plus {formatPKR(payment.unapplied_amount)} held on the clinic credit wallet.
                 </p>
               )}
             </div>

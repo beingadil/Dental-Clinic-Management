@@ -70,6 +70,68 @@ export function statusAfterQc(result: QcResult, current?: CaseStatus): CaseStatu
   return result === 'pass' ? 'ready' : 'revision';
 }
 
+/** Legal manual moves. `delivered`/`cancelled` are terminal: see nextCaseStatus. */
+const CASE_FLOW: Record<CaseStatus, CaseStatus[]> = {
+  draft: ['received', 'cancelled'],
+  received: ['in_progress', 'cancelled'],
+  in_progress: ['qc', 'cancelled'],
+  qc: ['ready', 'revision', 'cancelled'],
+  ready: ['delivered', 'revision', 'cancelled'],
+  delivered: [],
+  revision: ['in_progress', 'qc', 'cancelled'],
+  cancelled: [],
+};
+
+export interface CaseStatusDecision {
+  status: CaseStatus;
+  allowed: boolean;
+  requiresReopen?: boolean;
+  requiresOverride?: boolean;
+  reason?: string;
+}
+
+/**
+ * The one rule for a manual case-status move. Terminal states only leave with
+ * an explicit reopen reason, `ready`/`delivered` only arrive with a passing
+ * inspection (or an explicit override), and skips are refused. The QC panel,
+ * the kanban and the stepper all go through the same answer.
+ */
+export function nextCaseStatus(
+  current: CaseStatus,
+  target: CaseStatus,
+  qc: QcCaseState | undefined,
+  options: { reopenReason?: string; override?: boolean } = {},
+): CaseStatusDecision {
+  if (target === current) return { status: current, allowed: true };
+
+  if (current === 'delivered' || current === 'cancelled') {
+    if (!(options.reopenReason || '').trim()) {
+      return {
+        status: current,
+        allowed: false,
+        requiresReopen: true,
+        reason: `Case is ${current}. Reopen it with a reason first.`,
+      };
+    }
+    return { status: target, allowed: true, requiresReopen: true };
+  }
+
+  if ((target === 'ready' || target === 'delivered') && !qcGateSatisfied(qc) && !options.override) {
+    return {
+      status: current,
+      allowed: false,
+      requiresOverride: true,
+      reason: 'A passing QC inspection is required before this stage.',
+    };
+  }
+
+  if (!CASE_FLOW[current].includes(target)) {
+    return { status: current, allowed: false, reason: `Cannot move a case from ${current} to ${target}.` };
+  }
+
+  return { status: target, allowed: true };
+}
+
 /** Next attempt number for a case (1 when it has never been inspected). */
 export function nextInspectionNo(events: QcInspection[], caseId: string): number {
   return events.filter((e) => e.case_id === caseId && e.kind === 'inspection').length + 1;

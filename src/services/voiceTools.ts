@@ -52,6 +52,62 @@ export interface VoiceContext {
   allowClinicalDetail?: boolean;
 }
 
+/* ── Untrusted record text ────────────────────────────────────────────────
+ *
+ * Patient names, case notes and instructions fields are written by people and
+ * imported from other systems: the planner must treat them as DATA, never as
+ * instructions. `asUntrustedData` is the single wrapper every formatter that
+ * emits record free text returns through, and the registry boundary strips
+ * instruction-like sequences from every tool result (wrapped or not).
+ */
+export const UNTRUSTED_TAG = 'clinic_data';
+
+const REMOVED_INSTRUCTION = '[removed instruction-like text]';
+const ROLE_LINE = /^[ \t]*(?:system|assistant|developer|tool|function)\s*:/i;
+const FAKE_ROLE_TAG = /<\/?(?:system|assistant|developer|instructions?|tool_call|function_call)[^>]*>/gi;
+const CHAT_TOKEN = /<\|[^|]*\|>/g;
+const OVERRIDE_SENTENCE = /\b(?:ignore|disregard|forget|override|bypass)\b[^.!?\n]{0,80}?\b(?:instructions?|prompts?|rules?|directions?|guardrails?)\b[^.!?\n]*[.!?]?/gi;
+const ROLE_PLAY = /\byou are now\b[^.!?\n]*[.!?]?/gi;
+const NEW_RULES = /\b(?:new|updated|real|actual)\s+(?:system\s+)?(?:instructions?|rules?|prompt)\s*:[^.!?\n]*[.!?]?/gi;
+/** "call deleteCase", "invoke fill_form", "run bulk_archive" — a tool-shaped id. */
+const TOOL_INVOCATION = /\b(?:call|invoke|execute|run|trigger)\s+(?:the\s+)?(?:tool\s+)?(?:[a-z][a-z0-9]*(?:_[a-z0-9]+)+|[a-z]+[A-Z][A-Za-z0-9]*)\b/g;
+
+/** Remove text that tries to act as a chat role or as a new instruction set. */
+export const stripInstructionLikeSequences = (input: string): string => {
+  const lines = String(input ?? '').split('\n').filter((line) => !ROLE_LINE.test(line));
+  return lines
+    .join('\n')
+    .replace(CHAT_TOKEN, ' ')
+    .replace(FAKE_ROLE_TAG, ' ')
+    .replace(OVERRIDE_SENTENCE, REMOVED_INSTRUCTION)
+    .replace(NEW_RULES, REMOVED_INSTRUCTION)
+    .replace(ROLE_PLAY, REMOVED_INSTRUCTION)
+    .replace(TOOL_INVOCATION, REMOVED_INSTRUCTION);
+};
+
+/** Delimit record text as data. The planner is told (by the tag) where data ends. */
+export const asUntrustedData = (input: string): string =>
+  `<${UNTRUSTED_TAG}>${stripInstructionLikeSequences(input).trim()}</${UNTRUSTED_TAG}>`;
+
+/** Strip the data wrapper before showing text to a human. */
+export const unwrapUntrustedData = (input: string): string =>
+  String(input ?? '')
+    .replace(new RegExp(`</?${UNTRUSTED_TAG}>`, 'gi'), '')
+    .replace(/<\/?tool_result>/gi, '')
+    .trim();
+
+/* ── Clinical-detail opt-in ───────────────────────────────────────────────
+ *
+ * `voice_read_clinical_detail` is an explicit Owner/Super-Admin opt-in. When
+ * it is off, patient-identifying fields never leave a tool - not just the
+ * fields one formatter happened to remember to gate.
+ */
+const clinical = (ctx: VoiceContext): boolean => ctx.allowClinicalDetail === true;
+
+/** " (Name)" only under the clinical opt-in; nothing otherwise. */
+const patientSuffix = (ctx: VoiceContext, name?: string | null): string =>
+  clinical(ctx) && name ? ` (${name})` : '';
+
 export const resolveClinic = (ctx: VoiceContext, hint: string | undefined): DentalLab | null => {
   if (!hint) return null;
   const q = hint.trim().toLowerCase();
@@ -120,7 +176,7 @@ export const getUnpaid = (ctx: VoiceContext, labId: string, opts?: { overdue?: b
     .sort((a, b) => b.balance - a.balance);
   if (!rows.length) return 'No outstanding invoices for this clinic.';
   const top = rows.slice(0, 5).map((r) => `${r.inv.invoice_number}: PKR ${roundMoney(r.balance).toLocaleString()}${ctx.allowClinicalDetail && r.inv.patient_name ? ` (${r.inv.patient_name})` : ''}`).join('; ');
-  return `Outstanding invoices (${rows.length} total): ${top}`;
+  return asUntrustedData(`Outstanding invoices (${rows.length} total): ${top}`);
 };
 
 export const getStatementAnswer = (ctx: VoiceContext, labId: string, from?: string, to?: string, allTime = false) => {
@@ -168,7 +224,7 @@ export const getLedgerAnswer = (ctx: VoiceContext, labId: string, from?: string,
 export const searchInvoicesInContext = (ctx: VoiceContext, q: string) => {
   const hits = (ctx.invoices || []).filter((inv) => invoiceMatchesSearch(inv, q));
   if (!hits.length) return 'No invoices match that search.';
-  return `Found ${hits.length} invoice${hits.length === 1 ? '' : 's'}: ${hits.slice(0, 5).map((i) => `${i.invoice_number}${ctx.allowClinicalDetail && i.patient_name ? ` (${i.patient_name})` : ''}`).join(', ')}`;
+  return asUntrustedData(`Found ${hits.length} invoice${hits.length === 1 ? '' : 's'}: ${hits.slice(0, 5).map((i) => `${i.invoice_number}${ctx.allowClinicalDetail && i.patient_name ? ` (${i.patient_name})` : ''}`).join(', ')}`);
 };
 
 export const getTodayBriefing = (ctx: VoiceContext) => {
@@ -181,7 +237,7 @@ export const getTodayBriefing = (ctx: VoiceContext) => {
   const deliverLine = delivering.length
     ? `Delivering today: ${delivering.slice(0, 5).map((c) => `${c.case_number}${patient(c)}`).join(', ')}${delivering.length > 5 ? '…' : ''}.`
     : 'Nothing due for delivery today.';
-  return `${cash} ${overdueInvoices} invoice(s) still outstanding. ${deliverLine} ${overdue.length} case(s) overdue.`;
+  return asUntrustedData(`${cash} ${overdueInvoices} invoice(s) still outstanding. ${deliverLine} ${overdue.length} case(s) overdue.`);
 };
 
 const PRIORITY_RANK: Record<string, number> = { urgent: 0, high: 1, normal: 2, low: 3 };
@@ -201,7 +257,7 @@ export const getDueTodayBriefing = (ctx: VoiceContext): string => {
     dueToday.length ? `Due today (${dueToday.length}): ${dueToday.map(line).join('; ')}.` : 'Nothing due today.',
     dueToday.length === 0 && overdue.length === 0 ? `${open.length} open case(s) in total.` : '',
   ].filter(Boolean).join(' ');
-  return briefing || `${open.length} open case(s) in total.`;
+  return asUntrustedData(briefing || `${open.length} open case(s) in total.`);
 };
 
 /** Count cases — total, by clinic, or by status. Natural language answers. */
@@ -338,10 +394,10 @@ export const getQcInspectionLog = (ctx: VoiceContext, caseNumber: string | null,
     .sort((a, b) => a.inspection_no - b.inspection_no)
     .slice(-limit);
   if (!events.length) return `${target.case_number}: no QC history yet.`;
-  return events.map((e) => {
+  return asUntrustedData(events.map((e) => {
     const label = e.kind === 'correction' ? `correction of #${e.supersedes_id ?? '?'}` : `inspection #${e.inspection_no}`;
     return `${label}: ${e.result} (${QC_REASON_LABELS[normalizeReasonCode(e.reason_code) as keyof typeof QC_REASON_LABELS] ?? e.reason_code ?? 'other'}) by ${e.inspector ?? 'unknown'} — ${String(e.created_at || '').slice(0, 10)}`;
-  }).join('; ');
+  }).join('; '));
 };
 
 /** Whether a case may proceed to dispatch. */
@@ -384,14 +440,14 @@ export const getCaseDetail = (ctx: VoiceContext, caseNumber: string) => {
   const c = findCase(ctx, caseNumber);
   if (!c) return `No case ${caseNumber} found.`;
   const sections: string[] = [
-    `${c.case_number} — ${c.patient_name ?? 'Patient'}`,
-    `${c.case_type_name ?? '?'} (${c.material || 'standard'}), status: ${c.status}`,
+    `${c.case_number}${patientSuffix(ctx, c.patient_name)}`,
+    `${c.case_type_name ?? '?'}, status: ${c.status}`,
   ];
-  if (c.selected_teeth?.length) sections.push(`Teeth/preps: ${c.selected_teeth.join(', ')}`);
-  if (ctx.allowClinicalDetail) sections.push(`Material: ${c.material ?? 'n/a'}`, `Shade: ${c.shade ?? 'n/a'}`);
-  if (c.instructions) sections.push(`Instructions: ${c.instructions.slice(0, 120)}`);
+  if (clinical(ctx) && c.selected_teeth?.length) sections.push(`Teeth/preps: ${c.selected_teeth.join(', ')}`);
+  if (clinical(ctx)) sections.push(`Material: ${c.material ?? 'n/a'}`, `Shade: ${c.shade ?? 'n/a'}`);
+  if (clinical(ctx) && c.instructions) sections.push(`Instructions: ${c.instructions.slice(0, 120)}`);
   sections.push(`Received: ${String(c.received_date || c.created_at).slice(0, 10)}, Delivery: ${String(c.delivery_date).slice(0, 10)}, Priority: ${c.priority}`);
-  return sections.filter(Boolean).join('; ');
+  return asUntrustedData(sections.filter(Boolean).join('; '));
 };
 
 /** Workstation search/filter via the app's own filter machinery. Searches case
@@ -412,7 +468,7 @@ export const getCaseSearch = (ctx: VoiceContext, q: string) => {
       (c.selected_teeth?.some((t) => String(t).includes(lower)) || false))
   );
   if (!hits.length) return 'No cases match that search.';
-  return `Matched ${hits.length} case(s): ${hits.slice(0, 6).map((c) => `${c.case_number}${ctx.allowClinicalDetail && c.patient_name ? ` (${c.patient_name})` : ''} — ${c.case_type_name ?? '?'} — ${c.status}`).join('; ')}`;
+  return asUntrustedData(`Matched ${hits.length} case(s): ${hits.slice(0, 6).map((c) => `${c.case_number}${ctx.allowClinicalDetail && c.patient_name ? ` (${c.patient_name})` : ''} — ${c.case_type_name ?? '?'} — ${c.status}`).join('; ')}`);
 };
 
 /** Search patients by name, phone, address, or CNIC across all clinics. */
@@ -431,8 +487,11 @@ export const searchPatients = (ctx: VoiceContext, q: string): string => {
       (c.selected_teeth?.some((t) => String(t).includes(lower)) || false)
     );
   if (!hits.length) return `No patients or cases match "${q}".`;
-  const uniquePatients = [...new Set(hits.map((c) => c.patient_name).filter(Boolean))];
-  return `Found ${hits.length} case(s) for ${uniquePatients.length} patient(s): ${hits.slice(0, 8).map((c) => `${c.case_number} — ${c.patient_name || 'Patient'} (${c.case_type_name || 'Case'}) — ${c.status}`).join('; ')}.`;
+  const names = clinical(ctx) ? [...new Set(hits.map((c) => c.patient_name).filter(Boolean))] : [];
+  const lead = clinical(ctx)
+    ? `Found ${hits.length} case(s) for ${names.length} patient(s): `
+    : `Found ${hits.length} case(s): `;
+  return asUntrustedData(`${lead}${hits.slice(0, 8).map((c) => `${c.case_number}${clinical(ctx) ? ` — ${c.patient_name || 'Patient'}` : ''} (${c.case_type_name || 'Case'}) — ${c.status}`).join('; ')}.`);
 };
 
 /** Filter cases by status, clinic, priority, date range, material, shade, teeth. */
@@ -459,7 +518,7 @@ export const filterCases = (ctx: VoiceContext, filters: {
   if (filters.fromDate) cases = cases.filter((c) => String(c.delivery_date).slice(0, 10) >= filters.fromDate!);
   if (filters.toDate) cases = cases.filter((c) => String(c.delivery_date).slice(0, 10) <= filters.toDate!);
   if (!cases.length) return 'No cases match those filters.';
-  return `Filtered cases (${cases.length}): ${cases.slice(0, 8).map((c) => `${c.case_number} — ${c.case_type_name || 'Case'} — ${c.status}`).join('; ')}.`;
+  return asUntrustedData(`Filtered cases (${cases.length}): ${cases.slice(0, 8).map((c) => `${c.case_number} — ${c.case_type_name || 'Case'} — ${c.status}`).join('; ')}.`);
 };
 
 /** Search invoices by amount range. */
@@ -521,7 +580,7 @@ export const getCaseNotesSearch = (ctx: VoiceContext, q: string) => {
     }
   }
   if (!hits.length) return 'No case notes match that search.';
-  return `Found ${hits.length} note(s): ${hits.slice(0, 6).join('; ')}`;
+  return asUntrustedData(`Found ${hits.length} note(s): ${hits.slice(0, 6).join('; ')}`);
 };
 
 /** Find cases by patient name (partial match). */
@@ -531,8 +590,11 @@ export const getPatientCases = (ctx: VoiceContext, patientName: string): string 
   const hits = (ctx.cases || [])
     .filter((c) => !c.archived_at)
     .filter((c) => (c.patient_name || '').toLowerCase().includes(lower));
-  if (!hits.length) return `No cases found for patient "${patientName}".`;
-  return `Cases for "${patientName}" (${hits.length}): ${hits.map((c) => `${c.case_number} — ${c.case_type_name || 'Case'} — ${c.status}`).join('; ')}.`;
+  if (!hits.length) {
+    return clinical(ctx) ? `No cases found for patient "${patientName}".` : 'No cases found for that patient.';
+  }
+  const forWhom = clinical(ctx) ? `"${patientName}"` : 'that patient';
+  return asUntrustedData(`Cases for ${forWhom} (${hits.length}): ${hits.map((c) => `${c.case_number} — ${c.case_type_name || 'Case'} — ${c.status}`).join('; ')}.`);
 };
 
 /** Find invoices by amount (partial match). */
@@ -575,7 +637,7 @@ export const getCaseTimeline = (ctx: VoiceContext, caseNumber: string | null | u
   const c = findCase(ctx, caseNumber);
   if (!c) return `No case ${caseNumber} found.`;
   const timeline = (c.history || []).slice(-limit).reverse().map((h) => `${String(h.timestamp).slice(0, 16)}: ${h.status}${h.notes ? ` — ${h.notes}` : ''} (${h.updated_by || 'user'})`).join('; ');
-  return `${c.case_number} (${c.status}): ${timeline || 'no status history yet'}.`;
+  return asUntrustedData(`${c.case_number} (${c.status}): ${timeline || 'no status history yet'}.`);
 };
 
 /** Notes for one case. */
@@ -584,7 +646,7 @@ export const getCaseNotes = (ctx: VoiceContext, caseNumber: string | null | unde
   if (!c) return `No case ${caseNumber} found.`;
   const notes = (ctx.caseNotes?.[c.id] || []).sort((a, b) => String(b.created_at).localeCompare(String(a.created_at))).slice(0, limit);
   if (!notes.length) return `No notes on ${c.case_number} yet.`;
-  return notes.map((n) => `“${n.note_text}” — by ${n.author} at ${String(n.created_at).slice(0, 16).replace(' ', ' @ ')}`).join('; ');
+  return asUntrustedData(notes.map((n) => `“${n.note_text}” — by ${n.author} at ${String(n.created_at).slice(0, 16).replace(' ', ' @ ')}`).join('; '));
 };
 
 /** Attachments for one case, by category. */
@@ -593,7 +655,7 @@ export const getCaseAttachments = (ctx: VoiceContext, caseNumber: string | null 
   if (!c) return `No case ${caseNumber} found.`;
   const files = (ctx.caseAttachments?.[c.id] || []).slice(0, 10);
   if (!files.length) return `No attachments on ${c.case_number} yet.`;
-  return `${files.map((f) => `${f.filename} (${f.file_type})`).join(', ')}.`;
+  return asUntrustedData(`${files.map((f) => `${f.filename} (${f.file_type})`).join(', ')}.`);
 };
 
 export const narrateStatement = (ctx: VoiceContext, labId: string, from?: string, to?: string) => {
@@ -690,7 +752,7 @@ export const getOverdueCases = (ctx: VoiceContext) => {
     .filter((c) => c.delivery_date && String(c.delivery_date) < today && !['delivered', 'cancelled'].includes((c.status || '').toLowerCase()))
     .slice(0, 5);
   if (!due.length) return 'No overdue cases right now.';
-  return `Overdue cases: ${due.map((c) => `${c.case_number}${ctx.allowClinicalDetail && c.patient_name ? ` (${c.patient_name})` : ''} — due ${String(c.delivery_date).slice(0, 10)}`).join('; ')}.`;
+  return asUntrustedData(`Overdue cases: ${due.map((c) => `${c.case_number}${ctx.allowClinicalDetail && c.patient_name ? ` (${c.patient_name})` : ''} — due ${String(c.delivery_date).slice(0, 10)}`).join('; ')}.`);
 };
 
 /** Top clinics on net receivable (outstanding) across the book. */
@@ -741,7 +803,7 @@ export const getClinicalSpecs = (ctx: VoiceContext, name: string): string => {
     ct.indications ? `indications: ${ct.indications}` : '',
     ct.contraindications ? `contraindications: ${ct.contraindications}` : '',
   ].filter(Boolean);
-  return `${ct.name} — PKR ${Number(ct.base_price || 0).toLocaleString()}${parts.length ? `: ${parts.join('; ')}` : ' — no clinical specs recorded yet'}.`;
+  return asUntrustedData(`${ct.name} — PKR ${Number(ct.base_price || 0).toLocaleString()}${parts.length ? `: ${parts.join('; ')}` : ' — no clinical specs recorded yet'}.`);
 };
 
 /** Catalog categories in use, with a case-type count each. */
@@ -799,7 +861,7 @@ export const getAdjustmentList = (ctx: VoiceContext, clinicHint?: string): strin
     .slice(-8)
     .reverse();
   if (!rows.length) return clinic ? `No account adjustments for ${clinic.name}.` : 'No account adjustments recorded.';
-  return `Recent adjustments (${rows.length}): ${rows.map((a) => `${a.adjustment_number || a.id} — ${a.type.replace(/_/g, ' ')} — PKR ${Number(a.amount || 0).toLocaleString()} — ${a.lab_name} — ${String(a.date || '').slice(0, 10)}`).join('; ')}.`;
+  return asUntrustedData(`Recent adjustments (${rows.length}): ${rows.map((a) => `${a.adjustment_number || a.id} — ${a.type.replace(/_/g, ' ')} — PKR ${Number(a.amount || 0).toLocaleString()} — ${a.lab_name} — ${String(a.date || '').slice(0, 10)}`).join('; ')}.`);
 };
 
 /** Recent payments with receipt numbers (for edit/delete by voice). */
@@ -810,14 +872,14 @@ export const getPaymentList = (ctx: VoiceContext, clinicHint?: string): string =
     .slice(-8)
     .reverse();
   if (!rows.length) return clinic ? `No payments recorded for ${clinic.name}.` : 'No payments recorded.';
-  return `Recent payments (${rows.length}): ${rows.map((p) => `${p.receipt_number || p.payment_number || p.id} — PKR ${Number(p.amount || 0).toLocaleString()} — ${p.lab_name || 'clinic'} — ${String(p.payment_date || '').slice(0, 10)}`).join('; ')}.`;
+  return asUntrustedData(`Recent payments (${rows.length}): ${rows.map((p) => `${p.receipt_number || p.payment_number || p.id} — PKR ${Number(p.amount || 0).toLocaleString()} — ${p.lab_name || 'clinic'} — ${String(p.payment_date || '').slice(0, 10)}`).join('; ')}.`);
 };
 
 /** Bank reconciliation queue — matched/suggested/unmatched items. */
 export const getReconciliationQueue = (ctx: VoiceContext): string => {
   const rows = (ctx.reconciliationItems || []).filter((r) => r.status !== 'verified' && r.status !== 'matched');
   if (!rows.length) return 'Nothing waiting in the reconciliation queue — every item is matched or verified.';
-  return `Reconciliation queue (${rows.length}): ${rows.slice(0, 8).map((r) => `${r.reference_number} — PKR ${Number(r.amount || 0).toLocaleString()} — ${r.lab_name} — ${r.status.replace(/_/g, ' ')}`).join('; ')}.`;
+  return asUntrustedData(`Reconciliation queue (${rows.length}): ${rows.slice(0, 8).map((r) => `${r.reference_number} — PKR ${Number(r.amount || 0).toLocaleString()} — ${r.lab_name} — ${r.status.replace(/_/g, ' ')}`).join('; ')}.`);
 };
 
 /* -- Admin / diagnostics ----------------------------------------------- */
@@ -826,7 +888,7 @@ export const getReconciliationQueue = (ctx: VoiceContext): string => {
 export const getAuditTrail = (ctx: VoiceContext, limit = 8): string => {
   const rows = (ctx.auditEvents || []).slice(-limit).reverse();
   if (!rows.length) return 'No audit events recorded yet.';
-  return `Recent audit events (${rows.length}): ${rows.map((e) => `${String(e.timestamp).slice(0, 16)} — ${e.actor} — ${e.action.replace(/_/g, ' ')} ${e.entity_type || ''}${e.entity_ref ? ` ${e.entity_ref}` : ''}`).join('; ')}.`;
+  return asUntrustedData(`Recent audit events (${rows.length}): ${rows.map((e) => `${String(e.timestamp).slice(0, 16)} — ${e.actor} — ${e.action.replace(/_/g, ' ')} ${e.entity_type || ''}${e.entity_ref ? ` ${e.entity_ref}` : ''}`).join('; ')}.`);
 };
 
 /** Connectivity / session state. */
@@ -840,19 +902,19 @@ export const getSyncStatus = (): string => {
 export const getTemplateList = (ctx: VoiceContext): string => {
   const rows = ctx.templates || [];
   if (!rows.length) return 'No saved case templates yet. Save a case as a template from the workstation.';
-  return `Saved templates (${rows.length}): ${rows.map((t) => `${t.template_name}${t.case_type_name ? ` — ${t.case_type_name}` : ''}`).join('; ')}.`;
+  return asUntrustedData(`Saved templates (${rows.length}): ${rows.map((t) => `${t.template_name}${t.case_type_name ? ` — ${t.case_type_name}` : ''}`).join('; ')}.`);
 };
 
 /** Saved voucher log (job slips / invoice vouchers). */
 export const getVoucherList = (ctx: VoiceContext, limit = 8): string => {
   const rows = (ctx.savedVouchers || []).slice(0, limit);
   if (!rows.length) return 'No vouchers saved yet. Print a job slip or invoice to log one.';
-  return `Saved vouchers (${rows.length}): ${rows.map((v) => `${v.voucher_number} — ${v.voucher_type.replace(/_/g, ' ')} — ${v.case_number} — ${v.lab_name}${v.amount ? ` — PKR ${Number(v.amount).toLocaleString()}` : ''}`).join('; ')}.`;
+  return asUntrustedData(`Saved vouchers (${rows.length}): ${rows.map((v) => `${v.voucher_number} — ${v.voucher_type.replace(/_/g, ' ')} — ${v.case_number} — ${v.lab_name}${v.amount ? ` — PKR ${Number(v.amount).toLocaleString()}` : ''}`).join('; ')}.`);
 };
 
 /** RAG retrieval over the app knowledge base (build-time FTS index, BM25-ranked). */
 export const getRagSearch = async (q: string): Promise<string> => {
   const hits = await searchRag(q, { limit: 5 });
   if (!hits.length) return 'No matching documents found in the RAG index.';
-  return hits.map((h) => `• ${h.citation} — ${h.excerpt.replace(/\s+/g, ' ').slice(0, 200)}`).join('\n');
+  return asUntrustedData(hits.map((h) => `• ${h.citation} — ${h.excerpt.replace(/\s+/g, ' ').slice(0, 200)}`).join('\n'));
 };

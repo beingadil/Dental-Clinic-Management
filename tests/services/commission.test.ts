@@ -3,6 +3,7 @@ import {
   buildCommission,
   buildMonthPeriods,
   buildPeriods,
+  commissionPreview,
   periodKeyForDate,
   type CommissionPeriod,
 } from '../../src/services/commission';
@@ -310,5 +311,22 @@ describe('buildCommission — grouping and payouts', () => {
     });
     expect(block.rows).toHaveLength(1);
     expect(block.rows[0]).toMatchObject({ personName: 'Sana', collected: 9000 });
+  });
+});
+
+describe('statement commission preview (BILL-11)', () => {
+  it('is computed on collected money, the same basis the payout uses', () => {
+    // 100,000 billed but 20,000 collected at 5%: the partner is paid 1,000,
+    // so the statement preview must say 1,000 - not 5,000.
+    expect(commissionPreview([{ collected: 20000, rate: 5 }])).toBe(1000);
+  });
+
+  it('applies each clinic its own rate', () => {
+    expect(
+      commissionPreview([
+        { collected: 10000, rate: 5 },
+        { collected: 10000, rate: 10 },
+      ]),
+    ).toBe(1500);
   });
 });

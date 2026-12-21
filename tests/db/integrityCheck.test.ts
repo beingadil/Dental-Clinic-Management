@@ -64,6 +64,23 @@ describe('runIntegrityCheck', () => {
     expect(finding!.ok).toBe(true);
   });
 
+  it('catches a payment posted without a clinic', async () => {
+    // lab_id on receipts is plain TEXT (no FK), so PRAGMA foreign_key_check
+    // cannot see this. A 3.25M receipt with no clinic pollutes every balance.
+    const engine = await freshEngine();
+    engine.run(
+      `INSERT INTO payments (id, payment_number, amount, payment_method, payment_date, recorded_by, created_at)
+       VALUES ('pay-orphan', 'PAY-1', 3250000, 'cash', '2026-12-07', 'Cashier', '2026-12-07')`
+    );
+
+    const finding = runIntegrityCheck(engine).findings.find(
+      (f) => f.check.toLowerCase().includes('clinic')
+    );
+    expect(finding).toBeDefined();
+    expect(finding!.ok).toBe(false);
+    expect(finding!.detail).toMatch(/1 money row/);
+  });
+
   it('reports ok on a healthy, migrated database', async () => {
     const engine = await freshEngine();
     engine.run(`INSERT INTO labs (id, name, created_at) VALUES ('lab-i', 'Probe Lab', '2026-01-01')`);

@@ -16,7 +16,10 @@ export function toCSV(rows: (string | number | null | undefined)[][]): string {
   const FORMULA_TRIGGER = /^[\t\r ]*[=+\-@]/;
   const quote = (field: string | number | null | undefined): string => {
     const raw = field === null || field === undefined ? '' : String(field);
-    const s = FORMULA_TRIGGER.test(raw) ? `'${raw}` : raw;
+    // Only TEXT can be a formula. A numeric -500 is a number Excel must keep
+    // summing; prefixing it with an apostrophe turned every negative balance
+    // into a text cell (and broke the CSV/XLSX agreement).
+    const s = typeof field === 'string' && FORMULA_TRIGGER.test(raw) ? `'${raw}` : raw;
     if (/[",\n\r]/.test(s)) {
       return `"${s.replace(/"/g, '""')}"`;
     }

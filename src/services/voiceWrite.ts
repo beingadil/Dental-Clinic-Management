@@ -14,6 +14,8 @@ export interface CaseUpdateFields {
 }
 
 export interface WriteCommand {
+  /** Set when this command came from the approval queue: the gate settles it on apply. */
+  approvalId?: string;
   kind: 'payment' | 'advance' | 'createClinic' | 'setCaseStatus' | 'updateClinicField' | 'addCaseNote' | 'recordQc' | 'archiveCase' | 'updateClinicDoctor' | 'bulkArchive'
   | 'caseUpdateFields' | 'casePriority' | 'bulkCaseStatus' | 'restoreCase' | 'caseTemplateSave' | 'deleteCase' | 'purgeCase' | 'addClinicContact' | 'addClinicAddress' | 'addPricingOverride' | 'createCase' | 'applyAdvance' | 'markPaid' | 'printSettingsSave' | 'printSectionsSave' | 'notificationConfigSave' | 'closeMonth'
   | 'deleteCaseNote' | 'deleteCaseAttachment' | 'createCaseFromTemplate'
@@ -22,6 +24,7 @@ export interface WriteCommand {
   | 'recordAdjustment' | 'deleteAdjustment' | 'deletePayment' | 'updatePayment' | 'deleteInvoice' | 'issueCreditNote'
   | 'reconcileItem' | 'flagReconciliation'
   | 'saveVoucher' | 'deleteVoucher'
+  | 'fillForm' | 'themeSwitch' | 'applyPatch'
   | 'watchAdd' | 'watchRemove';
   amount: number;
   clinicHint: string;
@@ -119,4 +122,10 @@ export interface WriteCommand {
   watchRule?: import('./jarvisWatch').WatchRuleInput;
   /** Stored watch rule id to remove (watchRemove). */
   watchId?: string;
+  /** Registered form key for fillForm (e.g. "record-transaction-modal"). */
+  formTarget?: string;
+  /** Normalized field values for fillForm — shown on the gate before filling. */
+  formData?: Record<string, string | number | boolean | string[] | null | undefined>;
+  /** Theme mode for themeSwitch. */
+  themeMode?: 'light' | 'dark' | 'system';
 }

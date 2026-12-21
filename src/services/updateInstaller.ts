@@ -16,7 +16,7 @@ import { settingsRepo } from '../db/repos';
 import { checkForUpdates, checkPatch, downloadUpdate, UpdateStatus, currentVersion, isTrustedReleaseUrl, GITHUB_RELEASES_PAGE, HOT_PATCH_ENABLED } from './updateService';
 import { recordUpdateHistory, getUpdateHistory } from './updateHistory';
 import { listen } from '@tauri-apps/api/event';
-import { flushNow } from '../db/persistence';
+import { flushNow, getLastSaveError } from '../db/persistence';
 
 /*
  * The three imports above were `await import(...)` inside the functions below,
@@ -496,9 +496,25 @@ export function applyStagedUpdate(): Promise<AutoUpdatePhase> {
     setPhase({ state: 'applying', version });
     try {
       // Last flush: the installer replaces the app on the very next tick.
+      // flushNow() resolves false (it never throws) when the pending writes
+      // could not be saved, and closing the app on top of that would lose the
+      // newest clinic data - so a failed save ABORTS the apply.
+      let saved = false;
       try {
-        await flushNow();
-      } catch { /* non-fatal — the pre-update backup still protects data */ }
+        saved = await flushNow();
+      } catch {
+        saved = false;
+      }
+      if (!saved) {
+        const reason = getLastSaveError() || 'the database could not be written to storage';
+        const failed: AutoUpdatePhase = {
+          state: 'failed',
+          message: `The latest changes could not be saved (${reason}). The update was not applied - free up disk space and try again.`,
+        };
+        recordUpdateHistory({ version, state: 'failed', message: failed.message });
+        setPhase(failed);
+        return failed;
+      }
       await tauri()!.invoke('update_apply');
       // The Rust side exits the app a moment later; this state is what the UI
       // shows in the meantime so the button never looks unresponsive.

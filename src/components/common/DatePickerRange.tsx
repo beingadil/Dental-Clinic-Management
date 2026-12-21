@@ -2,6 +2,8 @@ import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import { CalendarDays, ChevronLeft, ChevronRight, X } from 'lucide-react';
 import { getTodayStr } from '../../utils/dateUtils';
+import { useToday } from './useToday';
+import { useDialogBehavior } from './ui/useDialogBehavior';
 
 /**
  * Enhanced date-range picker: text inputs with a proper calendar popup —
@@ -48,6 +50,26 @@ const parseISODate = (iso: string) => {
 };
 
 export const todayISO = () => getTodayStr();
+
+/**
+ * Years offered in the calendar's year jump.
+ *
+ * The old list was a fixed `currentYear - 5 .. currentYear + 4`: a clinic with
+ * more than five years of history could not reach an old case/payment month
+ * from the selector at all. The list is now derived around every year that
+ * matters - today, the month being viewed, and any stored value - so it always
+ * contains the year the operator is looking at and stays usable when they walk
+ * the calendar backwards with the month arrows.
+ */
+export const yearOptions = (anchorYear: number, selected: Array<number | undefined> = [], span = 5): number[] => {
+  const currentYear = new Date().getFullYear();
+  const years = [currentYear, anchorYear, ...selected].filter(
+    (y): y is number => Number.isFinite(y) && (y as number) > 1900,
+  );
+  const min = Math.min(...years) - span;
+  const max = Math.max(...years) + span;
+  return Array.from({ length: max - min + 1 }, (_, i) => min + i);
+};
 
 /** Add calendar days to a `YYYY-MM-DD` value without leaving the local day. */
 export const addDaysISO = (iso: string, days: number) => {
@@ -181,8 +203,16 @@ export const DatePickerRange: React.FC<DatePickerRangeProps> = ({
   const panelRef = useRef<HTMLDivElement>(null);
   const fromInputRef = useRef<HTMLInputElement>(null);
 
-  const today = todayISO();
+  /* Reactive "today": an app left open overnight must roll its presets and
+     today-ring over at midnight instead of freezing on yesterday. */
+  const today = useToday();
   const presets = useMemo(() => standardQuickRanges(today), [today]);
+
+  /* The panel is portalled to the end of <body>, so without this the next Tab
+     after opening walked the rest of the page, not the calendar. The hook
+     moves focus in, traps Tab, closes on Escape and restores focus to the
+     trigger - the same contract the app's dialogs use. */
+  useDialogBehavior(panelRef, open, () => setOpen(false));
 
   const [viewYear, setViewYear] = useState(() => (from ? Number(from.slice(0, 4)) : new Date().getFullYear()));
   const [viewMonth, setViewMonth] = useState(() => (from ? Number(from.slice(5, 7)) - 1 : new Date().getMonth()));
@@ -237,16 +267,6 @@ export const DatePickerRange: React.FC<DatePickerRangeProps> = ({
       window.removeEventListener('resize', measure);
       window.removeEventListener('scroll', measure, true);
     };
-  }, [open]);
-
-  // Escape closes the popup without touching the selected range.
-  useEffect(() => {
-    if (!open) return;
-    const onKey = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') setOpen(false);
-    };
-    document.addEventListener('keydown', onKey);
-    return () => document.removeEventListener('keydown', onKey);
   }, [open]);
 
   // Anchor the calendar to the active selection when the popup OPENS. Not on
@@ -437,7 +457,10 @@ export const DatePickerRange: React.FC<DatePickerRangeProps> = ({
                 aria-label="Year"
                 className="text-xs font-bold text-slate-800 bg-transparent focus:outline-none cursor-pointer tabular-nums"
               >
-                {Array.from({ length: 10 }, (_, i) => new Date().getFullYear() - 5 + i).map((y) => (
+                {yearOptions(viewYear, [
+                  from ? Number(from.slice(0, 4)) : undefined,
+                  to ? Number(to.slice(0, 4)) : undefined,
+                ]).map((y) => (
                   <option key={y} value={y}>{y}</option>
                 ))}
               </select>

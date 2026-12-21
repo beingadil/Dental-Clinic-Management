@@ -120,10 +120,11 @@ export const SettingsView: React.FC = () => {
     { id: 'account', label: 'My Account & Security', icon: User, group: 'Account & Access', allowed: true },
     { id: 'preferences', label: 'Application Defaults', icon: Sliders, group: 'Account & Access', allowed: true },
     { id: 'audit', label: 'Jarvis Audit', icon: Activity, group: 'Account & Access', allowed: true },
-    /* Not `true`: this tab edits the machine-wide AI provider keys and voice
-     settings, so it follows the preferences permission like every other
-     system-wide setting instead of being open to every role. */
-  { id: 'jarvis', label: 'Jarvis AI', icon: Bot, group: 'Account & Access', allowed: may('prefs:edit') },
+    /* Not `true` and not `prefs:edit`: this tab edits the machine-wide AI
+       provider keys and endpoint. `prefs:edit` is held by every built-in role
+       (Audit Checker included), so it never was a gate. `ai:configure` is
+       Super Admin only (pinned in DESTRUCTIVE_ACTIONS). */
+    { id: 'jarvis', label: 'Jarvis AI', icon: Bot, group: 'Account & Access', allowed: may('ai:configure') },
     { id: 'security', label: 'Module Security', icon: ShieldCheck, group: 'Account & Access', allowed: may('users:manage') },
     { id: 'backup', label: 'Database & Backup', icon: Database, group: 'Data & System', allowed: may('backup:restore') },
     { id: 'testing', label: 'System Reset', icon: Trash2, group: 'Data & System', allowed: may('data:wipe') },
@@ -134,6 +135,17 @@ export const SettingsView: React.FC = () => {
     (acc[t.group] = acc[t.group] || []).push(t);
     return acc;
   }, {});
+
+  /* Opening on a tab this role cannot see left the page blank: the nav had no
+     current item and the content area rendered nothing (08-021). Fall back to
+     the first allowed tab, and again whenever a permission change hides the
+     active one. Runs after the render that observed the mismatch, so it never
+     loops: once activeTab is allowed the condition is false. */
+  useEffect(() => {
+    if (!visibleTabs.some((t) => t.id === activeTab)) {
+      setActiveTab((visibleTabs[0]?.id ?? 'account') as typeof activeTab);
+    }
+  }, [activeTab, visibleTabs]);
 
   return (
     /* `.ms-surface` on the module root is the whole migration lever: every
@@ -252,7 +264,7 @@ export const SettingsView: React.FC = () => {
         {activeTab === 'testing' && may('data:wipe') && <TestingTab />}
         {activeTab === 'preferences' && <PreferencesTab />}
         {activeTab === 'audit' && <JarvisAuditTab />}
-        {activeTab === 'jarvis' && <JarvisAiTab />}
+        {activeTab === 'jarvis' && may('ai:configure') && <JarvisAiTab />}
         {activeTab === 'security' && may('users:manage') && <ModuleSecurityTab />}
         {activeTab === 'print' && may('print:edit') && <PrintTab />}
         {activeTab === 'updates' && may('updates:install') && <UpdatesTab />}

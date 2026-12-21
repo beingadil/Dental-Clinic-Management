@@ -3,7 +3,8 @@ import { compareInvoiceEntryOrder, invoiceEntryDate } from '../../services/invoi
 import React, { useState, useMemo, useEffect, useRef } from 'react';
 import { useApp } from '../../context/AppContext';
 import { PaymentAttachment, PaymentRecord } from '../../types';
-import { validateFile } from '../../services/fileValidation';
+import { validateFileContent, PAYMENT_PROOF_FILE_OPTIONS } from '../../services/fileValidation';
+import { readFileAsDataUrl } from '../../utils/fileUtils';
 import { canPost } from '../../services/permissions';
 import { useJarvisForm } from '../../services/jarvisForms';
 import {
@@ -272,28 +273,36 @@ export const RecordTransactionModal: React.FC<RecordTransactionModalProps> = ({
     if (allocationError) setAllocationError('');
   };
 
-  const handleFileUpload = (e: React.ChangeEvent<HTMLInputElement>) => {
+  const handleFileUpload = async (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
     if (file) {
-      // B5: a multi-MB proof becomes base64 inside the synced row and every
-      // .dentalbackup — validate before it reaches the engine.
-      const check = validateFile(file, { maxMB: 2, mimeAllow: ['image/', 'application/pdf'] });
+      // B5 / ADV-08: a multi-MB proof becomes base64 inside the synced row and
+      // every .dentalbackup. Validate the bytes (not the browser MIME string)
+      // before anything reaches the engine.
+      const check = await validateFileContent(file, PAYMENT_PROOF_FILE_OPTIONS);
       if (!check.ok) {
         setFormError(check.error || 'File not accepted.');
+        setProofUrl('');
+        setProofName('');
+        setProofSize('');
+        setProofType('');
         e.target.value = '';
         return;
       }
-      setFormError('');
-      setProofName(file.name);
-      const reader = new FileReader();
-      reader.onloadend = () => {
-        setProofUrl(reader.result as string);
-      };
-      reader.readAsDataURL(file);
-      // Honest metadata: record the real size and type, not placeholders.
-      const sizeKb = file.size / 1024;
-      setProofSize(sizeKb >= 1024 ? `${(sizeKb / 1024).toFixed(1)} MB` : `${Math.max(1, Math.round(sizeKb))} KB`);
-      setProofType(file.type);
+      const mime = check.mime || 'application/octet-stream';
+      try {
+        const dataUrl = await readFileAsDataUrl(new Blob([file], { type: mime }));
+        setFormError('');
+        setProofName(file.name);
+        setProofUrl(dataUrl);
+        // Honest metadata: record the sniffed type and the real size.
+        const sizeKb = file.size / 1024;
+        setProofSize(sizeKb >= 1024 ? `${(sizeKb / 1024).toFixed(1)} MB` : `${Math.max(1, Math.round(sizeKb))} KB`);
+        setProofType(mime);
+      } catch {
+        setFormError('Could not read the selected file.');
+        e.target.value = '';
+      }
     }
   };
 
@@ -320,6 +329,13 @@ export const RecordTransactionModal: React.FC<RecordTransactionModalProps> = ({
     if (amount <= 0) {
       setAmountError('Please enter a valid amount greater than 0.');
       document.getElementById('payment-amount')?.focus();
+      return;
+    }
+    /* The picker is marked required; enforce it. A receipt with no clinic
+       posts money against nothing (or the wrong clinic). */
+    if (!clinicId) {
+      setFormError('Select the clinic this money belongs to.');
+      document.getElementById('payment-clinic-picker')?.focus();
       return;
     }
 
@@ -535,7 +551,9 @@ export const RecordTransactionModal: React.FC<RecordTransactionModalProps> = ({
                         { value: 'cash', label: 'Cash in Hand' },
                         { value: 'bank', label: 'Bank Transfer / Online / IBFT' },
                         { value: 'cheque', label: 'Cheque / Demand Draft' },
-                        ...(mode === 'payment' ? [{ value: 'advance', label: `Clinic Credit Wallet (${formatPKR(clinicAdvanceWallet)})` }] : []),
+                        /* No "Clinic Credit Wallet" channel: held credit is
+                           applied from the invoice drawer, where the wallet is
+                           actually deducted and the 0/0 memo is posted. */
                       ]}
                     />
                   </div>
@@ -559,12 +577,12 @@ export const RecordTransactionModal: React.FC<RecordTransactionModalProps> = ({
                 </div>
               </section>
 
-              <div className="my-6 border-t border-slate-200/70" aria-hidden="true" />
+              <div className="my-5 border-t border-slate-200/70" aria-hidden="true" />
 
               <div className="grid items-start gap-6 xl:grid-cols-[minmax(0,5fr)_minmax(0,7fr)]">
 
                 {/* ── 2 · LEFT · WHAT ELSE THE RECEIPT CARRIES ──────────── */}
-                <div className="min-w-0 space-y-6">
+                <div className="min-w-0 space-y-5">
                   {/* Reference was the third field on the form and sat behind a
                       collapsed <details> labelled "Optional", so a cheque or
                       transfer number had to be hunted for. It stays open, in
@@ -668,7 +686,7 @@ export const RecordTransactionModal: React.FC<RecordTransactionModalProps> = ({
                 </div>
 
                 {/* ── 3 · RIGHT · ALLOCATION AND PREVIEW ────────────────── */}
-                <aside className="min-w-0 space-y-6">
+                <aside className="min-w-0 space-y-5">
                   {mode === 'payment' && (
                     <section aria-labelledby="payment-allocations" className="space-y-3">
                       {/* Collapsed by default. The common case is a deposit against
@@ -878,17 +896,26 @@ export const RecordTransactionModal: React.FC<RecordTransactionModalProps> = ({
                     <h4 id="payment-preview" className="text-xs font-bold text-slate-800">
                       Position &amp; ledger
                     </h4>
-                    <dl className="flex flex-wrap gap-x-10 gap-y-3">
-                      <div className="min-w-0">
+                    {/* One figure per ruled line, label left, amount right:
+                        the reader compares two numbers down a column, not two
+                        floating captions across a wrapping row. */}
+                    <dl className="divide-y divide-slate-100 text-sm">
+                      <div className="flex items-baseline justify-between gap-3 py-1.5">
                         <dt className="text-[11px] text-slate-500">Net outstanding</dt>
-                        <dd className="ds-num truncate text-sm font-semibold text-slate-800">
+                        <dd className="ds-num whitespace-nowrap font-semibold text-slate-800">
                           {formatPKR(clinicTotalDue)}
                         </dd>
                       </div>
-                      <div className="min-w-0">
+                      <div className="flex items-baseline justify-between gap-3 py-1.5">
                         <dt className="text-[11px] text-slate-500">Advance credit</dt>
-                        <dd className="ds-num truncate text-sm font-semibold text-ds-pos-ink">
+                        <dd className="ds-num whitespace-nowrap font-semibold text-ds-pos-ink">
                           {formatPKR(clinicAdvanceWallet)}
+                        </dd>
+                      </div>
+                      <div className="flex items-baseline justify-between gap-3 py-1.5">
+                        <dt className="text-[11px] text-slate-500">This payment</dt>
+                        <dd className="ds-num whitespace-nowrap font-bold text-slate-900">
+                          {formatPKR(amount)}
                         </dd>
                       </div>
                     </dl>

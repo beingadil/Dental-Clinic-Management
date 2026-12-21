@@ -42,6 +42,9 @@ export const DESTRUCTIVE_ACTIONS: ReadonlySet<string> = new Set([
   'users:manage',
   'invoice:void',
   'backup:restore',
+  // Machine-wide AI provider keys and endpoint: whoever holds it can point
+  // the stored key at their own host. Pinned like the other authority actions.
+  'ai:configure',
 ]);
 
 /** Module grouping for the permission manager UI. */
@@ -90,6 +93,7 @@ export const PERMISSION_MODULES: { module: string; actions: { key: string; label
   { module: 'Settings', actions: [
     { key: 'settings:view', label: 'View settings' },
     { key: 'prefs:edit', label: 'Edit preferences' },
+    { key: 'ai:configure', label: 'Configure AI providers' },
     { key: 'branding:edit', label: 'Edit branding' },
     { key: 'print:edit', label: 'Edit print templates' },
     { key: 'notifications:edit', label: 'Edit notification config' },
@@ -143,6 +147,7 @@ export type BillingAction =
 export type SystemAction =
   | 'view'
   | 'prefs:edit'
+  | 'ai:configure'
   | 'branding:edit'
   | 'print:edit'
   | 'notifications:edit'

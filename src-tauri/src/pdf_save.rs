@@ -22,6 +22,7 @@
 //! Windows message loop while waiting for the async print. The tauri command
 //! thread blocks on a channel with a 30 s timeout.
 
+use std::path::{Path, PathBuf};
 use std::sync::mpsc;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use tauri::Manager as _;
@@ -173,9 +174,75 @@ fn print_to_pdf_blocking(
     Ok(())
 }
 
-/// Copy the whole PDF stream into `path` via a Win32 file stream.
+/// Sibling temp path for a staged write: same directory as the target (so the
+/// final rename stays on one volume) and unique per call, so two saves cannot
+/// share a temp file.
+fn staged_temp_path(target: &Path) -> PathBuf {
+    use std::sync::atomic::{AtomicU64, Ordering};
+    static SEQ: AtomicU64 = AtomicU64::new(0);
+    let name = target
+        .file_name()
+        .and_then(|n| n.to_str())
+        .unwrap_or("output.pdf");
+    target.with_file_name(format!(
+        ".{name}.{}.{}.tmp",
+        std::process::id(),
+        SEQ.fetch_add(1, Ordering::Relaxed)
+    ))
+}
+
+/// Runs `write` against a sibling temp file and only replaces `target` when it
+/// reports success.
+///
+/// The target is the file the operator chose: the old Win32 copy opened it with
+/// STGM_CREATE and streamed into it, so a failure halfway through the capture
+/// left the previous file truncated and a partial PDF in its place. A failed
+/// write here removes the temp and leaves the target byte-for-byte intact.
+fn write_target_atomically<F>(target: &Path, write: F) -> Result<(), String>
+where
+    F: FnOnce(&Path) -> Result<(), String>,
+{
+    let tmp = staged_temp_path(target);
+    match write(&tmp) {
+        Ok(()) => match std::fs::rename(&tmp, target) {
+            Ok(()) => Ok(()),
+            Err(e) => {
+                let _ = std::fs::remove_file(&tmp);
+                Err(format!("cannot replace {}: {e}", target.display()))
+            }
+        },
+        Err(e) => {
+            let _ = std::fs::remove_file(&tmp);
+            Err(e)
+        }
+    }
+}
+
+/// Copy the whole PDF stream into `path`.
+///
+/// The stream goes to a temp file first and the target is replaced only after
+/// the complete copy (see [`write_target_atomically`]).
 unsafe fn copy_stream_to_file(src: &IStream, path: &str) -> windows_core::Result<()> {
-    let wide: Vec<u16> = path.encode_utf16().chain(std::iter::once(0)).collect();
+    // Defence in depth at the Win32 boundary itself: the wide buffer below is
+    // NUL-terminated, so an interior NUL would silently open a different file
+    // than the caller validated.
+    if path.contains('\0') {
+        return Err(WinError::new(E_FAIL, "path contains an interior NUL"));
+    }
+    write_target_atomically(Path::new(path), |tmp| {
+        copy_stream_into(src, tmp).map_err(|e| e.to_string())
+    })
+    .map_err(|e| WinError::new(E_FAIL, e))
+}
+
+/// The Win32 half of the copy: opens `path` (truncating it) and drains `src`
+/// into it. Only ever pointed at a temp file, never at the operator's target.
+unsafe fn copy_stream_into(src: &IStream, path: &Path) -> windows_core::Result<()> {
+    let wide: Vec<u16> = path
+        .to_string_lossy()
+        .encode_utf16()
+        .chain(std::iter::once(0))
+        .collect();
 
     // CREATEFILE2_* option flags live in Win32::Storage::FileSystem, which we
     // deliberately do not pull in; SHCreateStreamOnFileEx's grfmode (STGM)
@@ -206,6 +273,43 @@ unsafe fn copy_stream_to_file(src: &IStream, path: &str) -> windows_core::Result
         }
     }
     Ok(())
+}
+
+/// Gate for a PDF save target.
+///
+/// The dialog filter is UX only: the path arrives from the webview, so the
+/// extension and the "not a directory" rules are enforced here. The result is
+/// the parsed path the command keeps using.
+fn validate_pdf_target(path: &str) -> Result<std::path::PathBuf, String> {
+    // An interior NUL is the dangerous one: the Win32 call below converts this
+    // path to a NUL-terminated wide string, so `tax.docx\0.pdf` would pass a
+    // `.pdf` suffix check and then open + truncate `tax.docx`.
+    if path.is_empty() || path.contains('\0') {
+        return Err("Invalid file path.".into());
+    }
+    let target = std::path::PathBuf::from(path);
+    // `.` and `..` never come from a Save dialog; accepting them only makes
+    // the path the gate checked differ from the path Win32 resolves.
+    if target.components().any(|c| {
+        matches!(
+            c,
+            std::path::Component::CurDir | std::path::Component::ParentDir
+        )
+    }) {
+        return Err("Invalid file path.".into());
+    }
+    if target.is_dir() {
+        return Err("Refusing to overwrite a directory.".into());
+    }
+    let name_ends_pdf = target
+        .file_name()
+        .and_then(|n| n.to_str())
+        .map(|n| n.to_ascii_lowercase().ends_with(".pdf"))
+        .unwrap_or(false);
+    if !name_ends_pdf {
+        return Err("File name must end with .pdf".into());
+    }
+    Ok(target)
 }
 
 /// Tauri command: the file dialog runs on the JS side (dialog plugin); this
@@ -240,24 +344,13 @@ pub async fn save_webview_as_pdf(
     margin_mm: Option<f64>,
     paper: Option<String>,
 ) -> Result<String, String> {
-    let target = std::path::PathBuf::from(&path);
-    if target.is_dir() {
-        return Err("Refusing to overwrite a directory.".into());
-    }
+    let target = validate_pdf_target(&path)?;
     // Same boundary as every export: never into the app's own trees.
     if crate::is_inside_app_dirs(webview.app_handle(), &target) {
         return Err(
             "Refusing to write inside the application's own data or install folder. Choose another destination."
                 .into(),
         );
-    }
-    let name_ends_pdf = target
-        .file_name()
-        .and_then(|n| n.to_str())
-        .map(|n| n.to_ascii_lowercase().ends_with(".pdf"))
-        .unwrap_or(false);
-    if !name_ends_pdf {
-        return Err("File name must end with .pdf".into());
     }
 
     // Validate before scheduling any WebView2 work: a bad margin is a caller
@@ -372,6 +465,100 @@ mod tests {
         // The extremes are still accepted.
         assert!(margin_inches(Some(0.0)).is_ok());
         assert!(margin_inches(Some(MAX_MARGIN_MM)).is_ok());
+    }
+
+    // --- PDF target gate: the path arrives from the webview ---
+
+    #[test]
+    fn pdf_target_accepts_a_normal_pdf_path() {
+        assert!(validate_pdf_target("invoice.pdf").is_ok());
+        assert!(validate_pdf_target("C:\\Exports\\Statement-2026.PDF").is_ok());
+    }
+
+    /// Win32 takes a NUL-terminated wide string. `tax.docx\0.pdf` passes a
+    /// plain `.pdf` suffix check, then the kernel sees only `tax.docx` and
+    /// STGM_CREATE truncates it: an arbitrary-file overwrite that writes the
+    /// rendered PDF (patient data included) into a non-PDF file.
+    #[test]
+    fn pdf_target_rejects_an_interior_nul() {
+        assert!(validate_pdf_target("tax.docx\0.pdf").is_err());
+        assert!(validate_pdf_target("\0invoice.pdf").is_err());
+    }
+
+    #[test]
+    fn pdf_target_rejects_non_normal_components() {
+        assert!(validate_pdf_target("..\\invoice.pdf").is_err());
+        assert!(validate_pdf_target("sub/../invoice.pdf").is_err());
+        assert!(validate_pdf_target("./invoice.pdf").is_err());
+    }
+
+    #[test]
+    fn pdf_target_rejects_a_directory() {
+        let dir = std::env::temp_dir().join(format!("dental-pdf-dir-{}.pdf", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        assert!(validate_pdf_target(dir.to_str().unwrap()).is_err());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn pdf_target_rejects_a_name_that_is_not_pdf() {
+        assert!(validate_pdf_target("invoice.docx").is_err());
+        assert!(validate_pdf_target("invoice").is_err());
+        assert!(validate_pdf_target("").is_err());
+    }
+
+    // --- RB-14: a failed capture must never cost the chosen file ---
+
+    /// The Win32 copy opened the operator's chosen file with STGM_CREATE
+    /// (truncate) and streamed into it: a failure halfway through the print
+    /// left the previous file destroyed and half a PDF in its place. The
+    /// staged write only replaces the target after the whole copy succeeded.
+    #[test]
+    fn a_failed_pdf_write_leaves_the_previous_file_intact() {
+        let dir = std::env::temp_dir().join(format!("dental-pdf-atomic-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let target = dir.join("invoice.pdf");
+        std::fs::write(&target, b"previous statement").unwrap();
+
+        let result = write_target_atomically(&target, |tmp| {
+            // The stream dies after a partial write, exactly like a failed
+            // WebView2 capture or a full disk.
+            std::fs::write(tmp, b"half a pdf").unwrap();
+            Err("the stream failed".to_string())
+        });
+
+        assert!(result.is_err());
+        assert_eq!(
+            std::fs::read(&target).unwrap(),
+            b"previous statement",
+            "the chosen file must survive a failed capture"
+        );
+        assert_eq!(
+            std::fs::read_dir(&dir).unwrap().count(),
+            1,
+            "no partial temp may be left beside the target"
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_completed_pdf_write_replaces_the_target() {
+        let dir = std::env::temp_dir().join(format!("dental-pdf-atomic-ok-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let target = dir.join("invoice.pdf");
+        std::fs::write(&target, b"previous statement").unwrap();
+
+        write_target_atomically(&target, |tmp| {
+            std::fs::write(tmp, b"%PDF-1.7 complete").map_err(|e| e.to_string())
+        })
+        .unwrap();
+
+        assert_eq!(std::fs::read(&target).unwrap(), b"%PDF-1.7 complete");
+        assert_eq!(std::fs::read_dir(&dir).unwrap().count(), 1);
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }
 

@@ -102,6 +102,10 @@ export interface KpiRow {
   overdueCount: number;
   totalBilled: number;
   totalCollected: number;
+  /** Every active case due after today — the full population behind the
+   *  deliveries ring. The panel list is capped at four rows, so its length
+   *  cannot be the denominator of a "real proportion". */
+  upcomingDeliveries: number;
 }
 
 export function computeKpis(input: MetricsInput): KpiRow {
@@ -110,15 +114,17 @@ export function computeKpis(input: MetricsInput): KpiRow {
 
   const active = cases.filter(isActive);
 
-  // Active-case growth compares the last 7 days of creation against the 7
-  // before it. Comparing against "last week's snapshot" would need a stored
-  // snapshot we do not have, so this is the honest version of the delta.
+  // Active-case growth is the change in the ACTIVE population over the last
+  // seven days: a week that registers ten cases and delivers twelve is a fall,
+  // not a rise. Reconstructed from the recorded transitions - counting raw
+  // registrations treated delivered, cancelled, archived and draft cases as
+  // growth and could show an upward arrow beside a falling count.
   const weekStart = offsetDay(today, -7);
-  const priorStart = offsetDay(today, -14);
-  const recent = cases.filter((c) => dayOf(c.created_at) >= weekStart).length;
-  const prior = cases.filter(
-    (c) => dayOf(c.created_at) >= priorStart && dayOf(c.created_at) < weekStart
-  ).length;
+  const activeAtWeekStart = cases.filter((c) => {
+    if (dayOf(c.created_at) >= weekStart) return false; // did not exist yet
+    if (c.archived_at && dayOf(c.archived_at) < weekStart) return false; // already put away
+    return ACTIVE_STATUSES.includes(statusAt(c, weekStart));
+  }).length;
 
   const totalBilled = invoices.reduce((s, i) => s + i.final_amount, 0);
   const totalCollected = invoices.reduce((s, i) => s + (i.amount_paid || 0), 0);
@@ -141,7 +147,7 @@ export function computeKpis(input: MetricsInput): KpiRow {
 
   return {
     activeCases: active.length,
-    activeDelta: recent - prior,
+    activeDelta: active.length - activeAtWeekStart,
     /* isActive AND isBench: an archived case keeps its status, so a status-only
        filter counted it as work still on the bench. */
     inProduction: cases.filter((c) => isActive(c) && isBench(c)).length,
@@ -163,6 +169,9 @@ export function computeKpis(input: MetricsInput): KpiRow {
     overdueCount: overdueInvoices.length,
     totalBilled,
     totalCollected,
+    upcomingDeliveries: cases.filter(
+      (c) => isActive(c) && !!c.delivery_date && (c.delivery_date || '') > today
+    ).length,
   };
 }
 
@@ -359,6 +368,21 @@ function lastTransition(c: DentalCase): string | undefined {
   return h.length ? h[h.length - 1].timestamp : c.updated_at;
 }
 
+/**
+ * The status a case held at the start of `day`, from its recorded history.
+ *
+ * Used to reconstruct the active population of a past date: the case's
+ * current status says nothing about last week. Falls back to the current
+ * status when no transition was recorded - no data, no invented history.
+ */
+function statusAt(c: DentalCase, day: string): CaseStatus {
+  let status: CaseStatus | null = null;
+  for (const h of c.history || []) {
+    if (dayOf(h.timestamp) < day) status = h.status;
+  }
+  return status ?? c.status;
+}
+
 export function computeTodaySchedule(input: MetricsInput, limit = 4): ScheduleRow[] {
   const today = input.todayStr ?? getTodayStr();
   /* isActive, not a local status check: delivered cases due today still belong
@@ -507,6 +531,45 @@ export function computeRevenue(input: MetricsInput, points = 6): RevenueSummary 
     overduePct: pct(overdue),
     series,
     momPct,
+  };
+}
+
+/**
+ * The Revenue panel's split bar as DISJOINT parts.
+ *
+ * Overdue is a subset of outstanding, so drawing all three side by side added
+ * the late money twice and the bar's widths summed to 200-300% - every segment
+ * then squeezed by flexbox and the proportions became meaningless. The parts
+ * are collected + (outstanding - overdue) + overdue, and each share divides by
+ * their sum, so the bar is a real part-to-whole even when collections come
+ * from invoices outside the billed window.
+ */
+export interface CollectionSplit {
+  collected: number;
+  /** Outstanding that is not yet overdue. */
+  open: number;
+  overdue: number;
+  /** The disjoint whole the shares divide by. */
+  total: number;
+  collectedShare: number;
+  openShare: number;
+  overdueShare: number;
+}
+
+export function computeCollectionSplit(revenue: RevenueSummary): CollectionSplit {
+  const collected = Math.max(0, revenue.collected);
+  const overdue = Math.max(0, revenue.overdue);
+  const open = Math.max(0, revenue.outstanding - overdue);
+  const total = collected + open + overdue;
+  const share = (part: number) => (total > 0 ? Math.min(1, part / total) : 0);
+  return {
+    collected,
+    open,
+    overdue,
+    total,
+    collectedShare: share(collected),
+    openShare: share(open),
+    overdueShare: share(overdue),
   };
 }
 

@@ -34,7 +34,6 @@ import {
   Send,
   ShieldAlert,
   ShieldCheck,
-  TrendingUp,
   Truck,
   Wallet,
   Zap,
@@ -52,6 +51,7 @@ import {
   type ScheduleRow,
   type UpcomingRow,
   type WorkflowStage,
+  computeCollectionSplit,
 } from './dashboardMetrics';
 import { formatTimeAgo } from '../../utils/dateUtils';
 import type { QueueId } from './CaseQueueModal';
@@ -333,6 +333,10 @@ export const KpiCards: React.FC<{
      to the data is a lie drawn in a circle. */
   const allCases = Math.max(totalCases ?? kpis.activeCases, 1);
   const billedTotal = Math.max(billed ?? kpis.totalBilled, 0);
+  /* The panel's Upcoming list is capped at four rows, so its length is not a
+     population. The KPI carries the full count; the prop is only a floor for
+     callers that already know a larger one. */
+  const upcomingTotal = Math.max(upcomingCount, kpis.upcomingDeliveries);
   /* The real balance, never `billed - collected`: that difference still counts
      a credit note as owed, so a fully credited invoice displayed as
      outstanding money. */
@@ -381,8 +385,8 @@ export const KpiCards: React.FC<{
       actionLabel: 'View schedule',
       onAction: () => onGo('cases'),
       signal:
-        kpis.deliveriesToday + upcomingCount > 0
-          ? Math.min(1, kpis.deliveriesToday / (kpis.deliveriesToday + upcomingCount))
+        kpis.deliveriesToday + upcomingTotal > 0
+          ? Math.min(1, kpis.deliveriesToday / (kpis.deliveriesToday + upcomingTotal))
           : 0,
     },
     {
@@ -940,13 +944,14 @@ export const RevenueCollections: React.FC<{
   revenue: RevenueSummary;
   onInvoices: () => void;
 }> = ({ revenue, onInvoices }) => {
-  const empty = revenue.billed === 0;
+  /* Billing and collection are independent: a month can collect against old
+     invoices while issuing none. Only a period with no activity at all is
+     empty - hidding collections behind "Nothing billed" lost real cash. */
+  const empty = revenue.billed === 0 && revenue.collected === 0 && revenue.series.length === 0;
 
-  // Shares are computed from the three parts, so they always sum to 100% even
-  // when one of them is zero — the reference bar reads as one whole.
-  const collectedShare = revenue.billed > 0 ? revenue.collected / revenue.billed : 0;
-  const outstandingShare = revenue.billed > 0 ? revenue.outstanding / revenue.billed : 0;
-  const overdueShare = revenue.billed > 0 ? revenue.overdue / revenue.billed : 0;
+  /* Overdue sits INSIDE outstanding, so the bar draws three disjoint parts:
+     collected, the rest of the balance, and the late part of it. */
+  const split = computeCollectionSplit(revenue);
 
   const legend = [
     { key: 'collected', label: 'Collected', value: revenue.collected, pct: revenue.collectedPct, dot: 'bg-ds-pos' },
@@ -978,33 +983,33 @@ export const RevenueCollections: React.FC<{
           <div className="ds-figure dk-revenue-figure">
             {revenue.billed > 0 ? formatPKR(revenue.billed) : EM}
           </div>
-          <p className="text-[11px] mt-1.5 font-semibold text-ds-pos-ink flex items-center gap-1">
-            {revenue.momPct === null ? (
-              <span className="text-ds-muted font-medium">No prior month to compare</span>
-            ) : (
-              <>
-                <TrendingUp className="w-3 h-3" strokeWidth={2.4} />
-                {revenue.momPct >= 0 ? '↑' : '↓'} {Math.abs(revenue.momPct)}% vs previous period
-              </>
-            )}
-          </p>
 
           <div className="dk-split mt-3" role="img" aria-label="Collection split">
-            <span className="dk-split-seg bg-ds-pos" style={{ width: `${collectedShare * 100}%` }} />
-            <span className="dk-split-seg bg-ds-warn" style={{ width: `${outstandingShare * 100}%` }} />
-            <span className="dk-split-seg bg-ds-risk" style={{ width: `${overdueShare * 100}%` }} />
+            <span className="dk-split-seg bg-ds-pos" style={{ width: `${split.collectedShare * 100}%` }} />
+            <span className="dk-split-seg bg-ds-warn" style={{ width: `${split.openShare * 100}%` }} />
+            <span className="dk-split-seg bg-ds-risk" style={{ width: `${split.overdueShare * 100}%` }} />
           </div>
 
           <dl className="mt-3 space-y-1.5">
             {legend.map((row) => (
-              <div key={row.key} className="flex items-center justify-between gap-2 text-[11px]">
+              <div key={row.key} className="flex items-start justify-between gap-2 text-[11px]">
                 <dt className="flex items-center gap-1.5 text-ds-body min-w-0">
                   <span className={`w-2 h-2 rounded-full shrink-0 ${row.dot}`} />
                   <span className="truncate">{row.label}</span>
                 </dt>
-                <dd className="ds-figure text-[11px] font-bold whitespace-nowrap">
+                <dd className="ds-figure text-[11px] font-bold whitespace-nowrap text-right">
                   {formatPKR(Math.round(row.value))}
                   {row.pct !== null && <span className="text-ds-muted font-medium"> ({row.pct}%)</span>}
+                  {/* The delta is a COLLECTIONS figure - it belongs to the cash
+                      row, not under the billed total where it read as billing
+                      growth. */}
+                  {row.key === 'collected' && (
+                    <span className="block text-[9px] font-semibold text-ds-pos-ink">
+                      {revenue.momPct === null
+                        ? 'No prior collections to compare'
+                        : `${revenue.momPct >= 0 ? '↑' : '↓'} ${Math.abs(revenue.momPct)}% vs previous period`}
+                    </span>
+                  )}
                 </dd>
               </div>
             ))}

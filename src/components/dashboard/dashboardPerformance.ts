@@ -32,10 +32,19 @@ const inMonth = (dateStr: string | undefined, monthPrefix: string) =>
 const titleCase = (s: string) =>
   s.replace(/[_-]+/g, ' ').replace(/\s+/g, ' ').trim().replace(/\b\w/g, (m) => m.toUpperCase());
 
-/** Timestamp of the most recent status transition recorded on the case. */
-function lastTransition(c: DentalCase): string | undefined {
-  const h = c.history || [];
-  return h.length ? h[h.length - 1].timestamp : c.updated_at;
+/**
+ * The day a case actually reached `delivered`, from its recorded history.
+ *
+ * Not `delivery_date` - that is the promise, so a case delivered today with a
+ * next-month promise was missing, and one promised this month but delivered
+ * later was included. Not `updated_at` either: every later edit moves it.
+ * Falls back to the edit stamp only when the case is delivered with no
+ * recorded transition at all.
+ */
+function deliveredDay(c: DentalCase): string {
+  const entry = (c.history || []).find((h) => h.status === 'delivered');
+  if (entry) return dayOf(entry.timestamp);
+  return c.status === 'delivered' ? dayOf(c.updated_at) : '';
 }
 
 export function computePerformance(input: {
@@ -47,36 +56,48 @@ export function computePerformance(input: {
   const monthPrefix = today.slice(0, 7);
   const { cases, invoices } = input;
 
-  const completed = cases.filter((c) => c.status === 'delivered');
-  const monthCompleted = completed.filter((c) => inMonth(c.delivery_date, monthPrefix));
+  /* ONE window for every completion row. These used to mix all-time
+     (turnaround, on-time, rework) with month-to-date (completed) under a
+     "This month" subtitle, so three rows described a different period than
+     the one they claimed. */
+  const monthCompleted = cases.filter((c) => inMonth(deliveredDay(c), monthPrefix));
 
   // On-time = reached delivered on or before the promised delivery date.
-  const onTime = completed.filter((c) => {
-    const t = dayOf(lastTransition(c));
+  const onTime = monthCompleted.filter((c) => {
+    const t = deliveredDay(c);
     return !!t && !!c.delivery_date && t <= c.delivery_date;
   });
 
-  const turnarounds = completed
-    .filter((c) => c.created_at && c.delivery_date)
-    .map((c) => daysDiff(c.delivery_date, dayOf(c.created_at)));
+  const turnarounds = monthCompleted
+    .filter((c) => c.created_at && deliveredDay(c))
+    .map((c) => daysDiff(deliveredDay(c), dayOf(c.created_at)));
   const avgTurnaround =
     turnarounds.length > 0
       ? Math.round((turnarounds.reduce((s, d) => s + d, 0) / turnarounds.length) * 10) / 10
       : null;
 
-  // Rework = every revision transition ever recorded, against completed cases.
-  const reworkEvents = cases.reduce(
-    (s, c) => s + (c.history || []).filter((h) => h.status === 'revision').length,
-    0
-  );
+  /* Rework = the share of COMPLETED cases that were sent back at least once.
+     Counting revision events against completed cases is not a rate of cases:
+     two revisions on one case read 200%, and open cases' revisions counted
+     against a denominator they were not part of. */
+  const reworked = monthCompleted.filter((c) =>
+    (c.history || []).some((h) => h.status === 'revision')
+  ).length;
   const reworkRate =
-    completed.length > 0 ? Math.round((reworkEvents / completed.length) * 1000) / 10 : null;
+    monthCompleted.length > 0 ? Math.round((reworked / monthCompleted.length) * 1000) / 10 : null;
 
   // Booking day first, matching the Revenue panel's window rule.
   const monthInvoices = invoices.filter((i) => inMonth(i.created_at || i.issue_date, monthPrefix));
   const monthBilled = monthInvoices.reduce((s, i) => s + i.final_amount, 0);
+  /* Denominator from the SAME population as the numerator: the cases behind
+     this month's invoices. A case with two invoices counts once; an invoice
+     with no case still counts as itself, so no money is averaged over cases
+     that are not it (the old month-delivered denominator could be anything). */
+  const monthInvoiceCases = new Set(
+    monthInvoices.map((i) => i.case_id || i.case_number || i.id)
+  );
   const revenuePerCase =
-    monthCompleted.length > 0 ? Math.round(monthBilled / monthCompleted.length) : null;
+    monthInvoiceCases.size > 0 ? Math.round(monthBilled / monthInvoiceCases.size) : null;
 
   const topOf = <T,>(items: T[], key: (t: T) => string, value: (t: T) => number): string | null => {
     const tally = new Map<string, number>();
@@ -100,7 +121,7 @@ export function computePerformance(input: {
     row('Avg. Turnaround', avgTurnaround === null ? null : `${avgTurnaround} days`),
     row(
       'On-Time Delivery',
-      completed.length === 0 ? null : `${Math.round((onTime.length / completed.length) * 100)}%`
+      monthCompleted.length === 0 ? null : `${Math.round((onTime.length / monthCompleted.length) * 100)}%`
     ),
     row('Cases Completed', monthCompleted.length === 0 ? null : monthCompleted.length.toString()),
     row('Rework Rate', reworkRate === null ? null : `${reworkRate}%`),

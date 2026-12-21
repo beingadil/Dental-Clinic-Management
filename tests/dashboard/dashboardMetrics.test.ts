@@ -632,3 +632,144 @@ describe('computeDashboardMetrics', () => {
     expect(json).not.toMatch(/Infinity/);
   });
 });
+
+/* ─────────────────────────────────────────────────────────────────────────
+ * S2 batch: D-05, D-06, D-09, D-10.
+ * ───────────────────────────────────────────────────────────────────────── */
+
+const historyEntry = (status: DentalCase['status'], timestamp: string) => ({
+  id: `h-${status}-${timestamp}`,
+  case_id: 'c1',
+  status,
+  notes: '',
+  timestamp,
+  updated_by: 'tester',
+});
+
+describe('D-05 · active-case delta', () => {
+  it('is the net change in the active population, not raw registrations', () => {
+    const cases = [
+      // Active at the start of the week, delivered during it.
+      makeCase({
+        status: 'delivered',
+        created_at: '2026-09-20 09:00',
+        history: [
+          historyEntry('received', '2026-09-20 09:00'),
+          historyEntry('delivered', '2026-10-01 10:00'),
+        ],
+      }),
+      // Registered this week.
+      makeCase({ status: 'received', created_at: '2026-10-01 09:00' }),
+      // Registered before the week and still open: no change.
+      makeCase({ status: 'received', created_at: '2026-09-25 09:00' }),
+    ];
+    // One left, one arrived → the active count is unchanged. Counting raw
+    // registrations instead reports a fall (1 new vs 2 last week).
+    expect(computeKpis(base({ cases })).activeDelta).toBe(0);
+  });
+});
+
+describe('D-06 · ring denominators', () => {
+  it('carries the full upcoming-delivery count, not the four-row panel list', () => {
+    const future = Array.from({ length: 20 }, (_, i) =>
+      makeCase({ delivery_date: `2026-10-${String(10 + i).padStart(2, '0')}` })
+    );
+    const kpis = computeKpis(
+      base({ cases: [makeCase({ delivery_date: TODAY }), ...future] })
+    );
+    expect(kpis.deliveriesToday).toBe(1);
+    expect(kpis.upcomingDeliveries).toBe(20);
+    // The panel list stays short; only the denominator needs the whole set.
+    expect(computeUpcoming(base({ cases: future })).length).toBeLessThanOrEqual(4);
+  });
+});
+
+describe('D-09 · lab performance uses one window', () => {
+  const byLabel = (rows: ReturnType<typeof computePerformance>) =>
+    Object.fromEntries(rows.map((r) => [r.label, r.value]));
+
+  it('drops completion metrics when the only delivered case completed last month', () => {
+    const rows = computePerformance({
+      cases: [
+        makeCase({
+          status: 'delivered',
+          delivery_date: '2026-09-10',
+          created_at: '2026-08-01 09:00',
+          history: [
+            historyEntry('received', '2026-08-01 09:00'),
+            historyEntry('delivered', '2026-09-05 10:00'),
+          ],
+        }),
+      ],
+      invoices: [],
+      todayStr: TODAY,
+    });
+    const v = byLabel(rows);
+    // All-time completion numbers under a "This month" subtitle are the bug.
+    expect(v['Avg. Turnaround']).toBe('—');
+    expect(v['On-Time Delivery']).toBe('—');
+    expect(v['Cases Completed']).toBe('—');
+    expect(v['Rework Rate']).toBe('—');
+  });
+
+  it('counts a completion in the month it was delivered, not its promised date', () => {
+    const rows = computePerformance({
+      cases: [
+        makeCase({
+          status: 'delivered',
+          delivery_date: '2026-10-30', // promised this month
+          created_at: '2026-09-01 09:00',
+          history: [historyEntry('delivered', '2026-09-29 10:00')], // delivered last month
+        }),
+      ],
+      invoices: [],
+      todayStr: TODAY,
+    });
+    expect(byLabel(rows)['Cases Completed']).toBe('—');
+  });
+});
+
+describe('D-10 · matched populations', () => {
+  const completedThisMonth = (over: Partial<DentalCase> = {}) =>
+    makeCase({
+      status: 'delivered',
+      delivery_date: TODAY,
+      created_at: '2026-10-01 09:00',
+      history: [historyEntry('delivered', '2026-10-02 09:00')],
+      ...over,
+    });
+  const byLabel = (rows: ReturnType<typeof computePerformance>) =>
+    Object.fromEntries(rows.map((r) => [r.label, r.value]));
+
+  it('rework rate is the share of completed cases reworked, not events per case', () => {
+    const rows = computePerformance({
+      cases: [
+        completedThisMonth({
+          id: 'c1',
+          history: [
+            historyEntry('revision', '2026-10-03 09:00'),
+            historyEntry('revision', '2026-10-04 09:00'),
+            historyEntry('delivered', '2026-10-05 09:00'),
+          ],
+        }),
+        completedThisMonth({ id: 'c2' }),
+      ],
+      invoices: [],
+      todayStr: TODAY,
+    });
+    // Two revision events on one of two completed cases is a 50% rework rate,
+    // not 100% and never more than 100%.
+    expect(byLabel(rows)['Rework Rate']).toBe('50%');
+  });
+
+  it('revenue per case divides one population: month invoices by their cases', () => {
+    const rows = computePerformance({
+      cases: [completedThisMonth({ id: 'c1' }), completedThisMonth({ id: 'c2' })],
+      invoices: [makeInvoice({ case_id: 'c1', created_at: `${TODAY} 10:00`, final_amount: 9000 })],
+      todayStr: TODAY,
+    });
+    // 9,000 was invoiced for one case. Dividing it by two completed cases
+    // invents a 4,500 average that belongs to neither.
+    expect(byLabel(rows)['Revenue / Case']).toBe('PKR 9,000');
+  });
+});

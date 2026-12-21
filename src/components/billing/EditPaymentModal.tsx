@@ -97,6 +97,16 @@ export const EditPaymentModal: React.FC<EditPaymentModalProps> = ({
       );
       return;
     }
+    /* A receipt is the sum of what it pays. The command re-applies only the
+       allocation rows, so an amount larger than their total was silently
+       discarded: the operator "saved" 12,000 and the voucher stayed at 10,000
+       (BILL-09). Refuse the mismatch instead of losing the difference. */
+    if (parsedAllocs.length > 0 && Math.abs(totalAllocated - parsed) > 0.001) {
+      setError(
+        `Allocated ${formatPKR(totalAllocated)} does not match the ${formatPKR(parsed)} received. Adjust an allocation to the full amount, or record the difference as an advance deposit from the payment recorder.`,
+      );
+      return;
+    }
     const ok = onSave(payment.id, {
       amount: parsed,
       payment_method: method,

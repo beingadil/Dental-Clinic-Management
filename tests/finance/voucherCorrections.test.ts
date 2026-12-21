@@ -2,7 +2,7 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest';
 import { renderHook, act } from '@testing-library/react';
 import { useTransactionCommands } from '../../src/context/hooks/useTransactionCommands';
-import { assertJournalBalanced } from '../../src/services/financeDomain';
+import { isJournalBalanced } from '../../src/services/financeDomain';
 
 /**
  * A payment voucher is a correction, not a second document. Everything the
@@ -123,7 +123,7 @@ describe('voucher correction propagates', () => {
   it('rebuilds the journal so it still balances after a correction', () => {
     act(() => { h.result.current.updatePaymentV2('pay-1', { amount: 7500 }); });
     expect(h.journal).toBeTruthy();
-    expect(assertJournalBalanced(h.journal.lines)).toBe(true);
+    expect(isJournalBalanced(h.journal.lines)).toBe(true);
   });
 
   it('moves the ledger to the corrected account when the method changes', () => {

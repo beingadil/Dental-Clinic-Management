@@ -1,6 +1,6 @@
 import React, { useMemo, useState } from 'react';
 import { useApp } from '../../context/AppContext';
-import { can } from '../../services/permissions';
+import { can, deniedTooltip } from '../../services/permissions';
 import { DatePickerRange, todayISO } from '../common/DatePickerRange';
 import { EmptyState, DataTable, GlassSelect, Modal, usePagination } from '../common/ui';
 import { loadPersons, loadAssignments } from '../../services/persons';
@@ -242,6 +242,8 @@ export const DailyReportView: React.FC = () => {
       .map((n) => ({ value: n, label: n }));
   }, [cases]);
 
+  const canExport = can(user, 'reports:export');
+
   /**
    * Build the report document. The PDF and the printed sheet are the same
    * report, so the figures are formatted once here and used by both.
@@ -293,6 +295,7 @@ export const DailyReportView: React.FC = () => {
   };
 
   const handleExportPDF = async () => {
+    if (!canExport) return;
     try {
       const { fileName, pdf } = buildDocument();
       const outcome = await downloadPdf(fileName, pdf, 'PDF document');
@@ -416,7 +419,8 @@ export const DailyReportView: React.FC = () => {
           <button
             type="button"
             onClick={handleExportPDF}
-            title="Download the report as a PDF (selectable text, real pages)"
+            disabled={!canExport}
+            title={canExport ? 'Download the report as a PDF (selectable text, real pages)' : deniedTooltip}
             aria-label="Download the daily lab report as a PDF"
             className="px-3 py-1.5 ds-glass-pill text-xs font-semibold flex items-center gap-1.5 cursor-pointer transition-colors"
           >

@@ -24,6 +24,12 @@ interface SavePdfButtonProps {
    */
   marginMm?: number;
   paper?: 'a4' | 'letter';
+  /**
+   * Setup for surfaces that need extra document state around the capture
+   * (job slips: the slip-print isolation classes). Runs immediately before
+   * `saveAsPdf`; the returned teardown runs in `finally`.
+   */
+  captureSetup?: () => () => void;
 }
 
 export function SavePdfButton({
@@ -32,6 +38,7 @@ export function SavePdfButton({
   className = '',
   marginMm,
   paper,
+  captureSetup,
 }: SavePdfButtonProps) {
   const [available, setAvailable] = useState(false);
   const [busy, setBusy] = useState(false);
@@ -76,12 +83,15 @@ export function SavePdfButton({
     }, LOCAL_TIMEOUT_MS);
 
     let result: Awaited<ReturnType<typeof saveAsPdf>>;
+    let teardown: (() => void) | undefined;
     try {
+      teardown = captureSetup?.();
       result = await saveAsPdf(suggestedName, { marginMm, paper });
     } catch (err) {
       result = { status: 'error', message: err instanceof Error ? err.message : String(err) };
     } finally {
       clearTimeout(timer);
+      teardown?.();
     }
 
     setBusy(false);

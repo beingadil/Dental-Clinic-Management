@@ -25,10 +25,12 @@ describe('desktop file export', () => {
     expect(lib).toContain('file_export::save_file_bytes');
   });
 
-  it('uses the native save dialog, which dialog:default already permits', () => {
-    // No capability change is needed: dialog:default grants allow-save.
+  it('uses the native save dialog, which dialog:allow-save permits', () => {
+    // Only the save dialog is called, so only that permission is granted:
+    // dialog:default would also hand the webview open/message dialogs.
     const caps = read('src-tauri/capabilities/default.json');
-    expect(caps).toContain('dialog:default');
+    expect(caps).toContain('dialog:allow-save');
+    expect(caps).not.toContain('dialog:default');
   });
 
   it('routes every export surface through saveFile', () => {

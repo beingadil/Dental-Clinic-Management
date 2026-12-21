@@ -58,8 +58,14 @@ const isOpen = (c: DentalCase) => c.status !== 'delivered' && c.status !== 'canc
 const isLive = (c: DentalCase) => !c.archived_at && c.status !== 'draft';
 
 const inQueue = (c: DentalCase, queue: QueueId, today: string, horizon: string): boolean => {
+  /* Every branch describes LIVE work: an archived case has been put away and
+     a draft was never registered. Only the stage queues used to apply this,
+     so "Overdue 1" could open a list containing an archived case and "Open
+     Cases" listed drafts the workstation hides. */
+  if (!isLive(c)) return false;
   if (queue === 'stage_dispatched') {
-    return isLive(c) && c.status === 'delivered' && c.delivery_date === today;
+    // Delivered cases are not "open", so this branch comes before isOpen.
+    return c.status === 'delivered' && c.delivery_date === today;
   }
   if (!isOpen(c)) return false;
   switch (queue) {
@@ -70,7 +76,10 @@ const inQueue = (c: DentalCase, queue: QueueId, today: string, horizon: string):
     case 'due_week':
       return !!c.delivery_date && c.delivery_date >= today && c.delivery_date <= horizon;
     case 'qc':
-      return c.status === 'qc';
+      /* The QC Pending tile counts revisions as awaiting inspection ("on the
+         bench or back from revision"), so the queue lists them too. It used
+         to match `qc` only and the tile's number pointed at a shorter list. */
+      return c.status === 'qc' || c.status === 'revision';
     case 'ready':
       return c.status === 'ready';
     case 'revision':
@@ -81,13 +90,13 @@ const inQueue = (c: DentalCase, queue: QueueId, today: string, horizon: string):
        case — so isOpen is correct here, unlike the count which ignores
        delivered entirely. */
     case 'stage_received':
-      return isLive(c) && c.status === 'received';
+      return c.status === 'received';
     case 'stage_in_progress':
-      return isLive(c) && c.status === 'in_progress';
+      return c.status === 'in_progress';
     case 'stage_qc':
-      return isLive(c) && c.status === 'qc';
+      return c.status === 'qc';
     case 'stage_ready':
-      return isLive(c) && c.status === 'ready';
+      return c.status === 'ready';
     default:
       return false;
   }

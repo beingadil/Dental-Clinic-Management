@@ -117,15 +117,21 @@ export const loadJarvisKeyPresence = async (): Promise<string[]> => {
   return presentKeys;
 };
 
-/** Stores a key in the desktop backend. An empty string clears it. */
-export const setJarvisApiKey = async (providerId: string, key: string): Promise<void> => {
+/**
+ * Stores a key in the desktop backend. An empty string clears it.
+ *
+ * `baseUrl` is the endpoint the key belongs to (the custom provider's URL).
+ * Rust saves it beside the key and pins the key to it; built-in providers are
+ * pinned in Rust and ignore it.
+ */
+export const setJarvisApiKey = async (providerId: string, key: string, baseUrl?: string): Promise<void> => {
   if (!isDesktop()) {
     if (!devBridge()) return;
-    await devRequest('/keys', { method: 'POST', body: { providerId, key } });
+    await devRequest('/keys', { method: 'POST', body: { providerId, key, baseUrl } });
     await loadJarvisKeyPresence();
     return;
   }
-  await invoke('jarvis_ai_set_key', { providerId, key });
+  await invoke('jarvis_ai_set_key', { providerId, key, baseUrl });
   await loadJarvisKeyPresence();
 };
 

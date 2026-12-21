@@ -41,27 +41,30 @@ import {
 import {
   buildInvoiceJournal,
   buildPaymentJournal,
-  buildAdjustmentJournal,
   deriveInvoiceStatus,
   invoiceBalanceDue,
   invoiceJournalDescription,
+  advanceRemaining,
+  roundMoney,
 } from '../services/financeDomain';
+import { allocateAdvancesFifo } from '../services/transactionDomain';
 import { invoicesCopiedFromCase } from '../services/invoiceCaseSync';
 import {
   computeQcMetrics,
   deriveQcCaseState,
+  nextCaseStatus,
   nextInspectionNo,
   qcDedupeKey,
   qcReasonLabel,
   statusAfterQc,
 } from '../services/qcDomain';
 import { businessDayFor, getTodayStr, getNowStamp } from '../utils/dateUtils';
+import { useToday } from '../components/common/useToday';
 import { stripDoctorHonorific } from '../utils/doctorName';
 import { useSettingsDomain } from './hooks/useSettingsDomain';
 import { useCasesDomain } from './hooks/useCasesDomain';
 import { selectCasesToAutoArchive } from './hooks/autoArchive';
 import {
-  nextCaseNumber,
   nextInvoiceNumber,
   nextPaymentNumber,
   nextAdjustmentNumber,
@@ -73,6 +76,11 @@ import {
 } from '../services/ledgerDomain';
 import { nextReservedInvoiceNumber } from '../services/invoiceNumbering';
 import { attributedCreditTotal } from '../services/adjustmentAttribution';
+import {
+  planAdjustmentCreated,
+  planAdjustmentUpdated,
+  planAdjustmentDeleted,
+} from '../services/adjustmentDomain';
 import { buildLabDeletionImpact, applyLabDeletion } from '../services/labDeletion';
 import type { LabDeletionImpact } from '../services/labDeletion';
 import { applyBrandColor } from '../services/brandingTheme';
@@ -83,9 +91,11 @@ import { useTransactionCommands } from './hooks/useTransactionCommands';
 import type { PaymentPatch } from './hooks/useTransactionCommands';
 import { useAuthDomain } from './hooks/useAuthDomain';
 import { buildInvoiceAllocation } from '../services/paymentDomain';
+import { sanitizeCaseUpdates } from '../services/caseValidation';
 import { useBillingDomain } from './hooks/useBillingDomain';
 import { useNotificationsDomain } from './hooks/useNotificationsDomain';
 import { useVoucherLogging } from './hooks/useVoucherLogging';
+import { reportsTabForView } from '../components/common/financeTabs';
 import {
   buildStatusChangeNotification,
   buildQcFailedNotification,
@@ -109,6 +119,35 @@ import {
 } from '../db/repos';
 import type { UserRow } from '../db/repos';
 
+
+/**
+ * Authority for a privileged command.
+ *
+ * A missing user used to SKIP the permission check (`user && !can(...)`), so a
+ * background job, restore path or future automation running while signed out
+ * inherited full authority. Privileged commands (delete / void / refund /
+ * month close / user or permission edits / restore / wipe) now need an
+ * accountable actor: a signed-in user the matrix allows, or an EXPLICIT
+ * `{ system: true }` from an internal caller. Silence is a denial.
+ */
+export interface SystemAuthority {
+  system: true;
+}
+
+/** True only when the caller has explicitly declared an internal system call. */
+const isSystemCall = (authority?: SystemAuthority): boolean => authority?.system === true;
+
+/** Privileged-action policy for module actions (see SystemAuthority). */
+function hasAuthority(user: UserProfile | null, action: string, authority?: SystemAuthority): boolean {
+  if (isSystemCall(authority)) return true;
+  return !!user && can(user, action);
+}
+
+/** Privileged-action policy for billing posts (see SystemAuthority). */
+function hasPostAuthority(user: UserProfile | null, action: string, authority?: SystemAuthority): boolean {
+  if (isSystemCall(authority)) return true;
+  return !!user && canPost(user, action);
+}
 
 // ─────────────────────────────────────────────────────────────
 // SQLite sync: hydration, DB writes, mirror cache, diagnostics
@@ -210,7 +249,7 @@ interface AppContextType {
   // Cases
   addCase: (caseData: Omit<DentalCase, 'id' | 'case_number' | 'created_at' | 'updated_at' | 'history'>) => DentalCase;
   updateCase: (id: string, updates: Partial<DentalCase>, note?: string) => void;
-  deleteCase: (id: string) => void;
+  deleteCase: (id: string, authority?: SystemAuthority) => void;
   /** Move a delivered/completed case out of the active workstation into the archive. */
   archiveCase: (id: string) => void;
   /** Bring an archived case back to the active workstation. */
@@ -230,7 +269,7 @@ interface AppContextType {
   // Labs
   addLab: (lab: Omit<DentalLab, 'id' | 'created_at' | 'rating' | 'reviews_count' | 'opening_balance' | 'opening_balance_type'> & { opening_balance?: number; opening_balance_type?: 'debit' | 'credit' }) => DentalLab;
   updateLab: (id: string, updates: Partial<DentalLab>) => void;
-  deleteLab: (id: string) => void;
+  deleteLab: (id: string, authority?: SystemAuthority) => void;
   /**
    * What a clinic delete would destroy, computed without performing it.
    *
@@ -247,7 +286,7 @@ interface AppContextType {
   addLabAddress: (address: Omit<LabAddress, 'id'>) => void;
   deleteLabAddress: (id: string) => void;
   addPricingOverride: (override: Omit<LabPricingOverride, 'id'>) => void;
-  deletePricingOverride: (id: string) => void;
+  deletePricingOverride: (id: string, authority?: SystemAuthority) => void;
 
   // Doctor Preferences
   setDoctorPreferredLab: (doctorName: string, labId: string, labName: string) => void;
@@ -256,14 +295,14 @@ interface AppContextType {
   // Case Types
   addCaseType: (ct: Omit<CaseType, 'id' | 'created_at'>) => void;
   updateCaseType: (id: string, updates: Partial<CaseType>) => void;
-  deleteCaseType: (id: string) => void;
+  deleteCaseType: (id: string, authority?: SystemAuthority) => void;
 
   // Invoices & Billing
   allPayments: PaymentRecord[];
   getLabFinancialSummary: (labId: string) => LabFinancialSummary;
   getLedgerEntries: (filterLabId?: string) => LedgerEntry[];
-  bulkMarkPaid: (invoiceIds: string[], paymentDate?: string) => void;
-  deleteInvoice: (id: string) => void;
+  bulkMarkPaid: (invoiceIds: string[], paymentDate?: string, authority?: SystemAuthority) => void;
+  deleteInvoice: (id: string, authority?: SystemAuthority) => void;
 
   // Advance Payments & Account Adjustments
   recordAccountAdjustment: (
@@ -455,6 +494,235 @@ function clearSessionToken(): void {
  * nothing that can be replayed as a sign-in.
  */
 const hashSessionToken = (raw: string): Promise<string> => sha256Hex(raw);
+
+// ─────────────────────────────────────────────────────────────
+// Clinic scope (RBAC v2): one pure view per clinic-owned collection
+// ─────────────────────────────────────────────────────────────
+
+/**
+ * The clinics a user may see, or null when they are unrestricted. A user with
+ * no assignment rows keeps the historical "sees everything" behaviour; only an
+ * explicit assignment narrows the view.
+ */
+export function allowedLabIdsFor(
+  user: Pick<UserProfile, 'isSuperAdmin' | 'clinic_ids'> | null,
+): Set<string> | null {
+  if (!user || user.isSuperAdmin) return null;
+  const ids = user.clinic_ids || [];
+  return ids.length ? new Set(ids) : null;
+}
+
+/**
+ * Filter a clinic-owned collection. `null` means unrestricted and returns the
+ * collection untouched. Rows that cannot be attributed to a clinic are hidden
+ * by default - for PHI that is the safe direction - unless `keepUnassigned`
+ * says otherwise (legacy invoices predate clinic ids and must stay visible).
+ */
+export function scopeToClinics<T>(
+  items: T[],
+  allowedLabIds: Set<string> | null,
+  labIdOf: (item: T) => string | null | undefined,
+  options: { keepUnassigned?: boolean } = {},
+): T[] {
+  if (!allowedLabIds) return items;
+  return items.filter((item) => {
+    const labId = labIdOf(item);
+    if (!labId) return options.keepUnassigned === true;
+    return allowedLabIds.has(labId);
+  });
+}
+
+/** Keep only map entries (notes, attachments) whose owning case is in scope. */
+function scopeCaseMap<T>(
+  map: Record<string, T[]>,
+  allowedLabIds: Set<string> | null,
+  caseLabById: Map<string, string>,
+): Record<string, T[]> {
+  if (!allowedLabIds) return map;
+  const next: Record<string, T[]> = {};
+  for (const [caseId, items] of Object.entries(map)) {
+    const labId = caseLabById.get(caseId);
+    if (labId && allowedLabIds.has(labId)) next[caseId] = items;
+  }
+  return next;
+}
+
+export interface ClinicScopeInput {
+  allowedLabIds: Set<string> | null;
+  labs: DentalLab[];
+  invoices: Invoice[];
+  advancePayments: AdvancePayment[];
+  accountAdjustments: AccountAdjustment[];
+  cases: DentalCase[];
+  caseNotes: Record<string, CaseNote[]>;
+  caseAttachments: Record<string, CaseAttachment[]>;
+  qcInspections: QcInspection[];
+  savedVouchers: SavedVoucher[];
+  journalEntries: JournalEntry[];
+  auditEvents: AuditEvent[];
+  reconciliationItems: ReconciliationItem[];
+}
+
+export interface ClinicScopeResult {
+  labs: DentalLab[];
+  invoices: Invoice[];
+  advancePayments: AdvancePayment[];
+  accountAdjustments: AccountAdjustment[];
+  cases: DentalCase[];
+  allPayments: PaymentRecord[];
+  caseNotes: Record<string, CaseNote[]>;
+  caseAttachments: Record<string, CaseAttachment[]>;
+  qcInspections: QcInspection[];
+  savedVouchers: SavedVoucher[];
+  journalEntries: JournalEntry[];
+  auditEvents: AuditEvent[];
+  reconciliationItems: ReconciliationItem[];
+}
+
+/**
+ * Every clinic-owned collection the context publishes, narrowed in one place.
+ * Collections that hang off a case (notes, attachments, QC, vouchers) follow
+ * their case's clinic; payments are derived from the scoped invoices so a
+ * payment can never outlive the invoice that owns it; audit events follow the
+ * clinic of the entity they describe and are hidden when they describe none.
+ */
+export function buildClinicScope(input: ClinicScopeInput): ClinicScopeResult {
+  const { allowedLabIds } = input;
+
+  const labs = scopeToClinics(input.labs, allowedLabIds, (l) => l.id);
+  const invoices = scopeToClinics(input.invoices, allowedLabIds, (i) => i.lab_id, { keepUnassigned: true });
+  const advancePayments = scopeToClinics(input.advancePayments, allowedLabIds, (a) => a.lab_id, { keepUnassigned: true });
+  const accountAdjustments = scopeToClinics(input.accountAdjustments, allowedLabIds, (a) => a.lab_id, { keepUnassigned: true });
+  const cases = scopeToClinics(input.cases, allowedLabIds, (c) => c.lab_id);
+
+  // Derived from the scoped invoices, never from the raw payment list.
+  const allPayments = collectAllPayments(invoices);
+
+  const caseLabById = new Map(input.cases.map((c) => [c.id, c.lab_id]));
+  const caseNotes = scopeCaseMap(input.caseNotes, allowedLabIds, caseLabById);
+  const caseAttachments = scopeCaseMap(input.caseAttachments, allowedLabIds, caseLabById);
+  const qcInspections = scopeToClinics(input.qcInspections, allowedLabIds, (q) => caseLabById.get(q.case_id));
+  const savedVouchers = scopeToClinics(input.savedVouchers, allowedLabIds, (v) => caseLabById.get(v.case_id));
+  const journalEntries = scopeToClinics(input.journalEntries, allowedLabIds, (j) => j.lab_id);
+  const reconciliationItems = scopeToClinics(input.reconciliationItems, allowedLabIds, (r) => r.lab_id);
+
+  let auditEvents = input.auditEvents;
+  if (allowedLabIds) {
+    const invoiceLabById = new Map(input.invoices.map((i) => [i.id, i.lab_id]));
+    const paymentLabById = new Map(collectAllPayments(input.invoices).map((p) => [p.id, p.lab_id]));
+    const advanceLabById = new Map(input.advancePayments.map((a) => [a.id, a.lab_id]));
+    const adjustmentLabById = new Map(input.accountAdjustments.map((a) => [a.id, a.lab_id]));
+    const reconciliationLabById = new Map(input.reconciliationItems.map((r) => [r.id, r.lab_id]));
+
+    const labOfEvent = (event: AuditEvent): string | undefined => {
+      switch ((event.entity_type || '').toLowerCase()) {
+        case 'case': return caseLabById.get(event.entity_id);
+        case 'invoice': return invoiceLabById.get(event.entity_id);
+        case 'payment': return paymentLabById.get(event.entity_id);
+        case 'advance_payment': return advanceLabById.get(event.entity_id);
+        case 'adjustment':
+        case 'account_adjustment': return adjustmentLabById.get(event.entity_id);
+        case 'reconciliation': return reconciliationLabById.get(event.entity_id);
+        // A clinic's own audit rows carry the clinic id as their entity id.
+        case 'dentallab':
+        case 'lab':
+        case 'clinic': return event.entity_id;
+        // role/user/settings/permission events belong to no clinic: a scoped
+        // user does not get the global administration trail.
+        default: return undefined;
+      }
+    };
+
+    auditEvents = input.auditEvents.filter((event) => {
+      const labId = labOfEvent(event);
+      return !!labId && allowedLabIds.has(labId);
+    });
+  }
+
+  return {
+    labs,
+    invoices,
+    advancePayments,
+    accountAdjustments,
+    cases,
+    allPayments,
+    caseNotes,
+    caseAttachments,
+    qcInspections,
+    savedVouchers,
+    journalEntries,
+    auditEvents,
+    reconciliationItems,
+  };
+}
+
+/**
+ * View id → the permission that opens it.
+ *
+ * This map used to live in the rail, so it only governed the rail: the header
+ * menu, dashboard cards, notifications, Jarvis and the voice shell all called
+ * `setCurrentView` directly. The map and the check now sit beside the one
+ * guarded setter, and the rail reads the same answer for its disabled state.
+ */
+export const NAV_ACTION: Record<string, string> = {
+  dashboard: 'dashboard:view',
+  cases: 'cases:view',
+  labs: 'clinics:view',
+  billing: 'billing:view',
+  'print-invoices': 'billing:view',
+  expenses: 'billing:view',
+  catalog: 'catalog:view',
+  notifications: 'notifications:view',
+  settings: 'settings:view',
+};
+
+/**
+ * The permission a view needs. Reports view ids resolve through their own
+ * declaration (the tab ids are owned by financeTabs.ts and must not be spelled
+ * again here); an unknown id is treated as the dashboard.
+ */
+export const navActionFor = (view: string): string =>
+  NAV_ACTION[view] ?? (reportsTabForView(view) ? 'reports:view' : 'dashboard:view');
+
+/** May this user open this view? The single answer every caller shares. */
+export const canNavigate = (user: UserProfile | null | undefined, view: string): boolean =>
+  can(user, navActionFor(view));
+
+/* ─── Case-number reservation (CASE-08) ────────────────────────────────────
+   A case number is never re-issued. Permanent deletion keeps the linked
+   invoice (the money trail) and that invoice carries a COPY of the case
+   number, so the minter's floor must read the invoice list too, not just the
+   live cases. Two creations inside one render window also used to collide:
+   both read the same React state array. This sits ABOVE render state, like
+   `invoiceNumbering.ts`, so every mint raises the high-water mark. */
+let highestCaseIssued = 0;
+
+const caseSeq = (number?: string): number => {
+  const match = /DS-(\d+)/.exec(number || '');
+  return match ? parseInt(match[1], 10) : 0;
+};
+
+const reserveCaseFloor = (numbers: (string | undefined)[]): void => {
+  for (const number of numbers) {
+    const seq = caseSeq(number);
+    if (seq > highestCaseIssued) highestCaseIssued = seq;
+  }
+};
+
+/**
+ * The fields `updateLab` may write.
+ *
+ * It used to merge any `Partial<DentalLab>`, so a caller (or an LLM-supplied
+ * field name that reached VoiceShell) could rewrite `id`/`person_id` or push
+ * a string into `opening_balance`. Identity is never a partial update, and the
+ * two balance columns are the only money here, so they are validated.
+ * `notes` and the balance pair are listed because the clinic editor and the
+ * ledger's "clear opening balance" flow legitimately write them.
+ */
+const LAB_UPDATABLE_FIELDS = [
+  'name', 'contact_person', 'phone', 'email', 'address', 'city', 'doctor_name',
+  'notes', 'opening_balance', 'opening_balance_type',
+] as const satisfies readonly (keyof DentalLab)[];
 
 export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children }) => {
   const [currentView, setCurrentView] = useState<string>('dashboard');
@@ -987,6 +1255,31 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     setToast(null);
   }, []);
 
+  /* The one way into a view. Every caller - rail, header, dashboard cards,
+     notifications, Jarvis, voice - receives this through the context, so a
+     view permission cannot depend on which surface asked. The raw setter is
+     still handed to useAuthDomain: the post-login redirect runs in the render
+     where the new user does not exist yet, so a guard there would deny every
+     sign-in. */
+  const navigate = useCallback((view: string) => {
+    if (!user || !canNavigate(user, view)) {
+      showToast(deniedTooltip, 'error');
+      return;
+    }
+    setCurrentView(view);
+  }, [user, showToast]);
+
+  /* State can still move outside navigate(): the sign-in redirect runs in the
+     render before the new user exists (so useAuthDomain keeps the raw setter),
+     and an administrator can edit a signed-in user's permissions. Reconcile
+     after the fact so a view the role cannot open never stays on screen. */
+  useEffect(() => {
+    if (user && !canNavigate(user, currentView)) {
+      setCurrentView('dashboard');
+      showToast(deniedTooltip, 'error');
+    }
+  }, [user, currentView, showToast]);
+
   useEffect(() => {
     if (toast) {
       const timer = setTimeout(() => {
@@ -1069,7 +1362,11 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   }, [setBrandingSettings]);
 
   // Computed Values
-  const todayStr = getTodayStr();
+  /* Reactive day: a provider render is not guaranteed when the clock crosses
+     midnight, so `todayStr` comes from the hook that owns the midnight timer
+     (and re-reads on wake). Overdue badges and the notification sweeps below
+     depend on it, and used to keep yesterday until an unrelated state change. */
+  const todayStr = useToday();
   
   /* Memoised: these are O(rows) and the provider re-renders on every state
      change anywhere in the app, not just when their inputs move. */
@@ -1210,7 +1507,17 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   };
 
   // Document number generators (pure ledger domain)
-  const generateCaseNumber = () => nextCaseNumber(cases || []);
+  const generateCaseNumber = () => {
+    /* Floor: live cases AND every retained invoice (a permanently deleted
+       case's invoice keeps its number). Monotonic across mints, so two
+       creations in one render window never collide either. */
+    reserveCaseFloor([
+      ...(cases || []).map((c) => c.case_number),
+      ...(invoices || []).map((i) => i.case_number),
+    ]);
+    highestCaseIssued += 1;
+    return `DS-${String(highestCaseIssued).padStart(4, '0')}`;
+  };
   // Voided invoice numbers stay retired: the audit trail is the only place a
   // removed invoice's number still exists, and it must never be re-issued.
   const generateInvoiceNumber = () =>
@@ -1346,9 +1653,136 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   const updateCase = (
     id: string,
     updates: Partial<DentalCase>,
-    note?: string
+    note?: string,
+    /* Internal: the QC recorder has already computed the post-inspection state;
+       reading the stale `qcInspections` closure would reject its own pass. */
+    options?: { qcState?: QcCaseState }
   ) => {
     if (user && !can(user, 'case:edit')) throw new Error(deniedTooltip);
+
+    /* The status/priority columns carry CHECK constraints. Reject values the
+       schema cannot store HERE, at the domain boundary: one bad LLM argument
+       would otherwise abort the whole sync transaction and lose every unsaved
+       change on reload. */
+    const sanitized = sanitizeCaseUpdates(updates);
+    if (sanitized.rejected.length > 0) {
+      const detail = sanitized.rejected.map((r) => `${r.field} "${String(r.value)}"`).join(', ');
+      showToast(`Ignored invalid case ${detail}`, 'error');
+      setAuditEvents((prev) => [
+        {
+          id: genId('aud'),
+          timestamp: getNowStamp(),
+          actor: user ? user.name : 'System',
+          action: 'CASE_FIELD_REJECTED',
+          entity_type: 'case',
+          entity_id: id,
+          entity_ref: '',
+          notes: `Rejected invalid value(s): ${detail}`,
+        },
+        ...prev,
+      ]);
+    }
+    updates = sanitized.updates;
+
+    /* One workflow rule for every manual status move: terminal states only
+       leave with a reason, ready/delivered need a passing inspection, and
+       skips are refused. The kanban, the stepper and the voice tools all end
+       here, so the rule cannot be bypassed by using another surface. */
+    if (updates.status !== undefined) {
+      const live = cases.find((c) => c.id === id);
+      const decision = nextCaseStatus(
+        live?.status ?? 'draft',
+        updates.status,
+        options?.qcState ?? deriveQcCaseState(qcInspections, id),
+        { reopenReason: note },
+      );
+      if (!decision.allowed) {
+        showToast(decision.reason || 'That status change is not allowed.', 'error');
+        setAuditEvents((prev) => [
+          {
+            id: genId('aud'),
+            timestamp: getNowStamp(),
+            actor: user ? user.name : 'System',
+            action: 'CASE_STATUS_REJECTED',
+            entity_type: 'case',
+            entity_id: id,
+            entity_ref: live?.case_number || '',
+            notes: `${live?.status ?? '?'} -> ${updates.status}: ${decision.reason || 'rejected'}`,
+          },
+          ...prev,
+        ]);
+        const { status: _rejected, ...rest } = updates;
+        updates = rest;
+      }
+    }
+
+    /* A re-price is not a correction of money already received. An invoice
+       with receipts or credit notes behind it can never be pushed below their
+       total: the ledger would post a smaller charge against a larger receipt,
+       and the difference would read as an unexplained clinic credit. Refuse
+       ONLY the price fields (the rest of the edit still saves) and say why. */
+    const touchesPrice =
+      updates.price !== undefined || updates.discount !== undefined || updates.final_price !== undefined;
+    if (touchesPrice) {
+      const settledInvoice = invoices.find((inv) => {
+        if (inv.case_id !== id) return false;
+        const newAmount = updates.price ?? inv.amount;
+        const newDiscount = updates.discount ?? inv.discount;
+        const newFinal = Math.max(0, updates.final_price ?? (newAmount - newDiscount));
+        return roundMoney(newFinal) < roundMoney((inv.amount_paid || 0) + (inv.credit_notes_total || 0));
+      });
+      if (settledInvoice) {
+        const settled = roundMoney((settledInvoice.amount_paid || 0) + (settledInvoice.credit_notes_total || 0));
+        const requestedFinal = Math.max(0, updates.final_price ?? ((updates.price ?? settledInvoice.amount) - (updates.discount ?? settledInvoice.discount)));
+        showToast(
+          `Cannot re-price below PKR ${settled.toLocaleString()} already settled on ${settledInvoice.invoice_number}. Refund or move the excess to advance first.`,
+          'error',
+        );
+        setAuditEvents((prev) => [
+          {
+            id: genId('aud'),
+            timestamp: getNowStamp(),
+            actor: user ? user.name : 'System',
+            action: 'CASE_REPRICE_REJECTED',
+            entity_type: 'invoice',
+            entity_id: settledInvoice.id,
+            entity_ref: settledInvoice.invoice_number,
+            old_state: { final_amount: settledInvoice.final_amount },
+            new_state: { final_amount: requestedFinal },
+            notes: `Refused to re-price ${settledInvoice.invoice_number} below settled PKR ${settled.toLocaleString()} (requested final PKR ${requestedFinal.toLocaleString()}).`,
+          },
+          ...prev,
+        ]);
+        const { price: _price, discount: _discount, final_price: _final, ...rest } = updates;
+        updates = rest;
+      }
+    }
+
+    /* Moving a case to another clinic moves money between clinics. The invoice,
+       every nested receipt slice and each slice's receipt journal carry their
+       OWN copy of the clinic, and commission/statements attribute collected
+       money by the slice's copy - not the invoice's. A journal can only name
+       one clinic, so a receipt shared with an invoice outside the move is
+       refused instead of being silently re-attributed to the wrong clinic. */
+    let movingInvoiceIds = new Set<string>();
+    if (updates.lab_id !== undefined) {
+      movingInvoiceIds = new Set(
+        invoices.filter((inv) => inv.case_id === id && inv.lab_id !== updates.lab_id).map((inv) => inv.id),
+      );
+      const sharedReceipt = invoices.some(
+        (inv) => movingInvoiceIds.has(inv.id) &&
+          (inv.payments || []).some((p) => p.journal_id &&
+            invoices.some((other) => !movingInvoiceIds.has(other.id) &&
+              (other.payments || []).some((op) => op.journal_id === p.journal_id))),
+      );
+      if (sharedReceipt) {
+        showToast("Cannot move this case: one of its receipts also pays another clinic's invoice. Split the receipt first.", 'error');
+        const { lab_id: _labId, lab_name: _labName, ...rest } = updates;
+        updates = rest;
+        movingInvoiceIds = new Set();
+      }
+    }
+
     const nowStr = getNowStamp();
 
     setCases((prev) =>
@@ -1450,6 +1884,25 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       const actor = user ? user.name : 'System';
       const repriceJournals: JournalEntry[] = [];
       const staleJournalIds = new Set<string>();
+      /* Receipt journals touched by a clinic move, and the clinic each must
+         name afterwards. Re-stamped rather than rebuilt: the journal's lines
+         are clinic-agnostic and rebuilding it would mint a new id while the
+         payment rows still point at the old one. */
+      const receiptJournalStamps = new Map<string, { lab_id: string; lab_name: string }>();
+      /* The re-stamps are computed HERE, from the committed state, never by
+         mutating a map inside the updater below: updaters must be pure, and
+         which hook's queue runs first is not something to depend on. */
+      const clinicMoveByInvoice = new Map<string, { lab_id: string; lab_name: string; payments: PaymentRecord[] }>();
+      for (const inv of invoices) {
+        if (!movingInvoiceIds.has(inv.id)) continue;
+        const nextLabId = updates.lab_id ?? inv.lab_id;
+        const nextLabName = labs.find((l) => l.id === nextLabId)?.name ?? updates.lab_name ?? inv.lab_name;
+        const payments = (inv.payments || []).map((p) => {
+          if (p.journal_id) receiptJournalStamps.set(p.journal_id, { lab_id: nextLabId, lab_name: nextLabName });
+          return { ...p, lab_id: nextLabId, lab_name: nextLabName };
+        });
+        clinicMoveByInvoice.set(inv.id, { lab_id: nextLabId, lab_name: nextLabName, payments });
+      }
       /* Index the issuance journals ONCE before the updater. `find` inside the
          map made one edit scan every journal for every invoice (O(invoices ×
          journals)); the map keeps the same first-match-in-array-order answer
@@ -1469,22 +1922,45 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
           // negative final_amount and the CHECK (final_amount >= 0) constraint
           // failed the whole SQLite sync.
           const newFinal = Math.max(0, updates.final_price ?? (newAmount - newDiscount));
-          const newStatus = inv.amount_paid >= newFinal ? 'paid' : (inv.amount_paid > 0 ? 'partial' : 'unpaid');
+          /* Derive the status from BOTH money sources. Reading only
+             `amount_paid` flipped a credit-settled invoice to 'unpaid' on the
+             next case edit while `status_v2` kept saying paid. */
+          const paid = inv.amount_paid || 0;
+          const credits = inv.credit_notes_total || 0;
+          const nextStatusV2 = inv.status_v2 === 'voided'
+            ? inv.status_v2
+            : deriveInvoiceStatus(newFinal, paid, inv.due_date, credits);
+          const settled = paid >= newFinal - credits;
+          const newStatus = settled ? 'paid' : (paid > 0 || credits > 0 ? 'partial' : 'unpaid');
           /* Correcting a case's received date moves its posting with it, or the
              invoice would stay in the month the row was originally keyed into
-             while the case says otherwise. Clearing the received date leaves
-             the invoice where it is: there is no other business day to use. */
-          const reissuedDay = updates.received_date !== undefined
+             while the case says otherwise. Only a REAL correction moves it:
+             the edit form used to send its seeded date on every save, which
+             dragged pre-migration invoices into the current month. Clearing
+             the received date leaves the invoice where it is. */
+          const requestedDay = updates.received_date !== undefined
             ? businessDayFor(updates.received_date, '')
             : '';
+          const currentDay = (inv.issue_date || inv.created_at || '').slice(0, 10);
+          const reissuedDay = requestedDay && requestedDay !== currentDay ? requestedDay : '';
+          /* A clinic move must carry the nested receipt slices and the journal
+             each one posted to, or the new clinic's invoice shows the paid
+             amount while commission, statements and the printed receipt still
+             name the old clinic. */
+          const clinicMove = clinicMoveByInvoice.get(inv.id);
+          const nextLabId = clinicMove?.lab_id ?? updates.lab_id ?? inv.lab_id;
+          const nextLabName = clinicMove?.lab_name ?? updates.lab_name ?? inv.lab_name;
+          const nextPayments = clinicMove?.payments ?? inv.payments;
           const reissued: Invoice = {
             ...inv,
             amount: newAmount,
             discount: newDiscount,
             final_amount: newFinal,
             payment_status: newStatus,
-            lab_id: updates.lab_id ?? inv.lab_id,
-            lab_name: updates.lab_name ?? inv.lab_name,
+            status_v2: nextStatusV2,
+            payments: nextPayments,
+            lab_id: nextLabId,
+            lab_name: nextLabName,
             issue_date: reissuedDay || inv.issue_date,
             created_at: reissuedDay || inv.created_at,
             due_date: updates.delivery_date ?? inv.due_date
@@ -1505,6 +1981,14 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
           ...prev.filter((j) => !staleJournalIds.has(j.id)),
         ]);
       }
+      if (receiptJournalStamps.size > 0) {
+        setJournalEntries((prev) =>
+          prev.map((j) => {
+            const stamp = receiptJournalStamps.get(j.id);
+            return stamp ? { ...j, lab_id: stamp.lab_id, lab_name: stamp.lab_name } : j;
+          }),
+        );
+      }
     }
   };
 
@@ -1524,6 +2008,15 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       ? qcInspections.find((q) => q.id === command.id)
       : undefined;
     const caseId = command.action === 'record' ? command.case_id : corrected?.case_id ?? '';
+
+    /* Authorization is the first write decision. A QC row is append-only -
+       it can never be edited or deleted - so a role that may not edit the
+       case must never mint one, whichever surface called this. */
+    if (user && !can(user, 'case:edit')) {
+      showToast(deniedTooltip, 'error');
+      return { case_state: deriveQcCaseState(qcInspections, caseId), notified: false };
+    }
+
     const targetCase = cases.find((c) => c.id === caseId);
 
     if (!targetCase) {
@@ -1554,27 +2047,36 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       created_at: nowStr,
     };
 
-    /* Append first: the database is authoritative and its UNIQUE dedupe_key is
-       the idempotency guard — a duplicate posting is refused, never repeated. */
-    try {
-      if (isDatabaseReady()) qcInspectionsRepo.insert(event);
-    } catch (e: any) {
-      const duplicate = String(e?.message || '').toLowerCase().includes('unique');
-      showToast(duplicate ? 'This QC result was already recorded' : 'Could not save the QC inspection', 'error');
-      return { case_state: deriveQcCaseState(qcInspections, caseId), notified: false };
-    }
-
     const nextEvents = [...qcInspections, event];
-    setQcInspections(nextEvents);
-
     const status = statusAfterQc(command.result, targetCase.status);
+    const nextState = deriveQcCaseState(nextEvents, caseId);
+
+    /* Status first, row second: the row is immutable once written, so the
+       status decision and the append must land together. updateCase cannot
+       fail for authority here - that was checked above - and its UNIQUE
+       dedupe_key is the idempotency guard for the append itself. */
     updateCase(
       caseId,
       { status },
       command.result === 'pass'
         ? `QC inspection #${inspectionNo} passed`
-        : `QC inspection #${inspectionNo} failed — ${qcReasonLabel(event.reason_code)}`
+        : `QC inspection #${inspectionNo} failed — ${qcReasonLabel(event.reason_code)}`,
+      { qcState: nextState },
     );
+
+    try {
+      if (isDatabaseReady()) qcInspectionsRepo.insert(event);
+    } catch (e: any) {
+      const duplicate = String(e?.message || '').toLowerCase().includes('unique');
+      /* Undo the status write by restoring the snapshot. A reverse transition
+         (ready -> qc) would be refused by the workflow rule and would leave a
+         history entry for an inspection that was never recorded. */
+      setCases((prev) => prev.map((c) => (c.id === caseId ? targetCase : c)));
+      showToast(duplicate ? 'This QC result was already recorded' : 'Could not save the QC inspection', 'error');
+      return { case_state: deriveQcCaseState(qcInspections, caseId), notified: false };
+    }
+
+    setQcInspections(nextEvents);
 
     let notified = false;
     if (command.result === 'fail') {
@@ -1599,13 +2101,33 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     };
   };
 
-  const deleteCase = (id: string) => {
+  const deleteCase = (id: string, authority?: SystemAuthority) => {
+    /* Deleting a case also removes its invoice and that invoice's journal.
+       The modal hides the button, but the service is the enforcement: a
+       read-only role must not reach this through any caller - and a missing
+       user is a denial, not a bypass (see SystemAuthority). */
+    if (!hasAuthority(user, 'case:delete', authority)) {
+      showToast(deniedTooltip, 'error');
+      return;
+    }
     const target = cases.find((c) => c.id === id);
 
     // Money integrity: linked invoices must never vanish silently. Refuse while
     // any of them carries a payment (the same gate deleteInvoice enforces).
     // The message points at the only way out that exists — deleting the voucher.
     const linkedInvoices = invoices.filter((inv) => inv.case_id === id);
+
+    /* Voiding an invoice is `invoice:void` authority, exactly as it is in
+       deleteInvoice. `case:delete` alone must never reach money records: a
+       custom role can hold it without the billing authority. */
+    if (linkedInvoices.length > 0 && !hasPostAuthority(user, 'invoice:void', authority)) {
+      showToast(
+        `Cannot delete ${target ? target.case_number : 'case'}: invoice ${linkedInvoices[0].invoice_number} must be voided first. Void Invoice authority is required.`,
+        'error'
+      );
+      return;
+    }
+
     const paidInvoices = linkedInvoices.filter((inv) => (inv.payments || []).length > 0);
     if (paidInvoices.length > 0) {
       showToast(
@@ -1615,7 +2137,24 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       return;
     }
 
-    const actor = user ? user.name : 'Staff';
+    /* Applied credit notes are clinic money the invoice carries. Deleting the
+       invoice would leave the note posted in the ledger but unapplied forever
+       (or, for a legacy note, spendable twice). */
+    const creditedInvoices = linkedInvoices.filter(
+      (inv) =>
+        (inv.credit_notes_total || 0) > 0 ||
+        accountAdjustments.some((a) => (a.allocations || []).some((alloc) => alloc.invoice_id === inv.id)),
+    );
+    if (creditedInvoices.length > 0) {
+      const credit = creditedInvoices[0];
+      showToast(
+        `Cannot delete ${target ? target.case_number : 'case'}: invoice ${credit.invoice_number} carries PKR ${(credit.credit_notes_total || 0).toLocaleString()} of applied credit. Reverse or reassign the credit note first.`,
+        'error'
+      );
+      return;
+    }
+
+    const actor = user ? user.name : 'System';
     const voidAudits: AuditEvent[] = [];
     // The invoices go with the case, so their journals go too. This used to
     // WRITE a compensating reversal journal and leave the original in place —
@@ -1662,26 +2201,67 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
      only `archived_at` flips. The sync engine rewrites SQLite from state, so
      setting the timestamp here is the whole persistence story. */
   const archiveCase = useCallback((id: string) => {
+    /* Archiving is a case write: a read-only role must not reach it through
+       any caller (the button is the second layer, not the enforcement). */
+    if (user && !can(user, 'case:edit')) {
+      showToast(deniedTooltip, 'error');
+      return;
+    }
     const target = cases.find((c) => c.id === id);
     const stamp = getNowStamp();
     setCases((prev) => prev.map((c) => (c.id === id ? { ...c, archived_at: stamp, updated_at: stamp } : c)));
     if (target) {
       showToast(`Case ${target.case_number} moved to archive`, 'success');
     }
-  }, [cases, setCases, showToast]);
+  }, [cases, setCases, showToast, user]);
 
   const restoreCase = useCallback((id: string) => {
+    if (user && !can(user, 'case:edit')) {
+      showToast(deniedTooltip, 'error');
+      return;
+    }
     const target = cases.find((c) => c.id === id);
     const stamp = getNowStamp();
     setCases((prev) => prev.map((c) => (c.id === id ? { ...c, archived_at: null, updated_at: stamp } : c)));
     if (target) {
       showToast(`Case ${target.case_number} restored to the workstation`, 'success');
     }
-  }, [cases, setCases, showToast]);
+  }, [cases, setCases, showToast, user]);
 
   const deleteCasePermanently = useCallback((id: string) => {
     const target = cases.find((c) => c.id === id);
     if (user && !can(user, 'case:delete')) throw new Error(deniedTooltip);
+
+    /* The row is about to disappear - notes, attachments and QC go with it -
+       so the trail is written BEFORE the delete, while the facts still exist.
+       A permanent delete is the one case action that cannot be undone; without
+       this row the only record that the case ever existed is the row being
+       removed. (BILL-20) */
+    if (target) {
+      const notes = (caseNotes[id] || []).length;
+      const attachments = (caseAttachments[id] || []).length;
+      const qc = qcInspections.filter((q) => q.case_id === id).length;
+      setAuditEvents((prev) => [{
+        id: genId('aud'),
+        timestamp: getNowStamp(),
+        actor: user ? user.name : 'System',
+        action: 'CASE_PERMANENTLY_DELETED',
+        entity_type: 'case',
+        entity_id: id,
+        entity_ref: target.case_number,
+        old_state: {
+          case_number: target.case_number,
+          patient_name: target.patient_name,
+          lab_id: target.lab_id,
+          lab_name: target.lab_name,
+          status: target.status,
+          final_price: target.final_price,
+          archived_at: target.archived_at ?? null,
+        },
+        notes: `Permanently deleted case ${target.case_number} (${notes} note(s), ${attachments} attachment(s), ${qc} QC row(s)). Retained invoices are untouched.`,
+      }, ...prev]);
+    }
+
     setCases((prev) => prev.filter((c) => c.id !== id));
     setNotifications((prev) => prev.filter((n) => n.case_id !== id));
     setQcInspections((prev) => prev.filter((q) => q.case_id !== id));
@@ -1693,9 +2273,13 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     if (target) {
       showToast(`Case ${target.case_number} permanently deleted`, 'success');
     }
-  }, [cases, user, setCases, setNotifications, setQcInspections, setCaseNotes, setCaseAttachments, showToast]);
+  }, [cases, caseNotes, caseAttachments, qcInspections, user, genId, setCases, setNotifications, setQcInspections, setCaseNotes, setCaseAttachments, setAuditEvents, showToast]);
 
   const addCaseNote = useCallback((caseId: string, noteText: string, author: string) => {
+    if (user && !can(user, 'case:edit')) {
+      showToast(deniedTooltip, 'error');
+      return;
+    }
     const nowStr = getNowStamp();
     const newNote: CaseNote = {
       id: genId('note'),
@@ -1709,24 +2293,36 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       [caseId]: [newNote, ...(prev[caseId] || [])]
     }));
     triggerAgentWorkflow('CASE_NOTE_ADDED', { case_id: caseId, note: newNote });
-  }, [genId, triggerAgentWorkflow, user, setCaseNotes]);
+  }, [genId, triggerAgentWorkflow, user, setCaseNotes, showToast]);
 
   const editCaseNote = useCallback((caseId: string, noteId: string, noteText: string) => {
+    if (user && !can(user, 'case:edit')) {
+      showToast(deniedTooltip, 'error');
+      return;
+    }
     const nowStr = getNowStamp();
     setCaseNotes((prev) => ({
       ...prev,
       [caseId]: (prev[caseId] || []).map((n) => (n.id === noteId ? { ...n, note_text: noteText, updated_at: nowStr } : n))
     }));
-  }, [setCaseNotes]);
+  }, [setCaseNotes, showToast, user]);
 
   const deleteCaseNote = useCallback((caseId: string, noteId: string) => {
+    if (user && !can(user, 'case:edit')) {
+      showToast(deniedTooltip, 'error');
+      return;
+    }
     setCaseNotes((prev) => ({
       ...prev,
       [caseId]: (prev[caseId] || []).filter((n) => n.id !== noteId)
     }));
-  }, [setCaseNotes]);
+  }, [setCaseNotes, showToast, user]);
 
   const addCaseAttachment = useCallback((caseId: string, fileData: Omit<CaseAttachment, 'id' | 'case_id' | 'uploaded_at'>) => {
+    if (user && !can(user, 'case:edit')) {
+      showToast(deniedTooltip, 'error');
+      return;
+    }
     const nowStr = getNowStamp();
     const newAtt: CaseAttachment = {
       ...fileData,
@@ -1743,9 +2339,13 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       };
     });
     triggerAgentWorkflow('ATTACHMENT_UPLOADED', { case_id: caseId, attachment: newAtt });
-  }, [triggerAgentWorkflow, setCaseAttachments]);
+  }, [triggerAgentWorkflow, setCaseAttachments, showToast, user]);
 
   const deleteCaseAttachment = useCallback((caseId: string, attachmentId: string) => {
+    if (user && !can(user, 'case:edit')) {
+      showToast(deniedTooltip, 'error');
+      return;
+    }
     setCaseAttachments((prev) => {
       const currentMap = prev || {};
       const listForCase = currentMap[caseId] || [];
@@ -1754,7 +2354,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         [caseId]: listForCase.filter((a) => a.id !== attachmentId)
       };
     });
-  }, [setCaseAttachments]);
+  }, [setCaseAttachments, showToast, user]);
 
   // Templates CRUD
   const saveAsTemplate = useCallback((templateName: string, caseData: DentalCase, description?: string) => {
@@ -1798,7 +2398,31 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
 
   const updateLab = useCallback((id: string, updates: Partial<DentalLab>) => {
     if (user && !can(user, 'clinic:edit')) throw new Error(deniedTooltip);
-    setLabs((prev) => prev.map((l) => (l.id === id ? { ...l, ...updates } : l)));
+
+    const safe: Partial<DentalLab> = {};
+    for (const field of LAB_UPDATABLE_FIELDS) {
+      if (updates[field] !== undefined) {
+        (safe as Record<string, unknown>)[field] = updates[field];
+      }
+    }
+
+    if (safe.opening_balance !== undefined) {
+      const amount = Number(safe.opening_balance);
+      if (!Number.isFinite(amount) || amount < 0) {
+        throw new Error('Opening balance must be a non-negative amount.');
+      }
+      safe.opening_balance = amount;
+    }
+
+    setLabs((prev) => prev.map((l) => {
+      if (l.id !== id) return l;
+      const next = { ...l, ...safe };
+      // A balance edit without an explicit side keeps the clinic's current one.
+      if (safe.opening_balance !== undefined && safe.opening_balance_type === undefined) {
+        next.opening_balance_type = l.opening_balance_type ?? 'debit';
+      }
+      return next;
+    }));
   }, [user, setLabs]);
 
   /**
@@ -1832,14 +2456,14 @@ const labDeletionCollections = () => ({
  * aborts on a foreign key — so the logic has to be exhaustively testable, and
  * it cannot be, spread across a dozen `useState` setters.
  */
-const deleteLab = (id: string) => {
-  if (user && !can(user, 'clinic:edit')) throw new Error(deniedTooltip);
+const deleteLab = (id: string, authority?: SystemAuthority) => {
+  if (!hasAuthority(user, 'clinic:edit', authority)) throw new Error(deniedTooltip);
   const before = labDeletionCollections();
   const lab = before.labs.find((l) => l.id === id);
   if (!lab) return;
 
   const impact = buildLabDeletionImpact(before, id);
-  const actor = user ? user.name : 'Staff';
+  const actor = user ? user.name : 'System';
   const after = applyLabDeletion(before, id);
 
   // One audit row, written so the trail outlives the data. Deleting the
@@ -1893,48 +2517,131 @@ const deleteLab = (id: string) => {
     const target = labs.find((l) => l.id === toLabId);
     if (!target || fromLabId === toLabId) return false;
     const stamp = getNowStamp();
+
+    /* Receipts are stamped with the clinic too - on every nested slice and on
+       the journal each slice posted to. Move them with the invoice, or
+       commission and statements keep crediting the old clinic. One receipt
+       journal cannot name two clinics, so a receipt shared with an invoice
+       outside the move is refused rather than mis-attributed. */
+    const movingInvoiceIds = new Set(invoices.filter((inv) => inv.lab_id === fromLabId).map((inv) => inv.id));
+    const sharedReceipt = invoices.some(
+      (inv) => movingInvoiceIds.has(inv.id) &&
+        (inv.payments || []).some((p) => p.journal_id &&
+          invoices.some((other) => !movingInvoiceIds.has(other.id) &&
+            (other.payments || []).some((op) => op.journal_id === p.journal_id))),
+    );
+    if (sharedReceipt) {
+      showToast(`Cannot move records to ${target.name}: a receipt is shared with a clinic outside the move.`, 'error');
+      return false;
+    }
+
+    const receiptJournalStamps = new Map<string, { lab_id: string; lab_name: string }>();
+    const movedPaymentsByInvoice = new Map<string, PaymentRecord[]>();
+    for (const inv of invoices) {
+      if (inv.lab_id !== fromLabId) continue;
+      movedPaymentsByInvoice.set(
+        inv.id,
+        (inv.payments || []).map((p) => {
+          if (p.journal_id) receiptJournalStamps.set(p.journal_id, { lab_id: target.id, lab_name: target.name });
+          return { ...p, lab_id: target.id, lab_name: target.name };
+        }),
+      );
+    }
     setCases((prev) =>
       prev.map((c) => (c.lab_id === fromLabId ? { ...c, lab_id: target.id, lab_name: target.name, updated_at: stamp } : c))
     );
     setInvoices((prev) =>
-      prev.map((inv) => (inv.lab_id === fromLabId ? { ...inv, lab_id: target.id, lab_name: target.name } : inv))
+      prev.map((inv) => {
+        if (inv.lab_id !== fromLabId) return inv;
+        const payments = movedPaymentsByInvoice.get(inv.id) ?? inv.payments;
+        return { ...inv, lab_id: target.id, lab_name: target.name, payments };
+      })
     );
+    if (receiptJournalStamps.size > 0) {
+      setJournalEntries((prev) =>
+        prev.map((j) => {
+          const stampTo = receiptJournalStamps.get(j.id);
+          return stampTo ? { ...j, lab_id: stampTo.lab_id, lab_name: stampTo.lab_name } : j;
+        }),
+      );
+    }
     showToast(`Moved all cases and invoices to ${target.name}.`, 'success');
     return true;
-  }, [labs, setCases, setInvoices, showToast]);
+  }, [labs, invoices, setCases, setInvoices, setJournalEntries, showToast]);
 
   const addLabContact = useCallback((contact: Omit<LabContact, 'id'>) => {
+    if (user && !can(user, 'contacts:edit')) throw new Error(deniedTooltip);
     const newC: LabContact = { ...contact, id: `lc-${Date.now()}` };
     if (newC.is_primary) {
       setLabContacts((prev) => prev.map((c) => (c.lab_id === newC.lab_id ? { ...c, is_primary: false } : c)));
     }
     setLabContacts((prev) => [...prev, newC]);
-  }, [setLabContacts]);
+  }, [user, setLabContacts]);
 
   const deleteLabContact = useCallback((id: string) => {
+    if (user && !can(user, 'contacts:edit')) throw new Error(deniedTooltip);
     setLabContacts((prev) => prev.filter((c) => c.id !== id));
-  }, [setLabContacts]);
+  }, [user, setLabContacts]);
 
   const addLabAddress = useCallback((address: Omit<LabAddress, 'id'>) => {
+    if (user && !can(user, 'contacts:edit')) throw new Error(deniedTooltip);
     const newA: LabAddress = { ...address, id: `la-${Date.now()}` };
     if (newA.is_default) {
       setLabAddresses((prev) => prev.map((a) => (a.lab_id === newA.lab_id ? { ...a, is_default: false } : a)));
     }
     setLabAddresses((prev) => [...prev, newA]);
-  }, [setLabAddresses]);
+  }, [user, setLabAddresses]);
 
   const deleteLabAddress = useCallback((id: string) => {
+    if (user && !can(user, 'contacts:edit')) throw new Error(deniedTooltip);
     setLabAddresses((prev) => prev.filter((a) => a.id !== id));
-  }, [setLabAddresses]);
+  }, [user, setLabAddresses]);
 
   const addPricingOverride = useCallback((override: Omit<LabPricingOverride, 'id'>) => {
+    if (user && !can(user, 'pricing:edit')) throw new Error(deniedTooltip);
     const newPO: LabPricingOverride = { ...override, id: `lpo-${Date.now()}` };
+    const previous = (pricingOverrides || []).find(
+      (p) => p.lab_id === override.lab_id && p.case_type_id === override.case_type_id,
+    );
     setPricingOverrides((prev) => [...prev.filter((p) => !(p.lab_id === override.lab_id && p.case_type_id === override.case_type_id)), newPO]);
-  }, [setPricingOverrides]);
+    // A contract price changes what future cases bill, so it is a money write
+    // and leaves a trail with the old and new amount.
+    setAuditEvents((prev) => [{
+      id: genId('aud'),
+      timestamp: getNowStamp(),
+      actor: user ? user.name : 'System',
+      action: previous ? 'PRICING_OVERRIDE_UPDATED' : 'PRICING_OVERRIDE_ADDED',
+      entity_type: 'lab_pricing_override',
+      entity_id: newPO.id,
+      entity_ref: newPO.case_type_name,
+      old_state: previous ? { custom_price: previous.custom_price, effective_date: previous.effective_date } : undefined,
+      new_state: {
+        lab_id: newPO.lab_id,
+        case_type_id: newPO.case_type_id,
+        standard_price: newPO.standard_price,
+        custom_price: newPO.custom_price,
+        effective_date: newPO.effective_date,
+      },
+    }, ...prev]);
+  }, [user, pricingOverrides, setPricingOverrides, setAuditEvents, genId]);
 
-  const deletePricingOverride = useCallback((id: string) => {
+  const deletePricingOverride = useCallback((id: string, authority?: SystemAuthority) => {
+    if (!hasAuthority(user, 'pricing:edit', authority)) throw new Error(deniedTooltip);
+    const removed = (pricingOverrides || []).find((p) => p.id === id);
     setPricingOverrides((prev) => prev.filter((p) => p.id !== id));
-  }, [setPricingOverrides]);
+    if (removed) {
+      setAuditEvents((prev) => [{
+        id: genId('aud'),
+        timestamp: getNowStamp(),
+        actor: user ? user.name : 'System',
+        action: 'PRICING_OVERRIDE_DELETED',
+        entity_type: 'lab_pricing_override',
+        entity_id: removed.id,
+        entity_ref: removed.case_type_name,
+        old_state: { custom_price: removed.custom_price, effective_date: removed.effective_date },
+      }, ...prev]);
+    }
+  }, [user, pricingOverrides, setPricingOverrides, setAuditEvents, genId]);
 
   // Doctor Preferred Lab
   const setDoctorPreferredLab = useCallback((doctorName: string, labId: string, labName: string) => {
@@ -1984,14 +2691,27 @@ const deleteLab = (id: string) => {
     setCaseTypes((prev) => prev.map((ct) => (ct.id === id ? { ...ct, ...updates } : ct)));
   }, [user, setCaseTypes]);
 
-  const deleteCaseType = useCallback((id: string) => {
-    if (user && !can(user, 'catalog:edit')) throw new Error(deniedTooltip);
+  /* A product is an identity that cases and invoices COPY onto their rows
+     (`case_type_id`). Deleting it while any row still names it leaves an
+     identity no selector can show or repair - and `syncCore` rebuilds
+     `case_types` from this state, so the row is really gone after the next
+     save. Refuse, with the counts, before touching state; the reassign path is
+     `updateCase` with another product (it also syncs the invoice snapshot). */
+  const deleteCaseType = useCallback((id: string, authority?: SystemAuthority) => {
+    if (!hasAuthority(user, 'catalog:edit', authority)) throw new Error(deniedTooltip);
+    const linkedCases = (cases || []).filter((c) => c.case_type_id === id).length;
+    const linkedInvoices = (invoices || []).filter((i) => i.case_type_id === id).length;
+    if (linkedCases > 0 || linkedInvoices > 0) {
+      throw new Error(
+        `Cannot delete this product: ${linkedCases} case(s) and ${linkedInvoices} invoice(s) still use it. Reassign them to another product first.`,
+      );
+    }
     setCaseTypes((prev) => prev.filter((ct) => ct.id !== id));
-  }, [user, setCaseTypes]);
+  }, [user, cases, invoices, setCaseTypes]);
 
   // Billing & Invoices
-  const bulkMarkPaid = useCallback((invoiceIds: string[], paymentDate?: string) => {
-    if (user && !canPost(user, 'payment:bulk')) throw new Error(deniedTooltip);
+  const bulkMarkPaid = useCallback((invoiceIds: string[], paymentDate?: string, authority?: SystemAuthority) => {
+    if (!hasPostAuthority(user, 'payment:bulk', authority)) throw new Error(deniedTooltip);
     const today = paymentDate || getTodayStr();
     const newJournals: JournalEntry[] = [];
     const newAudits: AuditEvent[] = [];
@@ -2029,12 +2749,12 @@ const deleteLab = (id: string) => {
           payment_date: today,
           status: 'posted',
           notes: 'Bulk payment settlement',
-          recorded_by: user ? user.name : 'Staff',
+          recorded_by: user ? user.name : 'System',
           allocations: [
             buildInvoiceAllocation({
               payment: { id: `pay-${Date.now()}-${inv.id}`, payment_number: payNum, amount: remaining } as PaymentRecord,
               invoice: inv,
-              actor: user ? user.name : 'Staff',
+              actor: user ? user.name : 'System',
             }),
           ],
         };
@@ -2043,14 +2763,14 @@ const deleteLab = (id: string) => {
           newPayment,
           newPayment.allocations || [],
           0,
-          user ? user.name : 'Staff'
+          user ? user.name : 'System'
         );
         newJournals.push(journal);
 
         newAudits.push({
           id: `aud-${Date.now()}-${inv.id}`,
           timestamp: getNowStamp(),
-          actor: user ? user.name : 'Staff',
+          actor: user ? user.name : 'System',
           action: 'BULK_PAYMENT_RECORDED',
           entity_type: 'Invoice',
           entity_id: inv.id,
@@ -2077,16 +2797,17 @@ const deleteLab = (id: string) => {
     showToast(`Bulk payment recorded for ${invoiceIds.length} invoice(s).`, 'success');
   }, [user, generatePaymentNumber, setInvoices, setJournalEntries, setAuditEvents, showToast]);
 
-  const deleteInvoice = useCallback((id: string) => {
+  const deleteInvoice = useCallback((id: string, authority?: SystemAuthority) => {
     /* Voiding is Accounting, not a correction. The drawer renders the button
        visually disabled without this, but a greyed button is cosmetic — this
        is the gate that keeps a read-only role from deleting an invoice and
-       its journal. */
-    if (user && !canPost(user, 'invoice:void')) {
+       its journal. No user is a denial unless the caller declares a system
+       call (see SystemAuthority). */
+    if (!hasPostAuthority(user, 'invoice:void', authority)) {
       showToast(deniedTooltip, 'error');
       try {
         auditRepo.log({
-          actor: user.name,
+          actor: user ? user.name : 'System',
           action: 'rbac.denied',
           entity_type: 'permission',
           entity_id: 'invoice:void',
@@ -2111,11 +2832,24 @@ const deleteLab = (id: string) => {
       return;
     }
 
+    /* Same rule for applied credit: voiding the invoice would strand the
+       note's credit (posted in the ledger, never applicable again). */
+    const hasAppliedCredit =
+      (target.credit_notes_total || 0) > 0 ||
+      accountAdjustments.some((a) => (a.allocations || []).some((alloc) => alloc.invoice_id === id));
+    if (hasAppliedCredit) {
+      showToast(
+        `Cannot void ${target.invoice_number}: it carries PKR ${(target.credit_notes_total || 0).toLocaleString()} of applied credit. Reverse or reassign the credit note first.`,
+        'error'
+      );
+      return;
+    }
+
     // Voiding = removing the invoice AND retiring its issuance journal. It used
     // to write a compensating reversal and KEEP the original, and since the
     // ledger read neither, the pair outlived the invoice and was re-written on
     // every save. Removing the posting is what keeps the books true.
-    const actor = user ? user.name : 'Staff';
+    const actor = user ? user.name : 'System';
     const origJournal = journalEntries.find(
       (j) => j.reference_type === 'invoice' && j.reference_id === id
     );
@@ -2137,7 +2871,7 @@ const deleteLab = (id: string) => {
 
     setInvoices((prev) => prev.filter((inv) => inv.id !== id));
     showToast(`Invoice ${target.invoice_number} voided — ledger reversed and audit trail updated.`, 'success');
-  }, [user, invoices, journalEntries, setJournalEntries, setAuditEvents, setInvoices, showToast]);
+  }, [user, invoices, accountAdjustments, journalEntries, setJournalEntries, setAuditEvents, setInvoices, showToast]);
 
   /**
    * A credit note is clinic money, not invoice money: it pays down the oldest
@@ -2249,6 +2983,30 @@ const deleteLab = (id: string) => {
     const labName = lab ? lab.name : 'Dental Clinic';
     const adjNum = generateAdjustmentNumber(type) || `${type === 'credit_note' ? 'CR' : type === 'debit_adjustment' ? 'DR' : 'REF'}-${Date.now()}`;
     const nowStr = getNowStamp();
+
+    /* A refund hands held advance credit back in cash, so the wallet must give
+       up the same money (FIFO, oldest deposit first) or the clinic keeps the
+       credit AND the refund and can spend it again on an invoice. No credit
+       behind it means no refund: the payout would not be backed by anything
+       the clinic holds. */
+    let refundedAdvances: AdvancePayment[] | null = null;
+    let walletBefore = 0;
+    if (type === 'refund') {
+      if (!Number.isFinite(amount) || amount <= 0) {
+        throw new Error('Refund amount must be greater than zero.');
+      }
+      walletBefore = advancePayments
+        .filter((a) => a.lab_id === labId)
+        .reduce((sum, a) => sum + advanceRemaining(a), 0);
+      const { advances: nextAdvances, applied } = allocateAdvancesFifo(advancePayments, labId, amount);
+      if (applied < amount - 0.005) {
+        throw new Error(
+          `Refund blocked: ${labName} holds PKR ${roundMoney(walletBefore).toLocaleString()} of advance credit, not PKR ${amount.toLocaleString()}.`,
+        );
+      }
+      refundedAdvances = nextAdvances;
+    }
+
     const newId = `adj-${Date.now()}-${Math.random().toString(36).substring(2, 6)}`;
 
     const newAdj: AccountAdjustment = {
@@ -2279,14 +3037,46 @@ const deleteLab = (id: string) => {
        row. (2.30–2.31 applied credit notes FIFO at this point, which dropped an
        invoice's remaining due and could flip it to Paid with no payment behind
        it — not what the operator recorded.) */
-    setAccountAdjustments((prev) => [newAdj, ...prev]);
+    /* The row alone is not the record: a refund is cash out and a credit note
+       moves the receivable, so the journal and the audit line are the other
+       half of the document (ML-13). The plan is the tested domain answer for
+       exactly what to store, post and log. */
+    const postingPlan = planAdjustmentCreated({
+      adjustment: newAdj,
+      actor: user ? user.name : 'Staff',
+    });
+    setAccountAdjustments((prev) => [postingPlan.adjustment ?? newAdj, ...prev]);
+    if (postingPlan.journal) setJournalEntries((prev) => [postingPlan.journal!, ...prev]);
+    setAuditEvents((prev) => [...postingPlan.auditEvents, ...prev]);
+
+    /* Apply the wallet half of the refund only after the document exists, and
+       leave an audit row with the old → new credit so the cash payout and the
+       credit it consumed can be reconciled later. */
+    if (refundedAdvances) {
+      setAdvancePayments(refundedAdvances);
+      setAuditEvents((prev) => [
+        {
+          id: genId('aud'),
+          timestamp: nowStr,
+          actor: user ? user.name : 'Staff',
+          action: 'ADVANCE_REFUNDED',
+          entity_type: 'advance_payment',
+          entity_id: newAdj.id,
+          entity_ref: adjNum,
+          old_state: { advance_credit: roundMoney(walletBefore) },
+          new_state: { advance_credit: roundMoney(walletBefore - amount) },
+          notes: `Refund ${adjNum} consumed PKR ${amount.toLocaleString()} of held advance credit for ${labName}.`,
+        },
+        ...prev,
+      ]);
+    }
 
     pushNotifications(
       buildAdjustmentNotification({ id: genId('notif'), kind: type, adjNum, labId, labName, amount, reason, at: nowStr }),
     );
 
-    return newAdj;
-  }, [user, labs, generateAdjustmentNumber, pushNotifications, setAccountAdjustments, genId]);
+    return postingPlan.adjustment ?? newAdj;
+  }, [user, labs, advancePayments, setAdvancePayments, setAuditEvents, generateAdjustmentNumber, pushNotifications, setAccountAdjustments, setJournalEntries, genId]);
 
   /**
    * Remove an adjustment and undo its money effect.
@@ -2329,12 +3119,19 @@ const deleteLab = (id: string) => {
       const applied = attributedCreditTotal(id, invoices, accountAdjustments);
       if (applied > 0) reverseClinicCredit(adj.lab_id, applied, adj.invoice_id);
     }
+    /* The document goes, its posting goes, and the audit line STAYS: a deleted
+       adjustment must still be explainable later (ML-13). */
+    const postingPlan = planAdjustmentDeleted({
+      adjustment: adj,
+      actor: user ? user.name : 'Staff',
+    });
     setAccountAdjustments((prev) => prev.filter((a) => a.id !== id));
-    if (adj.journal_id) {
-      setJournalEntries((prev) => prev.filter((j) => j.id !== adj.journal_id));
+    if (postingPlan.removeJournalId) {
+      setJournalEntries((prev) => prev.filter((j) => j.id !== postingPlan.removeJournalId));
     }
+    setAuditEvents((prev) => [...postingPlan.auditEvents, ...prev]);
     return true;
-  }, [user, accountAdjustments, invoices, reverseCreditAllocations, reverseClinicCredit, setAccountAdjustments, setJournalEntries, showToast]);
+  }, [user, accountAdjustments, invoices, reverseCreditAllocations, reverseClinicCredit, setAccountAdjustments, setJournalEntries, setAuditEvents, showToast]);
 
   /**
    * Correct an adjustment in place. Amount, reason, date and reference are
@@ -2400,22 +3197,29 @@ const deleteLab = (id: string) => {
          records must go with them. */
       allocations: nextAmount === adj.amount ? adj.allocations : [],
     };
-    setAccountAdjustments((prev) => prev.map((a) => (a.id === id ? updated : a)));
+    const postingPlan = planAdjustmentUpdated({
+      before: adj,
+      after: updated,
+      actor: user ? user.name : 'Manager',
+    });
+    setAccountAdjustments((prev) => prev.map((a) => (a.id === id ? (postingPlan.adjustment ?? updated) : a)));
 
-    // Invoice-issued notes carry a journal; rewrite its lines in place so a
-    // corrected amount does not leave a stale posting in the ledger.
-    if (adj.journal_id) {
-      const rebuilt = buildAdjustmentJournal(updated, user ? user.name : 'Manager');
-      setJournalEntries((prev) =>
-        prev.map((j) =>
-          j.id === adj.journal_id
-            ? { ...rebuilt, id: j.id, journal_number: j.journal_number, created_at: j.created_at }
+    // One posting, corrected in place: a correction edits the entry, it does
+    // not retire one journal and mint another (ML-13).
+    if (postingPlan.journal) {
+      const planned = postingPlan.journal;
+      setJournalEntries((prev) => {
+        if (!prev.some((j) => j.id === planned.id)) return [planned, ...prev];
+        return prev.map((j) =>
+          j.id === planned.id
+            ? { ...planned, journal_number: j.journal_number, created_at: j.created_at }
             : j
-        )
-      );
+        );
+      });
     }
+    setAuditEvents((prev) => [...postingPlan.auditEvents, ...prev]);
     return true;
-  }, [accountAdjustments, user, invoices, reverseCreditAllocations, reverseClinicCredit, setAccountAdjustments, setJournalEntries, showToast]);
+  }, [accountAdjustments, user, invoices, reverseCreditAllocations, reverseClinicCredit, setAccountAdjustments, setJournalEntries, setAuditEvents, showToast]);
 
   /**
    * Align legacy-shaped voucher numbers with the year format a type already
@@ -2549,30 +3353,35 @@ const deleteLab = (id: string) => {
   }, [setUserPreferences]);
 
   // Clinic scope (RBAC v2): a user with no assignment rows sees every clinic;
-  // assignments narrow visibility to exactly those labs (and their invoices).
-  const allowedLabIds = useMemo(() => {
-    if (!user || user.isSuperAdmin) return null;
-    const ids = user.clinic_ids || [];
-    return ids.length ? new Set(ids) : null;
-  }, [user]);
-  const visibleLabs = useMemo(
-    () => (allowedLabIds ? labs.filter((l) => allowedLabIds.has(l.id)) : labs),
-    [labs, allowedLabIds]
+  // assignments narrow visibility to exactly those labs. Every clinic-owned
+  // collection the context publishes comes from this one scoped view - the raw
+  // state stays in the domain hooks and the SQLite sync, never in the UI.
+  const allowedLabIds = useMemo(() => allowedLabIdsFor(user), [user]);
+  const clinicScope = useMemo(
+    () => buildClinicScope({
+      allowedLabIds,
+      labs, invoices, advancePayments, accountAdjustments, cases,
+      caseNotes, caseAttachments, qcInspections, savedVouchers,
+      journalEntries, auditEvents, reconciliationItems,
+    }),
+    [
+      allowedLabIds, labs, invoices, advancePayments, accountAdjustments, cases,
+      caseNotes, caseAttachments, qcInspections, savedVouchers,
+      journalEntries, auditEvents, reconciliationItems,
+    ],
   );
-  const visibleInvoices = useMemo(
-    () => (allowedLabIds ? invoices.filter((inv) => !inv.lab_id || allowedLabIds.has(inv.lab_id)) : invoices),
-    [invoices, allowedLabIds]
-  );
-  // Every money list follows the same rule as labs/invoices: a narrowed user
-  // sees only their clinics' rows. The raw state stays in the domain hooks;
-  // these are the views the UI must render from.
-  const visibleAdvancePayments = useMemo(
-    () => (allowedLabIds ? advancePayments.filter((a) => !a.lab_id || allowedLabIds.has(a.lab_id)) : advancePayments),
-    [advancePayments, allowedLabIds]
-  );
-  const visibleAccountAdjustments = useMemo(
-    () => (allowedLabIds ? accountAdjustments.filter((a) => !a.lab_id || allowedLabIds.has(a.lab_id)) : accountAdjustments),
-    [accountAdjustments, allowedLabIds]
+
+  // A case id from a stale search hit or an old notification must not open
+  // another clinic's dossier in the detail modal.
+  const guardedSetSelectedCaseForModal = useCallback((c: DentalCase | null) => {
+    if (c && allowedLabIds && !allowedLabIds.has(c.lab_id)) return;
+    setSelectedCaseForModal(c);
+  }, [allowedLabIds]);
+  const visibleSelectedCaseForModal = useMemo(
+    () => (selectedCaseForModal && allowedLabIds && !allowedLabIds.has(selectedCaseForModal.lab_id)
+      ? null
+      : selectedCaseForModal),
+    [selectedCaseForModal, allowedLabIds],
   );
 
   // One stable value object for every useApp consumer. The inline literal used
@@ -2581,7 +3390,7 @@ const deleteLab = (id: string) => {
   // re-rendered all of them. Keep the deps list below in step with the fields.
   const appContextValue = useMemo<AppContextType>(() => ({
         currentView,
-        setCurrentView,
+        setCurrentView: navigate,
         user,
         signingIn,
         users,
@@ -2602,10 +3411,10 @@ const deleteLab = (id: string) => {
         setSidebarOpen,
         todayStr,
 
-        cases,
-        labs: visibleLabs,
+        cases: clinicScope.cases,
+        labs: clinicScope.labs,
         caseTypes,
-        invoices: visibleInvoices,
+        invoices: clinicScope.invoices,
         notifications,
         templates,
         labContacts,
@@ -2614,11 +3423,11 @@ const deleteLab = (id: string) => {
         labReviews,
         doctorPreferences,
         userPreferences,
-        caseAttachments,
-        caseNotes,
+        caseAttachments: clinicScope.caseAttachments,
+        caseNotes: clinicScope.caseNotes,
         brandingSettings,
-        savedVouchers,
-        qcInspections,
+        savedVouchers: clinicScope.savedVouchers,
+        qcInspections: clinicScope.qcInspections,
         integrityReport,
 
         unreadCount,
@@ -2669,17 +3478,17 @@ const deleteLab = (id: string) => {
         updateCaseType,
         deleteCaseType,
 
-        allPayments,
+        allPayments: clinicScope.allPayments,
         getLabFinancialSummary,
         getLedgerEntries,
         bulkMarkPaid,
         deleteInvoice,
 
-        advancePayments: visibleAdvancePayments,
-        accountAdjustments: visibleAccountAdjustments,
-        journalEntries,
-        auditEvents,
-        reconciliationItems,
+        advancePayments: clinicScope.advancePayments,
+        accountAdjustments: clinicScope.accountAdjustments,
+        journalEntries: clinicScope.journalEntries,
+        auditEvents: clinicScope.auditEvents,
+        reconciliationItems: clinicScope.reconciliationItems,
         reconcileItemV2,
         flagReconciliationExceptionV2,
         recordAccountAdjustment,
@@ -2711,8 +3520,8 @@ const deleteLab = (id: string) => {
         deleteNotification,
         addNotification,
 
-        selectedCaseForModal,
-        setSelectedCaseForModal,
+        selectedCaseForModal: visibleSelectedCaseForModal,
+        setSelectedCaseForModal: guardedSetSelectedCaseForModal,
 
         // Toast & Modals
         toast,
@@ -2724,13 +3533,13 @@ const deleteLab = (id: string) => {
         searchTerm,
         setSearchTerm,
   }), [
-    currentView, setCurrentView, user, signingIn, users, login, logout, addUser, updateUser,
+    currentView, navigate, user, signingIn, users, login, logout, addUser, updateUser,
     deleteUser, changePassword, setUserPermissions, setUserClinicScope, roles, addRole,
     updateRole, deleteRole, createInitialAdmin, sidebarOpen, setSidebarOpen, todayStr,
 
-    cases, visibleLabs, caseTypes, visibleInvoices, notifications, templates, labContacts,
+    clinicScope, caseTypes, notifications, templates, labContacts,
     labAddresses, pricingOverrides, labReviews, doctorPreferences, userPreferences,
-    caseAttachments, caseNotes, brandingSettings, savedVouchers, qcInspections, integrityReport,
+    brandingSettings, integrityReport,
 
     unreadCount, overdueCount, atRestMigration, acknowledgeAtRestMigration,
 
@@ -2750,10 +3559,9 @@ const deleteLab = (id: string) => {
 
     addCaseType, updateCaseType, deleteCaseType,
 
-    allPayments, getLabFinancialSummary, getLedgerEntries, bulkMarkPaid, deleteInvoice,
+    getLabFinancialSummary, getLedgerEntries, bulkMarkPaid, deleteInvoice,
 
-    visibleAdvancePayments, visibleAccountAdjustments, journalEntries, auditEvents,
-    reconciliationItems, reconcileItemV2, flagReconciliationExceptionV2, recordAccountAdjustment,
+    reconcileItemV2, flagReconciliationExceptionV2, recordAccountAdjustment,
     deleteAccountAdjustment, updateAccountAdjustment, renumberLegacyAdjustmentNumbers,
 
     recordTransactionV2, recordAdvanceDepositV2, applyAdvanceCreditV2, applyCreditNoteToInvoiceV2,
@@ -2764,7 +3572,7 @@ const deleteLab = (id: string) => {
     markNotificationRead, markNotificationUnread, markAllNotificationsRead, clearReadNotifications,
     clearAllNotifications, archiveNotification, restoreNotification, deleteNotification, addNotification,
 
-    selectedCaseForModal, setSelectedCaseForModal,
+    visibleSelectedCaseForModal, guardedSetSelectedCaseForModal,
 
     toast, showToast, hideToast,
 
