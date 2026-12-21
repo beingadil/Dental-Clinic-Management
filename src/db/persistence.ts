@@ -191,8 +191,11 @@ async function desktopDb(): Promise<{
 // the webview. Nothing in src/ ever passed one (restore goes through
 // db_save_bytes), so the parameter was removed rather than validated.
   db_load: () => Promise<{ path: string; existed: boolean }>;
-  db_read_bytes: () => Promise<string>;
-  db_save_bytes: (args: { bytesB64: string }) => Promise<{ path: string; bytes: number }>;
+  /* Raw binary over IPC: the Rust side answers with the file bytes as an
+     ArrayBuffer (mocked bridges in tests may still answer base64 text, which
+     the caller accepts) and takes the bytes as the raw request body. */
+  db_read_bytes: () => Promise<ArrayBuffer | string>;
+  db_save_bytes: (bytes: Uint8Array) => Promise<{ path: string; bytes: number }>;
   // db_backup_file takes no arguments either. The Rust side used to take a
   // caller-supplied `dest` and `fs::copy` straight into it, overwriting
   // whatever sat there with the clinic's database. BackupTab exports via
@@ -214,7 +217,7 @@ async function desktopDb(): Promise<{
   return {
     db_load: () => invoke('db_load'),
     db_read_bytes: () => invoke('db_read_bytes'),
-    db_save_bytes: (args) => invoke('db_save_bytes', args),
+    db_save_bytes: (bytes) => invoke('db_save_bytes', bytes),
     db_backup_file: () => invoke('db_backup_file'),
     auth_index_load: () => invoke('auth_index_load'),
     auth_index_save: (args) => invoke('auth_index_save', args),
@@ -461,13 +464,15 @@ async function readStoredSnapshot(): Promise<StoredSnapshot | null> {
       const cached = reuseLockedBytes ? lockedBootBytes : null;
       lockedBootBytes = null;
       if (cached) return { bytes: cached, existed: info.existed };
-      const b64 = await tauri.db_read_bytes();
+      const raw = await tauri.db_read_bytes();
       /* An EMPTY file holds nothing to protect. SQLite leaves the file at 0
          bytes after db_load creates it until the first write, so a first boot
          that failed before saving would otherwise make every later boot
          refuse - unbootable forever, with no restore UI reachable. */
-      if (!b64) return null;
-      return { bytes: b64decode(b64), existed: info.existed };
+      if (!raw || (typeof raw === 'string' && raw.length === 0)) return null;
+      // Raw ArrayBuffer from the real bridge; base64 only from mocks/old builds.
+      const bytes = typeof raw === 'string' ? b64decode(raw) : new Uint8Array(raw);
+      return { bytes, existed: info.existed };
     } catch (err) {
       if (!info.existed) return null;
       throw new Error(
@@ -578,7 +583,7 @@ export async function loadRawSnapshot(): Promise<Uint8Array | null> {
 export async function saveRawSnapshot(bytes: Uint8Array): Promise<void> {
   if (isDesktop()) {
     const tauri = await desktopDb();
-    await tauri.db_save_bytes({ bytesB64: b64encode(bytes) });
+    await tauri.db_save_bytes(bytes);
     return;
   }
 
@@ -788,7 +793,7 @@ async function saveSnapshotNow(engine: SqliteEngine, opts: { force?: boolean } =
         const tauri = await desktopDb();
         // A hung IPC would otherwise block every later save for good.
         const res = await withIpcTimeout(
-          tauri.db_save_bytes({ bytesB64: b64encode(sealed) }),
+          tauri.db_save_bytes(sealed),
           'Saving the database',
         );
         lastBackend = 'desktop';

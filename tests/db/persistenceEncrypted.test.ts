@@ -67,10 +67,10 @@ const sqlite = new TextEncoder().encode('SQLite format 3\u0000real pages of a cl
 describe('encrypted snapshot IO', () => {
   it('never writes the plaintext database', async () => {
     holder.dek = await generateDek();
-    const written: string[] = [];
+    const written: Uint8Array[] = [];
     mockInvoke((cmd, args) => {
       if (cmd === 'db_save_bytes') {
-        written.push(args.bytesB64);
+        written.push(args as Uint8Array);
         return Promise.resolve({ path: 'C:/data/dental_solutions.sqlite', bytes: 0 });
       }
       return Promise.resolve(null);
@@ -84,7 +84,7 @@ describe('encrypted snapshot IO', () => {
     expect(await saveSnapshot(engine, { force: true })).toBe(true);
     expect(written).toHaveLength(1);
 
-    const sealed = b64decodeForTest(written[0]);
+    const sealed = written[0];
     const text = new TextDecoder().decode(sealed);
     expect(text.slice(0, AT_REST_MAGIC.length)).toBe(AT_REST_MAGIC);
     expect(text).not.toContain('SQLite format 3');

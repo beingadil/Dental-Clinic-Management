@@ -6,6 +6,7 @@ use std::io::Write;
 use std::path::PathBuf;
 use std::process::Command;
 use std::sync::Mutex;
+use tauri::ipc::{InvokeBody, Request, Response};
 use tauri::{AppHandle, Emitter, Manager, State};
 use tauri_plugin_opener::OpenerExt;
 #[cfg(windows)]
@@ -264,11 +265,14 @@ fn db_load(app: AppHandle, state: State<DbState>) -> Result<DbLoadResult, String
     })
 }
 
-/// Returns the raw database file as base64 so the sql.js engine can load it.
-// `async` runs the whole-file read + base64 encode on the thread pool instead
-// of the main thread, so a large database does not freeze the UI.
+/// Returns the raw database file bytes for the sql.js engine.
+// A raw `Response` (not a base64 String): the webview receives an ArrayBuffer
+// directly, so a 13 MB database is not inflated to ~17 MB of text and decoded
+// in JavaScript on every load.
+// `async` runs the whole-file read on the thread pool instead of the main
+// thread, so a large database does not freeze the UI.
 #[tauri::command(async)]
-fn db_read_bytes(state: State<'_, DbState>) -> Result<String, String> {
+fn db_read_bytes(state: State<'_, DbState>) -> Result<Response, String> {
     // Clone the path and release the lock before the I/O: on the thread pool
     // there is no reason to serialize every other command behind a disk read.
     let path = {
@@ -279,14 +283,15 @@ fn db_read_bytes(state: State<'_, DbState>) -> Result<String, String> {
             .clone()
     };
     let bytes = fs::read(&path).map_err(|e| format!("cannot read database file: {e}"))?;
-    Ok(base64_encode(&bytes))
+    Ok(Response::new(bytes))
 }
 
 /// Durably writes engine bytes to the real file (atomic tmp + replace + fsync).
-// `async`: base64 decode, the whole-file write and the fsync are blocking
-// work that must not run on the main thread between UI events.
+// `async`: the whole-file write and the fsync are blocking work that must not
+// run on the main thread between UI events. The bytes arrive as the raw IPC
+// body (an ArrayBuffer from the webview): no base64 on either side.
 #[tauri::command(async)]
-fn db_save_bytes(state: State<'_, DbState>, bytes_b64: String) -> Result<SaveResult, String> {
+fn db_save_bytes(state: State<'_, DbState>, request: Request<'_>) -> Result<SaveResult, String> {
     let path = {
         let path_lock = state.path.lock().unwrap();
         path_lock
@@ -295,7 +300,10 @@ fn db_save_bytes(state: State<'_, DbState>, bytes_b64: String) -> Result<SaveRes
             .clone()
     };
 
-    let bytes = base64_decode(&bytes_b64)?;
+    let bytes = match request.body() {
+        InvokeBody::Raw(data) => data.clone(),
+        _ => return Err("db_save_bytes expects raw bytes".to_string()),
+    };
     let tmp = path.with_extension("sqlite.tmp");
     // Write to the temp file first, cleaning it up on ANY error so a
     // half-written .tmp never lingers in the app data directory.
