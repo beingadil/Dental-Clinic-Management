@@ -129,7 +129,7 @@ const Boot: React.FC = () => {
     setPendingSignIn({ username, password });
     setStatus('booting');
     try {
-      const outcome = await initializeDatabase({ locateFile: () => WASM_URL });
+      const outcome = await initializeDatabase({ locateFile: () => WASM_URL, reuseLockedSnapshot: true });
       if (outcome.locked) {
         // The index unwrapped a key the file does not accept: stay locked
         // rather than let autosave run with the wrong key.

@@ -13,6 +13,12 @@ import { AtRestLockedError } from './atRest';
 export { getDatabase, isDatabaseReady, exportDatabaseBytes };
 let bootPromise: Promise<BootOutcome> | null = null;
 let wasmLocator: ((file: string) => string) | null = null;
+/**
+ * One sql.js instance per session. The locked boot initializes the WASM, the
+ * unlock boots again, and restores may boot a third time: each `initSqlJs`
+ * call re-instantiates the module, so the first one is kept and reused.
+ */
+let sqlModule: Promise<SqlJsStatic> | null = null;
 
 /**
  * What a boot produced.
@@ -30,6 +36,8 @@ export interface BootOutcome {
 export interface BootOptions {
   /** Browser wasm locator (from ?url import or a vendored public path). Optional under Node/test. */
   locateFile?: (file: string) => string;
+  /** The unlock right after a locked boot: reuse the bytes that boot read. */
+  reuseLockedSnapshot?: boolean;
 }
 
 /** True after a boot stopped because the database needed a sign-in. */
@@ -108,7 +116,7 @@ export function initializeDatabase(options: BootOptions = {}): Promise<BootOutco
       }
       let engine: SqliteEngine;
       try {
-        engine = await initEngineFromBytes(await loadSnapshot() ?? undefined, {
+        engine = await initEngineFromBytes(await loadSnapshot({ reuseLockedBytes: options.reuseLockedSnapshot }) ?? undefined, {
           backupBeforeMigration: true,
         });
       } catch (err) {
@@ -150,7 +158,7 @@ export async function initEngineFromBytes(
   // Thread the wasm locator through every engine build (boot AND backup
   // restore); without it sql.js resolves the .wasm relative to the JS bundle
   // and 404s in production builds.
-  const SQL = await init(wasmLocator ? { locateFile: wasmLocator } : undefined);
+  const SQL = await (sqlModule ??= init(wasmLocator ? { locateFile: wasmLocator } : undefined));
   const engine = await SqliteEngine.create(SQL, bytes);
   const { applied } = engine.migrate();
   /* Back up BEFORE anything can autosave over the file. Migrations run in

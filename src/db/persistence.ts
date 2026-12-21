@@ -417,6 +417,19 @@ interface StoredSnapshot {
 }
 
 /**
+ * Bytes read on a locked boot, kept for the unlock that follows.
+ *
+ * The locked boot has to read the sealed file to discover that it is sealed.
+ * Without this the unlock reads the same file over IPC a second time (13 MB
+ * on a real clinic database, base64-encoded across the boundary). The bytes
+ * are only kept while nothing could have written them: a locked app cannot
+ * save, and the cache is consumed by the next read.
+ */
+let lockedBootBytes: Uint8Array | null = null;
+/** Set for the ONE load that belongs to the unlock right after a locked boot. */
+let reuseLockedBytes = false;
+
+/**
  * Reads the snapshot exactly as stored - the at-rest envelope, or a legacy
  * plaintext SQLite file - and nothing else. Deciding what those bytes MEAN is
  * loadSnapshot's job; the migration needs the raw bytes so it can seal the
@@ -441,6 +454,12 @@ async function readStoredSnapshot(): Promise<StoredSnapshot | null> {
      * exist yet.
      */
     try {
+      /* The unlock after a locked boot reuses what that boot already read:
+         same process, and nothing could have written the file meanwhile.
+         Only that one load opts in (see loadSnapshot). */
+      const cached = reuseLockedBytes ? lockedBootBytes : null;
+      lockedBootBytes = null;
+      if (cached) return { bytes: cached, existed: info.existed };
       const b64 = await tauri.db_read_bytes();
       /* An EMPTY file holds nothing to protect. SQLite leaves the file at 0
          bytes after db_load creates it until the first write, so a first boot
@@ -461,6 +480,10 @@ async function readStoredSnapshot(): Promise<StoredSnapshot | null> {
 
   let raw: string | Uint8Array | null = null;
   let fromIdb = false;
+  /* Same reuse as desktop, and only for the unlock load. */
+  const cachedBytes = reuseLockedBytes ? lockedBootBytes : null;
+  lockedBootBytes = null;
+  if (cachedBytes) return { bytes: cachedBytes, existed: true };
   try {
     raw = await readIdbSnapshot();
     fromIdb = raw !== null;
@@ -500,15 +523,33 @@ export function wasLastSnapshotEncrypted(): boolean {
 }
 
 /** Loads the persisted engine bytes: real file on desktop, IndexedDB (or localStorage) in browser. */
-export async function loadSnapshot(): Promise<Uint8Array | null> {
+export async function loadSnapshot(opts: { reuseLockedBytes?: boolean } = {}): Promise<Uint8Array | null> {
   lastSnapshotWasEncrypted = false;
+  reuseLockedBytes = !!opts.reuseLockedBytes;
+  try {
+    return await loadSnapshotInner();
+  } finally {
+    reuseLockedBytes = false;
+  }
+}
+
+async function loadSnapshotInner(): Promise<Uint8Array | null> {
   const stored = await readStoredSnapshot();
   if (!stored) return null;
   lastSnapshotWasEncrypted = isEncryptedSnapshot(stored.bytes);
   // Outside any catch: a locked or undecryptable file is not a read error,
   // and folding it in would tell the user to restore a backup when all they
   // need is to sign in.
-  const bytes = asSqliteBytes(await openSnapshotBytes(stored.bytes));
+  let opened: Uint8Array;
+  try {
+    opened = await openSnapshotBytes(stored.bytes);
+  } catch (err) {
+    /* Sealed and no key yet: the unlock boots again in this same process, so
+       keep the bytes instead of reading them over IPC a second time. */
+    if (err instanceof AtRestLockedError) lockedBootBytes = stored.bytes;
+    throw err;
+  }
+  const bytes = asSqliteBytes(opened);
   if (bytes) return bytes;
   if (!stored.existed) return null;
   throw new Error(
