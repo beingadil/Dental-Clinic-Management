@@ -19,6 +19,7 @@ import { DEFAULT_BRANDING_SETTINGS } from '../../db/defaults';
 import { currentDek, ensureUserKey, lockAtRest, rewrapAtRest, unlockAtRest } from '../../db/atRestSession';
 import { migrateToEncryptedAtRest } from '../../db/atRestMigration';
 import { loadAuthIndex } from '../../db/authIndexStore';
+import { isAtRestEnabled } from '../../db/atRestPolicy';
 
 /**
  * D3 — the tables a full wipe has to delete explicitly, because the collection
@@ -278,9 +279,13 @@ export function useAuthDomain(deps: {
              while the password is in hand (the only moment the key can be
              wrapped) and a failure REFUSES the sign-in - letting autosave
              encrypt without the verified envelope is exactly the loss this
-             migration exists to prevent. */
+             migration exists to prevent.
+
+             Only when at-rest sealing is enabled: with the policy off the
+             database is meant to stay plaintext, and sealing it here would
+             re-introduce the password stage on every boot. */
           try {
-            if ((await migrateToEncryptedAtRest()) === 'migrated') {
+            if (isAtRestEnabled() && (await migrateToEncryptedAtRest()) === 'migrated') {
               const index = await loadAuthIndex();
               const keyed = new Set((index?.entries ?? []).map((e) => e.userId));
               const accounts = (usersRepo.all() as UserRow[])

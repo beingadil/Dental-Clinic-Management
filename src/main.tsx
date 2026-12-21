@@ -5,7 +5,8 @@ import App from './App';
 import './index.css';
 import './components/print/printStyles.css';
 import { initializeDatabase } from './db';
-import { flushNow, registerCloseTask } from './db/persistence';
+import { flushNow, persistEngineNow, registerCloseTask, wasLastSnapshotEncrypted } from './db/persistence';
+import { isAtRestEnabled } from './db/atRestPolicy';
 import { initBackupScheduler } from './services/backupScheduler';
 import { loadCloudBackupConfig, uploadBackupNow } from './services/cloudBackup';
 import { loadExpenses, materializeRecurring } from './services/expenseDomain';
@@ -53,6 +54,18 @@ registerCloseTask(async () => {
   if (loadCloudBackupConfig().autoUpload) {
     await uploadBackupNow('close');
   }
+});
+
+// Auto-logout on shutdown: the next launch always starts at the sign-in.
+// The session token is tab-scoped already, but an older build could have left
+// one in localStorage, and the cached user keys would survive a restart.
+registerCloseTask(async () => {
+  try {
+    localStorage.removeItem('dsw_session_token');
+    sessionStorage.removeItem('dsw_session_token');
+    localStorage.removeItem('dsw_auth_user');
+    localStorage.removeItem('dsw_user');
+  } catch { /* storage unavailable - nothing to clear */ }
 });
 
 const Boot: React.FC = () => {
@@ -137,6 +150,13 @@ const Boot: React.FC = () => {
         setPendingSignIn(null);
         setStatus('locked');
         return 'wrong-password';
+      }
+      /* At-rest sealing is off, and this file was opened from its sealed
+         form: rewrite it as plaintext NOW, so this password prompt is the
+         last one. Without it the file would stay sealed until the next data
+         change and the operator would be asked again at the next start. */
+      if (!isAtRestEnabled() && wasLastSnapshotEncrypted()) {
+        try { await persistEngineNow(outcome.engine!); } catch { /* next save converts it */ }
       }
       afterBoot();
       setStatus('ready');

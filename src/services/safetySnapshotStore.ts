@@ -19,6 +19,7 @@
  */
 
 import { AtRestLockedError, decryptSnapshot, encryptSnapshot, isEncryptedSnapshot } from '../db/atRest';
+import { isAtRestEnabled } from '../db/atRestPolicy';
 import { currentDek } from '../db/atRestSession';
 
 const DB_NAME = 'dsw_safety';
@@ -37,7 +38,13 @@ const LS_KEY = 'dsw_pre_restore_snapshot';
  */
 async function sealForStorage(bytes: Uint8Array, sealWith?: CryptoKey): Promise<Uint8Array> {
   const dek = sealWith ?? currentDek();
-  if (!dek) throw new AtRestLockedError();
+  if (!dek) {
+    /* At-rest sealing off: the operator chose a plaintext database, so the
+       safety copy is plaintext too. With sealing on, a locked session has no
+       key and a restore cannot meaningfully run - that stays an error. */
+    if (isAtRestEnabled()) throw new AtRestLockedError();
+    return bytes;
+  }
   return encryptSnapshot(bytes, dek);
 }
 

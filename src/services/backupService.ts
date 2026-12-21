@@ -18,6 +18,7 @@ import { saveSafetySnapshot } from './safetySnapshotStore';
 import { canManageSystem } from './permissions';
 import { resetSyncIdentity } from './syncService';
 import { gzipBytes, gunzipBytes } from '../utils/compress';
+import { isAtRestEnabled } from '../db/atRestPolicy';
 
 /**
  * Phase 8 — `.dentalbackup` package format.
@@ -148,7 +149,7 @@ export async function createBackup(note?: string): Promise<BackupPackage> {
    * exists to stop, and a package without a key is a backup nobody can use.
    */
   const dek = currentDek();
-  if (!dek) throw new AtRestLockedError();
+  if (!dek && isAtRestEnabled()) throw new AtRestLockedError();
   const db = getDatabase();
   /* Reclaim freelist pages first when they are a real share of the file: a
      backup copies every page, including the ones left free by years of
@@ -162,7 +163,9 @@ export async function createBackup(note?: string): Promise<BackupPackage> {
   // Sessions are stripped while the bytes are still a database the scratch
   // engine can open; nothing readable leaves this function afterwards.
   const plain = await withoutSessions(exportDatabaseBytes());
-  const bytes = await encryptSnapshot(plain, dek);
+  // Sealed only when at-rest is on; otherwise the package carries the plain
+  // database (restore already accepts plaintext payloads).
+  const bytes = dek ? await encryptSnapshot(plain, dek) : plain;
   /* gzip before base64: base64 alone inflates by a third, and the sealed
      SQLite pages compress heavily. Checksum and size still describe the
      UNcompressed sealed bytes so the integrity contract is unchanged. */
@@ -183,7 +186,7 @@ export async function createBackup(note?: string): Promise<BackupPackage> {
     table_counts: counts,
     db_checksum: 'sha256:' + (await sha256Hex(bytes)),
     db_size_bytes: bytes.length,
-    auth_index: (await loadAuthIndex()) ?? { version: 1, entries: [] },
+    auth_index: dek ? (await loadAuthIndex()) ?? { version: 1, entries: [] } : undefined,
     ...(packed.compressed ? { compression: 'gzip' as const } : {}),
     note,
   };

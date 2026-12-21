@@ -9,6 +9,7 @@ import { recordFailure, recordSuccess, type FailureCause } from './failureLog';
 import { invoke } from '@tauri-apps/api/core';
 import { getCurrentWindow } from '@tauri-apps/api/window';
 import { AtRestLockedError, decryptSnapshot, encryptSnapshot, isEncryptedSnapshot } from './atRest';
+import { isAtRestEnabled } from './atRestPolicy';
 import { currentDek } from './atRestSession';
 
 /**
@@ -765,10 +766,11 @@ function withIpcTimeout<T>(promise: Promise<T>, label: string): Promise<T> {
 
 async function saveSnapshotNow(engine: SqliteEngine, opts: { force?: boolean } = {}): Promise<boolean> {
   /* Locked is not a storage failure: there is no key to seal with, so the only
-     thing this save could write is the plaintext database. Refuse loudly
-     instead of returning a `false` that reads like a quota problem. */
+     thing this save could write is the plaintext database. Refuse loudly when
+     at-rest sealing is on instead of returning a `false` that reads like a
+     quota problem. With the policy off, plaintext IS the intended format. */
   const dek = currentDek();
-  if (!dek) throw new AtRestLockedError();
+  if (!dek && isAtRestEnabled()) throw new AtRestLockedError();
   if (!opts.force) {
     const wait = backoffDelay(saveFailures) - (Date.now() - lastSaveAttemptAt);
     if (saveFailures > 0 && wait > 0) return false;
@@ -778,8 +780,9 @@ async function saveSnapshotNow(engine: SqliteEngine, opts: { force?: boolean } =
     // engine.export() re-asserts PRAGMA foreign_keys itself (see SqliteEngine.export)
     const bytes = engine.export();
     lastSnapshotBytes = bytes.length;
-    // At rest the file is always the envelope: magic ‖ IV ‖ ciphertext.
-    const sealed = await encryptSnapshot(bytes, dek);
+    /* With sealing on, the file is the envelope: magic ‖ IV ‖ ciphertext.
+       With it off, the plain database is written as-is. */
+    const sealed = dek ? await encryptSnapshot(bytes, dek) : bytes;
     if (isDesktop()) {
       try {
         const tauri = await desktopDb();
@@ -1082,12 +1085,13 @@ function installLifecycleHooks(): void {
           // write stays as the synchronous fallback for engines that tear the
           // page down before an async store transaction settles.
           //
-          // Sealed like every other write: a locked page has no key, so there
-          // is nothing safe to write and the encrypted snapshot already on
-          // disk stays untouched.
+          // Sealed like every other write when at-rest is on: a locked page
+          // has no key, so there is nothing safe to write and the encrypted
+          // snapshot already on disk stays untouched. With the policy off the
+          // plain bytes are the intended format.
           const dek = currentDek();
-          if (dek) {
-            void encryptSnapshot(bytes, dek)
+          if (dek || !isAtRestEnabled()) {
+            void Promise.resolve(dek ? encryptSnapshot(bytes, dek) : bytes)
               .then((sealed) => {
                 const encoded = MAGIC + ':' + b64encode(sealed);
                 return writeIdbSnapshot(sealed).catch(() => {
