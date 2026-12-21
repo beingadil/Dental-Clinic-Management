@@ -5,7 +5,8 @@ import App from './App';
 import './index.css';
 import './components/print/printStyles.css';
 import { initializeDatabase, initEngineFromBytes } from './db';
-import { flushNow, isDesktop, registerCloseTask } from './db/persistence';
+import { flushNow, isDesktop, persistEngineNow, registerCloseTask, wasLastSnapshotEncrypted } from './db/persistence';
+import { isAtRestEnabled } from './db/atRestPolicy';
 import { initBackupScheduler } from './services/backupScheduler';
 import { loadCloudBackupConfig, uploadBackupNow } from './services/cloudBackup';
 import { loadExpenses, materializeRecurring } from './services/expenseDomain';
@@ -247,6 +248,17 @@ export const BootFailureScreen: React.FC<{ error: string | null; onReload?: () =
     </div>
   );
 };
+// Auto-logout on shutdown: the next launch always starts at the sign-in.
+// The session token is tab-scoped already, but an older build could have left
+// one in localStorage, and the cached user keys would survive a restart.
+registerCloseTask(async () => {
+  try {
+    localStorage.removeItem('dsw_session_token');
+    sessionStorage.removeItem('dsw_session_token');
+    localStorage.removeItem('dsw_auth_user');
+    localStorage.removeItem('dsw_user');
+  } catch { /* storage unavailable - nothing to clear */ }
+});
 
 const Boot: React.FC = () => {
   /**
@@ -259,22 +271,29 @@ const Boot: React.FC = () => {
 
   /** Work that only makes sense once a real engine is open. */
   const afterBoot = useCallback(() => {
-    /* Boot hook, not a Settings side effect: the daily .bak rotation used
-       to start only when someone opened Settings → Backup, so a clinic PC
-       that never opened it had no automatic backup at all. Idempotent -
-       Settings calls it too. */
-    initBackupScheduler();
-    /* Monthly expenses are due with the month, not with the first visit
-       to the Expenses screen - a rent row that only exists after someone
-       looks at it is missing from every report until then. Idempotent:
-       each generated row points at its origin and a month fills once. */
-    try {
-      materializeRecurring(loadExpenses());
-    } catch (e) {
-      // A failed repeat must never block the app from starting.
-      // eslint-disable-next-line no-console
-      console.warn('[expenses] recurring materialisation failed', e);
-    }
+    /* Deferred to idle: first paint belongs to the user. The daily .bak
+       rotation and the monthly expense rows are due "with the day/month",
+       not with the first millisecond of boot, and both are idempotent.
+
+       initBackupScheduler: boot hook, not a Settings side effect - the daily
+       rotation used to start only when someone opened Settings → Backup.
+       materializeRecurring: a rent row that only exists after someone looks
+       at the Expenses screen is missing from every report until then. */
+    const idle = (task: () => void) => {
+      const ric = (globalThis as { requestIdleCallback?: (cb: () => void, opts?: { timeout: number }) => number }).requestIdleCallback;
+      if (typeof ric === 'function') ric(task, { timeout: 4000 });
+      else setTimeout(task, 1500);
+    };
+    idle(() => {
+      initBackupScheduler();
+      try {
+        materializeRecurring(loadExpenses());
+      } catch (e) {
+        // A failed repeat must never block the app from starting.
+        // eslint-disable-next-line no-console
+        console.warn('[expenses] recurring materialisation failed', e);
+      }
+    });
   }, []);
 
   useEffect(() => {
@@ -315,7 +334,7 @@ const Boot: React.FC = () => {
     setPendingSignIn({ username, password });
     setStatus('booting');
     try {
-      const outcome = await initializeDatabase({ locateFile: () => WASM_URL });
+      const outcome = await initializeDatabase({ locateFile: () => WASM_URL, reuseLockedSnapshot: true });
       if (outcome.locked) {
         // The index unwrapped a key the file does not accept: stay locked
         // rather than let autosave run with the wrong key.
@@ -323,6 +342,13 @@ const Boot: React.FC = () => {
         setPendingSignIn(null);
         setStatus('locked');
         return 'wrong-password';
+      }
+      /* At-rest sealing is off, and this file was opened from its sealed
+         form: rewrite it as plaintext NOW, so this password prompt is the
+         last one. Without it the file would stay sealed until the next data
+         change and the operator would be asked again at the next start. */
+      if (!isAtRestEnabled() && wasLastSnapshotEncrypted()) {
+        try { await persistEngineNow(outcome.engine!); } catch { /* next save converts it */ }
       }
       afterBoot();
       setStatus('ready');

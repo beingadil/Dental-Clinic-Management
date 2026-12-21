@@ -16,6 +16,7 @@
 import { describe, it, expect, beforeAll, beforeEach, afterEach, vi } from 'vitest';
 import initSqlJs from 'sql.js';
 import { SqliteEngine } from '../../src/db/engine';
+import { setAtRestEnabled } from '../../src/db/atRestPolicy';
 
 /**
  * Stands in for the at-rest session: the real module keeps the key in private
@@ -44,9 +45,12 @@ const asDesktop = () => {
 beforeEach(() => {
   holder.dek = null;
   asDesktop();
+  /* This suite pins the SEALED mode; sealing is opt-in now (atRestPolicy). */
+  setAtRestEnabled(true);
 });
 
 afterEach(() => {
+  setAtRestEnabled(false);
   delete (globalThis as any).window.__TAURI_INTERNALS__;
 });
 
@@ -67,10 +71,10 @@ const sqlite = new TextEncoder().encode('SQLite format 3\u0000real pages of a cl
 describe('encrypted snapshot IO', () => {
   it('never writes the plaintext database', async () => {
     holder.dek = await generateDek();
-    const written: string[] = [];
+    const written: Uint8Array[] = [];
     mockInvoke((cmd, args) => {
       if (cmd === 'db_save_bytes') {
-        written.push(args.bytesB64);
+        written.push(args as Uint8Array);
         return Promise.resolve({ path: 'C:/data/dental_solutions.sqlite', bytes: 0 });
       }
       return Promise.resolve(null);
@@ -84,7 +88,7 @@ describe('encrypted snapshot IO', () => {
     expect(await saveSnapshot(engine, { force: true })).toBe(true);
     expect(written).toHaveLength(1);
 
-    const sealed = b64decodeForTest(written[0]);
+    const sealed = written[0];
     const text = new TextDecoder().decode(sealed);
     expect(text.slice(0, AT_REST_MAGIC.length)).toBe(AT_REST_MAGIC);
     expect(text).not.toContain('SQLite format 3');
@@ -123,19 +127,27 @@ describe('encrypted snapshot IO', () => {
     await expect(loadSnapshot()).rejects.toThrow('The database could not be decrypted with this account.');
   });
 
-  it('writes nothing when saving while locked', async () => {
-    const writes: unknown[] = [];
-    mockInvoke((cmd, args) => {
-      if (cmd === 'db_save_bytes') writes.push(args);
-      return Promise.resolve(null);
-    });
+  it('writes nothing when saving while locked (at-rest sealing on)', async () => {
+    /* This pins the SEALED mode. Sealing is opt-in now (atRestPolicy), so the
+       test turns it on for its duration. */
+    const { setAtRestEnabled } = await import('../../src/db/atRestPolicy');
+    setAtRestEnabled(true);
+    try {
+      const writes: unknown[] = [];
+      mockInvoke((cmd, args) => {
+        if (cmd === 'db_save_bytes') writes.push(args);
+        return Promise.resolve(null);
+      });
 
-    const { saveSnapshot } = await import('../../src/db/persistence');
-    const engine = await SqliteEngine.create(SQL, null);
-    engine.migrate();
+      const { saveSnapshot } = await import('../../src/db/persistence');
+      const engine = await SqliteEngine.create(SQL, null);
+      engine.migrate();
 
-    await expect(saveSnapshot(engine, { force: true })).rejects.toThrow(/locked/i);
-    expect(writes).toHaveLength(0);
+      await expect(saveSnapshot(engine, { force: true })).rejects.toThrow(/locked/i);
+      expect(writes).toHaveLength(0);
+    } finally {
+      setAtRestEnabled(false);
+    }
   });
 
   it('seals the browser snapshot before storing it', async () => {

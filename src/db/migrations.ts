@@ -2081,7 +2081,146 @@ export const MIGRATION_039_CHILD_INDEXES: Migration = {
 };
 
 /**
- * 040 - a partner delete must not erase recorded commission payouts.
+ * 040 - two-way sync foundation (Phase A).
+ *
+ * The change log is written by TRIGGERS, not repository code, so a write made
+ * by any path - form, import, voice tool, a future feature - cannot forget to
+ * record itself. For insert/update the log stores only identity; the payload
+ * is read from the live row at export time (LWW keeps the latest state
+ * anyway). A delete entry is the tombstone itself.
+ *
+ * Excluded tables: `sessions` (machine-local bearer tokens), the migration
+ * ledger, `__sync_log` (a log of itself would never end) and `sync_*` (the
+ * bookkeeping this log exists for). Everything else is business data.
+ *
+ * `origin_device` is normally this device. While a peer package is being
+ * applied, syncService sets `sync_meta.applying_origin`, so relayed rows keep
+ * their ORIGINAL device and are never echoed back to it.
+ *
+ * A future migration that rebuilds one of these tables (SQLite's 12-step
+ * ALTER procedure) drops its triggers with the old table: it must recreate
+ * them, or changes to that table silently stop syncing.
+ */
+const SYNCED_TABLES: ReadonlyArray<{ table: string; pk: readonly string[] }> = [
+  { table: 'account_adjustments', pk: ['id'] },
+  { table: 'advance_allocations', pk: ['id'] },
+  { table: 'advance_payments', pk: ['id'] },
+  { table: 'app_meta', pk: ['key'] },
+  { table: 'attachments', pk: ['id'] },
+  { table: 'audit_events', pk: ['id'] },
+  { table: 'case_notes', pk: ['id'] },
+  { table: 'case_status_history', pk: ['id'] },
+  { table: 'case_teeth', pk: ['case_id', 'tooth_number'] },
+  { table: 'case_templates', pk: ['id'] },
+  { table: 'case_types', pk: ['id'] },
+  { table: 'cases', pk: ['id'] },
+  { table: 'catalog_categories', pk: ['id'] },
+  { table: 'chairside_appointments', pk: ['id'] },
+  { table: 'clinic_ownership_history', pk: ['id'] },
+  { table: 'clinical_materials', pk: ['id'] },
+  { table: 'clinical_prep_types', pk: ['id'] },
+  { table: 'commission_payouts', pk: ['id'] },
+  { table: 'doc_sequences', pk: ['seq_key'] },
+  { table: 'doctor_preferred_labs', pk: ['id'] },
+  { table: 'email_templates', pk: ['id'] },
+  { table: 'expense_categories', pk: ['id'] },
+  { table: 'expenses', pk: ['id'] },
+  { table: 'implant_brands', pk: ['id'] },
+  { table: 'invoice_items', pk: ['id'] },
+  { table: 'invoices', pk: ['id'] },
+  { table: 'journal_entries', pk: ['id'] },
+  { table: 'journal_lines', pk: ['id'] },
+  { table: 'lab_addresses', pk: ['id'] },
+  { table: 'lab_contacts', pk: ['id'] },
+  { table: 'lab_pricing_overrides', pk: ['id'] },
+  { table: 'lab_reviews', pk: ['id'] },
+  { table: 'labs', pk: ['id'] },
+  { table: 'legacy_backup', pk: ['table_name', 'record_id'] },
+  { table: 'month_closes', pk: ['id'] },
+  { table: 'notification_config', pk: ['id'] },
+  { table: 'notifications', pk: ['id'] },
+  { table: 'payment_allocations', pk: ['id'] },
+  { table: 'payment_attachments', pk: ['id'] },
+  { table: 'payments', pk: ['id'] },
+  { table: 'persons', pk: ['id'] },
+  { table: 'print_templates', pk: ['id'] },
+  { table: 'qc_inspections', pk: ['id'] },
+  { table: 'reconciliation_items', pk: ['id'] },
+  { table: 'roles', pk: ['id'] },
+  { table: 'saved_vouchers', pk: ['id'] },
+  { table: 'settings', pk: ['namespace', 'key'] },
+  { table: 'shade_guides', pk: ['id'] },
+  { table: 'user_clinics', pk: ['user_id', 'lab_id'] },
+  { table: 'user_permissions', pk: ['user_id', 'action'] },
+  { table: 'user_preferences', pk: ['user_id'] },
+  { table: 'users', pk: ['id'] },
+];
+
+/** This device unless a peer package is being applied right now (no echo). */
+const SYNC_ORIGIN_SQL =
+  `COALESCE((SELECT value FROM sync_meta WHERE key = 'applying_origin'), ` +
+  `(SELECT value FROM sync_meta WHERE key = 'device_id'), 'unknown')`;
+
+/** UTC ISO with milliseconds: the LWW comparison in Phase B needs an orderable stamp. */
+const SYNC_NOW_SQL = `strftime('%Y-%m-%dT%H:%M:%fZ', 'now')`;
+
+function syncTrigger(table: string, pk: readonly string[], event: 'insert' | 'update' | 'delete'): string {
+  const row = event === 'delete' ? 'OLD' : 'NEW';
+  // json_array keeps a composite key unambiguous ("1:2" vs ["1","2"]).
+  const rowId = `json_array(${pk.map((column) => `${row}.${column}`).join(', ')})`;
+  return `CREATE TRIGGER trg_sync_${table}_${event} AFTER ${event.toUpperCase()} ON ${table}
+BEGIN
+  INSERT INTO __sync_log (table_name, row_id, op, origin_device, changed_at)
+  VALUES ('${table}', ${rowId}, '${event}', ${SYNC_ORIGIN_SQL}, ${SYNC_NOW_SQL});
+END`;
+}
+
+export const MIGRATION_040_SYNC_FOUNDATION: Migration = {
+  version: 40,
+  name: 'sync_foundation',
+  statements: [
+    `CREATE TABLE sync_meta (
+      key TEXT PRIMARY KEY,
+      value TEXT NOT NULL
+    )`,
+    // Seeded once per database. NOTE: a restore of a post-040 backup carries
+    // the source device's id; the restore path must rotate it before sync runs.
+    `INSERT INTO sync_meta (key, value) VALUES ('device_id', lower(hex(randomblob(16))))`,
+    `INSERT INTO sync_meta (key, value) VALUES ('last_export_seq', '0')`,
+
+    `CREATE TABLE __sync_log (
+      seq INTEGER PRIMARY KEY AUTOINCREMENT,
+      table_name TEXT NOT NULL,
+      row_id TEXT NOT NULL,
+      op TEXT NOT NULL CHECK (op IN ('insert','update','delete')),
+      origin_device TEXT NOT NULL,
+      changed_at TEXT NOT NULL
+    )`,
+
+    `CREATE TABLE sync_peers (
+      peer_device_id TEXT PRIMARY KEY,
+      applied_through_seq INTEGER NOT NULL
+    )`,
+
+    `CREATE TABLE sync_archive (
+      table_name TEXT NOT NULL,
+      row_id TEXT NOT NULL,
+      loser_json TEXT,
+      winner_json TEXT,
+      origin_device TEXT NOT NULL,
+      at TEXT NOT NULL
+    )`,
+
+    `INSERT OR REPLACE INTO app_meta (key, value) VALUES ('schema_version', '40')`,
+
+    ...SYNCED_TABLES.flatMap(({ table, pk }) =>
+      (['insert', 'update', 'delete'] as const).map((event) => syncTrigger(table, pk, event)),
+    ),
+  ],
+};
+
+/**
+ * 044 - a partner delete must not erase recorded commission payouts.
  *
  * Migration 033's own rationale says a payout is the record that money was
  * handed over and cannot be recomputed, yet its FK was ON DELETE CASCADE:
@@ -2094,8 +2233,8 @@ export const MIGRATION_039_CHILD_INDEXES: Migration = {
  * cannot satisfy the constraint and are dropped here, or the runner's
  * pre-commit foreign_key_check would make the app unbootable.
  */
-export const MIGRATION_040_PAYOUT_PARTNER_RESTRICT: Migration = {
-  version: 40,
+export const MIGRATION_044_PAYOUT_PARTNER_RESTRICT: Migration = {
+  version: 44,
   name: 'commission_payout_partner_restrict',
   rebuildsTable: true,
   statements: [
@@ -2120,12 +2259,13 @@ export const MIGRATION_040_PAYOUT_PARTNER_RESTRICT: Migration = {
      SELECT id, person_id, period_key, period_start, period_end, billed, collected, rate, amount, paid_on, note, recorded_by, created_at FROM commission_payouts`,
     `DROP TABLE commission_payouts`,
     `ALTER TABLE commission_payouts__new RENAME TO commission_payouts`,
-    `INSERT OR REPLACE INTO app_meta (key, value) VALUES ('schema_version', '40')`,
+    ...(['insert', 'update', 'delete'] as const).map((event) => syncTrigger('commission_payouts', ['id'], event)),
+    `INSERT OR REPLACE INTO app_meta (key, value) VALUES ('schema_version', '44')`,
   ],
 };
 
 /**
- * 041 - month closes follow the clinic they describe.
+ * 045 - month closes follow the clinic they describe.
  *
  * `month_closes.lab_id` had no foreign key, so deleting a clinic left its
  * month-end statements behind: the close screen listed them under a generic
@@ -2136,8 +2276,8 @@ export const MIGRATION_040_PAYOUT_PARTNER_RESTRICT: Migration = {
  * labs rebuild take the closes with them. Closes already orphaned are
  * removed first for the same reason as migration 040.
  */
-export const MIGRATION_041_MONTH_CLOSES_FOLLOW_CLINIC: Migration = {
-  version: 41,
+export const MIGRATION_045_MONTH_CLOSES_FOLLOW_CLINIC: Migration = {
+  version: 45,
   name: 'month_closes_follow_clinic',
   rebuildsTable: true,
   statements: [
@@ -2164,12 +2304,13 @@ export const MIGRATION_041_MONTH_CLOSES_FOLLOW_CLINIC: Migration = {
      SELECT id, month, lab_id, cases_billed, billed, collected, advance_received, advance_applied, credit_notes, debit_adjustments, opening_balance, closing_balance, advance_credit, closed_by, closed_at FROM month_closes`,
     `DROP TABLE month_closes`,
     `ALTER TABLE month_closes__new RENAME TO month_closes`,
-    `INSERT OR REPLACE INTO app_meta (key, value) VALUES ('schema_version', '41')`,
+    ...(['insert', 'update', 'delete'] as const).map((event) => syncTrigger('month_closes', ['id'], event)),
+    `INSERT OR REPLACE INTO app_meta (key, value) VALUES ('schema_version', '45')`,
   ],
 };
 
 /**
- * 042 - one timestamp encoding in the business columns.
+ * 046 - one timestamp encoding in the business columns.
  *
  * Two writers stamped the same columns differently: the app's own code uses
  * the local wall clock `YYYY-MM-DD HH:mm` (getNowStamp), while the repo and
@@ -2240,8 +2381,8 @@ const BUSINESS_TIMESTAMP_COLUMNS: ReadonlyArray<readonly [string, string]> = [
   ['users', 'updated_at'],
 ];
 
-export const MIGRATION_042_NORMALIZE_TIMESTAMPS: Migration = {
-  version: 42,
+export const MIGRATION_046_NORMALIZE_TIMESTAMPS: Migration = {
+  version: 46,
   name: 'normalize_business_timestamps',
   statements: [
     ...BUSINESS_TIMESTAMP_COLUMNS.map(
@@ -2249,7 +2390,7 @@ export const MIGRATION_042_NORMALIZE_TIMESTAMPS: Migration = {
         `UPDATE ${table} SET ${column} = COALESCE(strftime('%Y-%m-%d %H:%M', ${column}, 'localtime'), ${column}) ` +
         `WHERE ${column} LIKE '%T%'`,
     ),
-    `INSERT OR REPLACE INTO app_meta (key, value) VALUES ('schema_version', '42')`,
+    `INSERT OR REPLACE INTO app_meta (key, value) VALUES ('schema_version', '46')`,
   ],
 };
 
@@ -2271,12 +2412,12 @@ export const AUDIT_APPEND_ONLY_TRIGGERS: string[] = [
 ];
 
 /** 043 - the audit trail can be appended to and read, never rewritten. */
-export const MIGRATION_043_AUDIT_APPEND_ONLY: Migration = {
-  version: 43,
+export const MIGRATION_047_AUDIT_APPEND_ONLY: Migration = {
+  version: 47,
   name: 'audit_events_append_only',
   statements: [
     ...AUDIT_APPEND_ONLY_TRIGGERS,
-    `INSERT OR REPLACE INTO app_meta (key, value) VALUES ('schema_version', '43')`,
+    `INSERT OR REPLACE INTO app_meta (key, value) VALUES ('schema_version', '47')`,
   ],
 };
 
@@ -2319,10 +2460,7 @@ export const MIGRATIONS: Migration[] = [  MIGRATION_001_INITIAL_SCHEMA,
   MIGRATION_037_OWNERSHIP_HISTORY,
   MIGRATION_038_EXPENSE_PAID_TO,
   MIGRATION_039_CHILD_INDEXES,
-  MIGRATION_040_PAYOUT_PARTNER_RESTRICT,
-  MIGRATION_041_MONTH_CLOSES_FOLLOW_CLINIC,
-  MIGRATION_042_NORMALIZE_TIMESTAMPS,
-  MIGRATION_043_AUDIT_APPEND_ONLY,
+  MIGRATION_040_SYNC_FOUNDATION,
 ];
 
 /**

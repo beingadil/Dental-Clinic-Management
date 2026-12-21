@@ -110,6 +110,30 @@ describe('.dentalbackup package pipeline', () => {
     expect(verdict.ok).toBe(true);
   });
 
+  it('compacts a bloated database before packing it', async () => {
+    /* Delete-and-reinsert churn leaves freelist pages that every backup
+       copies. Once they are a real share of the file, createBackup VACUUMs
+       first, so the exported package reflects live data, not garbage. */
+    const engine = await SqliteEngine.create(SQL, null);
+    engine.migrate();
+    setDatabase(engine);
+    for (let i = 0; i < 1500; i += 1) {
+      engine.run(
+        `INSERT INTO notifications (id, type, title, message, created_at) VALUES (?, 'system', ?, ?, '2026-01-01')`,
+        [`n-${i}`, `title ${i}`, `message ${i} `.repeat(20)],
+      );
+    }
+    engine.run('DELETE FROM notifications');
+    const before = engine.export().length;
+    expect(Number(engine.scalar('PRAGMA freelist_count') ?? 0)).toBeGreaterThan(0);
+
+    await createBackup();
+
+    const after = engine.export().length;
+    expect(after).toBeLessThan(before);
+    expect(Number(engine.scalar('PRAGMA freelist_count') ?? 0)).toBe(0);
+  });
+
   it('rejects a corrupted payload via checksum mismatch', async () => {
     const engine = await SqliteEngine.create(SQL, null);
     engine.migrate();

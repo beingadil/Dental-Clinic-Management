@@ -35,8 +35,12 @@ import { SqliteEngine } from '../../src/db/engine';
 const PAGE = 4096;
 /* +8 KiB for migration 039's three child-table indexes (journal_lines,
    invoice_items, advance_allocations) - a deliberate trade: three small
-   indexes against full child scans per parent row on every sync. */
-const FLOOR_CEILING = 647168;
+   indexes against full child scans per parent row on every sync.
+   Migration 040 (two-way sync foundation) added 4 bookkeeping tables and one
+   trigger pair per synced table (52 x insert/update/delete). Measured floor:
+   647,168 -> 753,664 B (+106,496 B = 26 pages, almost all of it the trigger
+   SQL kept in sqlite_master). Ceiling = measured + one page of headroom. */
+const FLOOR_CEILING = 757760;
 
 let SQL: any;
 let engine: SqliteEngine;
@@ -102,11 +106,14 @@ describe('empty database footprint', () => {
 
   it('replaces the unusable composite index with one the source_id filter can use', () => {
     expect(indexesOf(engine)).toContain('idx_alloc_source_id');
+    // Migration 040's AFTER DELETE trigger makes SQLite report the index as
+    // COVERING for the DELETE (it can satisfy the row lookup from the index
+    // alone); the index is the same one, so assert on its name, not the form.
     expect(queryPlan(engine, 'SELECT * FROM payment_allocations WHERE source_id = ?')).toContain(
-      'USING INDEX idx_alloc_source_id',
+      'idx_alloc_source_id',
     );
     expect(queryPlan(engine, 'DELETE FROM payment_allocations WHERE source_id = ?')).toContain(
-      'USING INDEX idx_alloc_source_id',
+      'idx_alloc_source_id',
     );
   });
 
@@ -141,6 +148,11 @@ describe('compact()', () => {
     expect(grown).toBeGreaterThan(before);
 
     e.transaction((tx) => tx.run("DELETE FROM notifications WHERE id LIKE 'probe-%'"));
+
+    // The probes also wrote 1,000 rows to the sync change log, which is
+    // retained by design and would keep the file above its floor even after
+    // VACUUM. Clear it so this test measures what it is about: page reclamation.
+    e.run('DELETE FROM __sync_log');
 
     // Without VACUUM the deleted pages stay on the freelist and still count.
     expect(raw(e).exec('PRAGMA freelist_count')[0].values[0][0]).toBeGreaterThan(0);

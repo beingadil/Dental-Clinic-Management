@@ -1,8 +1,9 @@
-import { describe, it, expect, beforeAll, afterAll, vi } from 'vitest';
+import { describe, it, expect, beforeAll, beforeEach, afterAll, afterEach, vi } from 'vitest';
 import initSqlJs from 'sql.js';
 import { SqliteEngine } from '../../src/db/engine';
-import { b64encodeForTest, b64decodeForTest } from './helpers';
+import { b64encodeForTest } from './helpers';
 import { decryptSnapshot, generateDek } from '../../src/db/atRest';
+import { setAtRestEnabled } from '../../src/db/atRestPolicy';
 
 /* Snapshot writes are sealed with the session key now; the semantics pinned
    here (fail-closed boot, serialized writes) are independent of the envelope,
@@ -36,6 +37,14 @@ beforeAll(async () => {
 
 afterAll(() => {
   delete (globalThis as any).window;
+});
+
+/* This suite pins the SEALED mode; sealing is opt-in now (atRestPolicy). */
+beforeEach(() => {
+  setAtRestEnabled(true);
+});
+afterEach(() => {
+  setAtRestEnabled(false);
 });
 
 /** Make `isDesktop()` true for the module under test. */
@@ -104,7 +113,7 @@ describe('desktop boot refuses to overwrite an existing database', () => {
 describe('desktop snapshot writes are serialized', () => {
   it('never lets an older export land after a newer one', async () => {
     asDesktop();
-    const disk = { content: '' };
+    const disk = { content: new Uint8Array() };
     let call = 0;
     mockInvoke((cmd, args) => {
       if (cmd !== 'db_save_bytes') return Promise.resolve(null);
@@ -113,7 +122,7 @@ describe('desktop snapshot writes are serialized', () => {
         // The FIRST write finishes LAST if the writes are allowed to overlap.
         // Long enough that the in-flight check below cannot race it.
         setTimeout(() => {
-          disk.content = args.bytesB64;
+          disk.content = args as Uint8Array;
           resolve({ path: 'C:/data/db.sqlite', bytes: 0 });
         }, n === 1 ? 150 : 0);
       });
@@ -139,6 +148,6 @@ describe('desktop snapshot writes are serialized', () => {
     await Promise.all([first, second]);
     // Final bytes on "disk" are the newest export, not the first one - the
     // stored file is sealed, so unwrap it before comparing.
-    expect(await decryptSnapshot(b64decodeForTest(disk.content), atRestKey.dek!)).toEqual(engine.export());
+    expect(await decryptSnapshot(disk.content, atRestKey.dek!)).toEqual(engine.export());
   });
 });

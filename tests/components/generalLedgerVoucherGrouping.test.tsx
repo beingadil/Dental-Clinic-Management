@@ -97,11 +97,11 @@ describe('General Ledger: one row per payment voucher', () => {
     expect(screen.queryByText(/Applied to 2 invoices/i)).toBeNull();
   });
 
-  it('keeps one line per allocation for a receipt split across two invoices (Scenario A)', () => {
-    /* The SAME payment_number on two invoices = one receipt with two
-       allocations. The voucher identity is shared, but each case keeps its
-       own line and its own allocated amount; the voucher total is never
-       duplicated onto either line. */
+  it('keeps one line per allocation when the entries carry no receipt number (Scenario A - legacy)', () => {
+    /* The SAME payment_number on two invoices, but NO receipt_number: these
+       are legacy rows, and without a receipt identity the two allocations
+       must keep their own lines - the fold keys on receipt_number only, so
+       this pins what happens when it is absent (Scenario A2 covers the fold). */
     const shared = { id: 'pay-a', payment_number: 'PAY-1-1', payment_date: '2026-10-03', amount: 75000, payment_method: 'bank', lab_id: 'lab-1', lab_name: 'Cases Clinic' };
     const invA = baseInv({ id: 'inv-a', invoice_number: 'INV-A', payments: [shared] });
     const invB = baseInv({ id: 'inv-b', invoice_number: 'INV-B', payments: [shared] });
@@ -119,5 +119,27 @@ describe('General Ledger: one row per payment voucher', () => {
     expect(screen.getAllByText(/INV-A/).length).toBeGreaterThanOrEqual(1);
     expect(screen.getAllByText(/INV-B/).length).toBeGreaterThanOrEqual(1);
     expect(screen.queryByText(/Applied to 2 invoices/i)).toBeNull();
+  });
+
+  it('folds a receipt that names itself into ONE voucher row (Scenario A2)', () => {
+    /* With a receipt_number the two allocation postings are provably one
+       receipt: the voucher folds into a single row, and its lines still name
+       each invoice. This is the case Scenario A cannot reach. */
+    const shared = { id: 'pay-a', payment_number: 'PAY-1-1', receipt_number: 'REC-1', payment_date: '2026-10-03', amount: 75000, payment_method: 'bank', lab_id: 'lab-1', lab_name: 'Cases Clinic' };
+    const invA = baseInv({ id: 'inv-a', invoice_number: 'INV-A', payments: [shared] });
+    const invB = baseInv({ id: 'inv-b', invoice_number: 'INV-B', payments: [shared] });
+    const entryA = baseEntry({ id: 'led-a', reference_id: 'pay-a', reference_number: 'PAY-1-1', receipt_number: 'REC-1', description: 'Payment received for INV-A via BANK' });
+    const entryB = baseEntry({ id: 'led-b', reference_id: 'pay-a', reference_number: 'PAY-1-1', receipt_number: 'REC-1', description: 'Payment received for INV-B via BANK' });
+    const invoiceEntries = [
+      { id: 'led-inv-a', date: '2026-10-03', lab_id: 'lab-1', lab_name: 'Cases Clinic', entry_type: 'invoice', reference_id: 'inv-a', reference_number: 'INV-A', case_id: 'case-1', case_number: 'DS-2001', description: 'Invoice for Zirconia Crown', debit: 75000, credit: 0, running_balance: 0, posted_at: '2026-10-03T09:00:00.000Z' },
+      { id: 'led-inv-b', date: '2026-10-03', lab_id: 'lab-1', lab_name: 'Cases Clinic', entry_type: 'invoice', reference_id: 'inv-b', reference_number: 'INV-B', case_id: 'case-1', case_number: 'DS-2001', description: 'Invoice for Zirconia Crown', debit: 75000, credit: 0, running_balance: 0, posted_at: '2026-10-03T09:00:01.000Z' },
+    ];
+
+    renderLedger([invA, invB], [...invoiceEntries, entryA, entryB]);
+
+    /* The same receipt number folds the two allocation postings into ONE
+       voucher row: the reference appears once, where the legacy case above
+       (no receipt number) shows it twice. */
+    expect(screen.getAllByText('PAY-1-1')).toHaveLength(1);
   });
 });

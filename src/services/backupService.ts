@@ -17,6 +17,9 @@ import { flushNow, installAutoPersistence, persistEngineNow, rearmAutoPersistenc
 import * as syncCore from '../db/syncCore';
 import { saveSafetySnapshot } from './safetySnapshotStore';
 import { canManageSystem } from './permissions';
+import { resetSyncIdentity } from './syncService';
+import { gzipBytes, gunzipBytes } from '../utils/compress';
+import { isAtRestEnabled } from '../db/atRestPolicy';
 
 /**
  * Phase 8 — `.dentalbackup` package format.
@@ -58,6 +61,12 @@ export interface BackupManifest {
    * without a password exactly as they always did.
    */
   auth_index?: AuthIndex;
+  /**
+   * How `database_b64` was encoded. Absent on legacy packages = raw base64 of
+   * the sealed database. 'gzip' = base64 of the gzipped sealed database; the
+   * checksum and db_size_bytes still describe the UNcompressed sealed bytes.
+   */
+  compression?: 'gzip';
   note?: string;
 }
 
@@ -141,13 +150,28 @@ export async function createBackup(note?: string): Promise<BackupPackage> {
    * exists to stop, and a package without a key is a backup nobody can use.
    */
   const dek = currentDek();
-  if (!dek) throw new AtRestLockedError();
+  if (!dek && isAtRestEnabled()) throw new AtRestLockedError();
+  const db = getDatabase();
+  /* Reclaim freelist pages first when they are a real share of the file: a
+     backup copies every page, including the ones left free by years of
+     delete-and-reinsert syncs. Below the threshold a VACUUM would cost more
+     time than the bytes it saves, so it is skipped. */
+  try {
+    const free = Number(db.scalar('PRAGMA freelist_count') ?? 0);
+    const total = Number(db.scalar('PRAGMA page_count') ?? 0);
+    if (total > 0 && free / total > 0.15) db.compact();
+  } catch { /* compaction is an optimisation, never a reason to fail a backup */ }
   // Sessions are stripped while the bytes are still a database the scratch
   // engine can open; nothing readable leaves this function afterwards.
   const plain = await withoutSessions(exportDatabaseBytes());
-  const bytes = await encryptSnapshot(plain, dek);
-  const db = getDatabase();
-  const b64 = bytesToB64(bytes);
+  // Sealed only when at-rest is on; otherwise the package carries the plain
+  // database (restore already accepts plaintext payloads).
+  const bytes = dek ? await encryptSnapshot(plain, dek) : plain;
+  /* gzip before base64: base64 alone inflates by a third, and the sealed
+     SQLite pages compress heavily. Checksum and size still describe the
+     UNcompressed sealed bytes so the integrity contract is unchanged. */
+  const packed = await gzipBytes(bytes);
+  const b64 = bytesToB64(packed.bytes);
   const counts: Record<string, number> = {};
   for (const t of MANIFEST_TABLES) {
     try { counts[t] = db.rowCount(t); } catch { counts[t] = -1; }
@@ -163,10 +187,17 @@ export async function createBackup(note?: string): Promise<BackupPackage> {
     table_counts: counts,
     db_checksum: 'sha256:' + (await sha256Hex(bytes)),
     db_size_bytes: bytes.length,
-    auth_index: (await loadAuthIndex()) ?? { version: 1, entries: [] },
+    auth_index: dek ? (await loadAuthIndex()) ?? { version: 1, entries: [] } : undefined,
+    ...(packed.compressed ? { compression: 'gzip' as const } : {}),
     note,
   };
   return { manifest, database_b64: b64 };
+}
+
+/** Decode a package payload back to the sealed database bytes. */
+async function payloadBytes(pkg: BackupPackage): Promise<Uint8Array> {
+  const raw = b64ToBytes(pkg.database_b64);
+  return gunzipBytes(raw, pkg.manifest?.compression === 'gzip');
 }
 
 export function serializeBackup(pkg: BackupPackage): string {
@@ -223,7 +254,7 @@ export async function validateBackup(pkg: BackupPackage): Promise<RestoreValidat
 
   let payload: Uint8Array | null = null;
   try {
-    payload = b64ToBytes(pkg.database_b64);
+    payload = await payloadBytes(pkg);
     const expected = 'sha256:' + (await sha256Hex(payload));
     if (typeof m.db_checksum !== 'string' || !/^sha256:[0-9a-f]{64}$/i.test(m.db_checksum)) {
       // Same reasoning as the schema version: an absent checksum used to skip
@@ -237,7 +268,7 @@ export async function validateBackup(pkg: BackupPackage): Promise<RestoreValidat
       warnings.push('Recorded size differs slightly from payload; continuing with checksum verdict.');
     }
   } catch {
-    errors.push('Database payload could not be decoded.');
+    errors.push('Integrity check failed: the database payload could not be decoded (the backup is corrupt or was modified).');
   }
 
   if (payload && isEncryptedSnapshot(payload)) {
@@ -458,7 +489,7 @@ async function applyRestoredBytesNow(
   credentials?: RestoreCredentials,
   options: { allowForeignKeyViolations?: boolean } = {},
 ): Promise<RestoreOutcome> {
-  const payload = b64ToBytes(pkg.database_b64);
+  const payload = await payloadBytes(pkg);
   // No registered user means no authority to destroy data (tests and the
   // restore drill pass an explicit value or exercise a different path).
   if (currentUser && !canManageSystem(currentUser as any, 'backup:restore')) {
@@ -603,6 +634,11 @@ async function applyRestoredBytesNow(
   try { engine.run('DELETE FROM sessions'); } catch { /* table absent in old payload */ }
   try { localStorage.removeItem('dsw_session_token'); } catch { /* storage unavailable */ }
   try { sessionStorage.removeItem('dsw_session_token'); } catch { /* storage unavailable */ }
+
+  /* Same reasoning for the sync identity: it belongs to the machine the
+     backup came from. Re-derive it BEFORE the persist below, so the restored
+     file on disk already carries this install's identity. */
+  try { resetSyncIdentity(engine); } catch { /* table absent in old payload */ }
 
   const persisted = await persistEngineNow(engine);
   if (!persisted) {

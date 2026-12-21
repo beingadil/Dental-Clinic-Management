@@ -20,6 +20,8 @@ import { currentDek, ensureUserKey, lockAtRest, rewrapAtRest, unlockAtRest } fro
 import { migrateToEncryptedAtRest } from '../../db/atRestMigration';
 import { loadAuthIndex } from '../../db/authIndexStore';
 import { nextAuditId } from '../../services/transactionDomain';
+import { isAtRestEnabled } from '../../db/atRestPolicy';
+import { loadSyncConfig } from '../../services/syncSettings';
 
 /**
  * D3 — the tables a full wipe has to delete explicitly, because the collection
@@ -352,23 +354,35 @@ export function useAuthDomain(deps: {
           /* The hash proved who they are; the index proves they can open the
              database. A legacy install has no entry yet - this password is
              exactly what is needed to create one - but an entry that does not
-             open means the session must stay locked. */
-          const atRest = await unlockAtRest(row.username, passwordAttempt);
-          if (atRest === 'wrong-password') return false;
-          /* 'no-key' succeeds only when the index is empty (a new install) or
-             a key is already in memory; otherwise this account has no way to
-             open the database and the sign-in is refused rather than opening
-             a second, orphaned data key. */
-          if (atRest === 'no-key' && !(await ensureUserKey(row.id, row.username, passwordAttempt))) {
-            return false;
+             open means the session must stay locked.
+
+             Skipped entirely while at-rest sealing is off, unless two-way
+             sync is configured (it seals its packages with the same key):
+             unwrapping runs PBKDF2 at 600k iterations and would make every
+             login pay for a lock the operator turned off. */
+          const needDataKey = isAtRestEnabled() || loadSyncConfig().enabled;
+          if (needDataKey) {
+            const atRest = await unlockAtRest(row.username, passwordAttempt);
+            if (atRest === 'wrong-password') return false;
+            /* 'no-key' succeeds only when the index is empty (a new install) or
+               a key is already in memory; otherwise this account has no way to
+               open the database and the sign-in is refused rather than opening
+               a second, orphaned data key. */
+            if (atRest === 'no-key' && !(await ensureUserKey(row.id, row.username, passwordAttempt))) {
+              return false;
+            }
           }
           /* First sign-in after the update: seal the plaintext file. This runs
              while the password is in hand (the only moment the key can be
              wrapped) and a failure REFUSES the sign-in - letting autosave
              encrypt without the verified envelope is exactly the loss this
-             migration exists to prevent. */
+             migration exists to prevent.
+
+             Only when at-rest sealing is enabled: with the policy off the
+             database is meant to stay plaintext, and sealing it here would
+             re-introduce the password stage on every boot. */
           try {
-            if ((await migrateToEncryptedAtRest()) === 'migrated') {
+            if (isAtRestEnabled() && (await migrateToEncryptedAtRest()) === 'migrated') {
               const index = await loadAuthIndex();
               const keyed = new Set((index?.entries ?? []).map((e) => e.userId));
               const accounts = (usersRepo.all() as UserRow[])

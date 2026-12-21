@@ -10,8 +10,12 @@ import { recordFailure, recordSuccess, type FailureCause } from './failureLog';
 import { invoke } from '@tauri-apps/api/core';
 import { getCurrentWindow } from '@tauri-apps/api/window';
 import { AtRestLockedError, decryptSnapshot, encryptSnapshot, isEncryptedSnapshot } from './atRest';
+import { isAtRestEnabled } from './atRestPolicy';
 import { currentDek } from './atRestSession';
 import { pinPreMigrationBackup } from '../services/backupPins';
+
+/** The key to seal with, or null when the policy is off (plaintext is intended). */
+const currentSealingDek = (): CryptoKey | null => (isAtRestEnabled() ? currentDek() : null);
 
 /**
  * Local persistence for the SQLite database.
@@ -192,8 +196,11 @@ async function desktopDb(): Promise<{
 // the webview. Nothing in src/ ever passed one (restore goes through
 // db_save_bytes), so the parameter was removed rather than validated.
   db_load: () => Promise<{ path: string; existed: boolean }>;
-  db_read_bytes: () => Promise<string>;
-  db_save_bytes: (args: { bytesB64: string }) => Promise<{ path: string; bytes: number }>;
+  /* Raw binary over IPC: the Rust side answers with the file bytes as an
+     ArrayBuffer (mocked bridges in tests may still answer base64 text, which
+     the caller accepts) and takes the bytes as the raw request body. */
+  db_read_bytes: () => Promise<ArrayBuffer | string>;
+  db_save_bytes: (bytes: Uint8Array) => Promise<{ path: string; bytes: number }>;
   // db_backup_file takes no arguments either. The Rust side used to take a
   // caller-supplied `dest` and `fs::copy` straight into it, overwriting
   // whatever sat there with the clinic's database. BackupTab exports via
@@ -215,7 +222,19 @@ async function desktopDb(): Promise<{
   return {
     db_load: () => invoke('db_load'),
     db_read_bytes: () => invoke('db_read_bytes'),
-    db_save_bytes: (args) => invoke('db_save_bytes', args),
+    /* Raw binary first; if the webview/Tauri pair does not deliver it as a raw
+       body the command still accepts { bytesB64 }, so a save is never lost. */
+    db_save_bytes: async (bytes) => {
+      try {
+        return await invoke('db_save_bytes', bytes);
+      } catch (rawError) {
+        try {
+          return await invoke('db_save_bytes', { bytesB64: b64encode(bytes) });
+        } catch {
+          throw rawError;
+        }
+      }
+    },
     db_backup_file: () => invoke('db_backup_file'),
     auth_index_load: () => invoke('auth_index_load'),
     auth_index_save: (args) => invoke('auth_index_save', args),
@@ -383,15 +402,29 @@ function idbRequest<T>(mode: IDBTransactionMode, fn: (store: IDBObjectStore) => 
   );
 }
 
-/** Reads the browser snapshot from IndexedDB; null when absent/unavailable. */
-async function readIdbSnapshot(): Promise<string | null> {
-  const value = await idbRequest<string>('readonly', (s) => s.get(IDB_KEY) as IDBRequest);
-  return typeof value === 'string' ? value : null;
+/**
+ * Reads the browser snapshot from IndexedDB; null when absent/unavailable.
+ *
+ * The snapshot is stored as the RAW sealed bytes (a Uint8Array). Older builds
+ * stored `MAGIC:base64` text, which inflated every save and load by a third
+ * and spent main-thread time in a JavaScript base64 loop on every write; both
+ * shapes are accepted so upgrades keep their data.
+ */
+async function readIdbSnapshot(): Promise<string | Uint8Array | null> {
+  const value = await idbRequest<unknown>('readonly', (s) => s.get(IDB_KEY) as IDBRequest);
+  if (typeof value === 'string') return value;
+  /* Binary values survive structured clone, but the CLONE's prototype can
+     belong to another realm (jsdom, workers, older engines), where
+     `instanceof Uint8Array` is false. Accept any binary view. */
+  if (value instanceof Uint8Array) return value;
+  if (value instanceof ArrayBuffer) return new Uint8Array(value);
+  if (ArrayBuffer.isView(value)) return new Uint8Array(value.buffer, value.byteOffset, value.byteLength);
+  return null;
 }
 
 /** Writes the browser snapshot to IndexedDB. Throws on a real write failure. */
-async function writeIdbSnapshot(text: string): Promise<void> {
-  await idbRequest('readwrite', (s) => s.put(text, IDB_KEY) as IDBRequest);
+async function writeIdbSnapshot(value: string | Uint8Array): Promise<void> {
+  await idbRequest('readwrite', (s) => s.put(value, IDB_KEY) as IDBRequest);
 }
 
 /**
@@ -408,6 +441,19 @@ interface StoredSnapshot {
   bytes: Uint8Array;
   existed: boolean;
 }
+
+/**
+ * Bytes read on a locked boot, kept for the unlock that follows.
+ *
+ * The locked boot has to read the sealed file to discover that it is sealed.
+ * Without this the unlock reads the same file over IPC a second time (13 MB
+ * on a real clinic database, base64-encoded across the boundary). The bytes
+ * are only kept while nothing could have written them: a locked app cannot
+ * save, and the cache is consumed by the next read.
+ */
+let lockedBootBytes: Uint8Array | null = null;
+/** Set for the ONE load that belongs to the unlock right after a locked boot. */
+let reuseLockedBytes = false;
 
 /**
  * Reads the snapshot exactly as stored - the at-rest envelope, or a legacy
@@ -434,13 +480,21 @@ async function readStoredSnapshot(): Promise<StoredSnapshot | null> {
      * exist yet.
      */
     try {
-      const b64 = await tauri.db_read_bytes();
+      /* The unlock after a locked boot reuses what that boot already read:
+         same process, and nothing could have written the file meanwhile.
+         Only that one load opts in (see loadSnapshot). */
+      const cached = reuseLockedBytes ? lockedBootBytes : null;
+      lockedBootBytes = null;
+      if (cached) return { bytes: cached, existed: info.existed };
+      const raw = await tauri.db_read_bytes();
       /* An EMPTY file holds nothing to protect. SQLite leaves the file at 0
          bytes after db_load creates it until the first write, so a first boot
          that failed before saving would otherwise make every later boot
          refuse - unbootable forever, with no restore UI reachable. */
-      if (!b64) return null;
-      return { bytes: b64decode(b64), existed: info.existed };
+      if (!raw || (typeof raw === 'string' && raw.length === 0)) return null;
+      // Raw ArrayBuffer from the real bridge; base64 only from mocks/old builds.
+      const bytes = typeof raw === 'string' ? b64decode(raw) : new Uint8Array(raw);
+      return { bytes, existed: info.existed };
     } catch (err) {
       if (!info.existed) return null;
       throw new Error(
@@ -452,8 +506,12 @@ async function readStoredSnapshot(): Promise<StoredSnapshot | null> {
     }
   }
 
-  let raw: string | null = null;
+  let raw: string | Uint8Array | null = null;
   let fromIdb = false;
+  /* Same reuse as desktop, and only for the unlock load. */
+  const cachedBytes = reuseLockedBytes ? lockedBootBytes : null;
+  lockedBootBytes = null;
+  if (cachedBytes) return { bytes: cachedBytes, existed: true };
   try {
     raw = await readIdbSnapshot();
     fromIdb = raw !== null;
@@ -463,6 +521,9 @@ async function readStoredSnapshot(): Promise<StoredSnapshot | null> {
     return null;
   }
   if (!raw) return null;
+  /* Raw-bytes form (current): the sealed envelope or a legacy plaintext
+     SQLite file, stored without the MAGIC:base64 wrapper. */
+  if (raw instanceof Uint8Array) return { bytes: raw, existed: true };
   if (!raw.startsWith(MAGIC + ':')) {
     console.warn('[db] snapshot header mismatch — starting from empty database');
     if (fromIdb) await idbRequest('readwrite', (s) => s.delete(IDB_KEY) as IDBRequest).catch(() => null);
@@ -490,15 +551,33 @@ export function wasLastSnapshotEncrypted(): boolean {
 }
 
 /** Loads the persisted engine bytes: real file on desktop, IndexedDB (or localStorage) in browser. */
-export async function loadSnapshot(): Promise<Uint8Array | null> {
+export async function loadSnapshot(opts: { reuseLockedBytes?: boolean } = {}): Promise<Uint8Array | null> {
   lastSnapshotWasEncrypted = false;
+  reuseLockedBytes = !!opts.reuseLockedBytes;
+  try {
+    return await loadSnapshotInner();
+  } finally {
+    reuseLockedBytes = false;
+  }
+}
+
+async function loadSnapshotInner(): Promise<Uint8Array | null> {
   const stored = await readStoredSnapshot();
   if (!stored) return null;
   lastSnapshotWasEncrypted = isEncryptedSnapshot(stored.bytes);
   // Outside any catch: a locked or undecryptable file is not a read error,
   // and folding it in would tell the user to restore a backup when all they
   // need is to sign in.
-  const bytes = asSqliteBytes(await openSnapshotBytes(stored.bytes));
+  let opened: Uint8Array;
+  try {
+    opened = await openSnapshotBytes(stored.bytes);
+  } catch (err) {
+    /* Sealed and no key yet: the unlock boots again in this same process, so
+       keep the bytes instead of reading them over IPC a second time. */
+    if (err instanceof AtRestLockedError) lockedBootBytes = stored.bytes;
+    throw err;
+  }
+  const bytes = asSqliteBytes(opened);
   if (bytes) return bytes;
   if (!stored.existed) return null;
   throw new Error(
@@ -526,7 +605,7 @@ export async function loadRawSnapshot(): Promise<Uint8Array | null> {
 export async function saveRawSnapshot(bytes: Uint8Array): Promise<void> {
   if (isDesktop()) {
     const tauri = await desktopDb();
-    await tauri.db_save_bytes({ bytesB64: b64encode(bytes) });
+    await tauri.db_save_bytes(bytes);
     return;
   }
 
@@ -534,7 +613,7 @@ export async function saveRawSnapshot(bytes: Uint8Array): Promise<void> {
   if (await openIdb()) {
     // A failing IndexedDB write must not fall back to localStorage: the stale
     // IndexedDB copy wins on the next load and would shadow the newer bytes.
-    await writeIdbSnapshot(encoded);
+    await writeIdbSnapshot(bytes);
     dropLegacySnapshot();
   } else {
     if (!ls()) throw new Error('This browser exposes no storage for the database snapshot.');
@@ -756,10 +835,11 @@ function withIpcTimeout<T>(promise: Promise<T>, label: string): Promise<T> {
 
 async function saveSnapshotNow(engine: SqliteEngine, opts: { force?: boolean } = {}): Promise<boolean> {
   /* Locked is not a storage failure: there is no key to seal with, so the only
-     thing this save could write is the plaintext database. Refuse loudly
-     instead of returning a `false` that reads like a quota problem. */
+     thing this save could write is the plaintext database. Refuse loudly when
+     at-rest sealing is on instead of returning a `false` that reads like a
+     quota problem. With the policy off, plaintext IS the intended format. */
   const dek = currentDek();
-  if (!dek) throw new AtRestLockedError();
+  if (!dek && isAtRestEnabled()) throw new AtRestLockedError();
   if (!opts.force) {
     const wait = backoffDelay(saveFailures) - (Date.now() - lastSaveAttemptAt);
     if (saveFailures > 0 && wait > 0) return false;
@@ -769,14 +849,18 @@ async function saveSnapshotNow(engine: SqliteEngine, opts: { force?: boolean } =
     // engine.export() re-asserts PRAGMA foreign_keys itself (see SqliteEngine.export)
     const bytes = engine.export();
     lastSnapshotBytes = bytes.length;
-    // At rest the file is always the envelope: magic ‖ IV ‖ ciphertext.
-    const sealed = await encryptSnapshot(bytes, dek);
+    /* With sealing on, the file is the envelope: magic ‖ IV ‖ ciphertext.
+       With it off, the plain database is written as-is EVEN IF a data key
+       happens to be in memory (the login still unwraps one for sync/restore):
+       otherwise the next save would re-seal the file and the password stage
+       would come back. */
+    const sealed = isAtRestEnabled() && dek ? await encryptSnapshot(bytes, dek) : bytes;
     if (isDesktop()) {
       let abandoned: { generation: number; write: Promise<unknown> } | null = null;
       try {
         const tauri = await desktopDb();
         const generation = ++saveGeneration;
-        const write = tauri.db_save_bytes({ bytesB64: b64encode(sealed) });
+        const write = tauri.db_save_bytes(sealed);
         abandoned = { generation, write };
         // A hung IPC would otherwise block every later save for good.
         const res = await withIpcTimeout(write, 'Saving the database');
@@ -805,7 +889,10 @@ async function saveSnapshotNow(engine: SqliteEngine, opts: { force?: boolean } =
     let idbError: unknown = null;
     try {
       if (await openIdb()) {
-        await writeIdbSnapshot(encoded);
+        /* Store the sealed bytes as-is: IndexedDB holds binary natively, so
+           the base64 text (a third more bytes, encoded in a JS loop on every
+           save) is only needed by the localStorage fallback below. */
+        await writeIdbSnapshot(sealed);
         stored = true;
         lastBackend = 'indexeddb';
         // IndexedDB now owns the only copy; reclaim the legacy one.
@@ -945,13 +1032,20 @@ export async function runCloseTasks(budgetMs: number = CLOSE_PATH_BUDGET_MS): Pr
   }
 }
 
-/** Arm the 400 ms debounce unless a flush is already scheduled. */
+/**
+ * Arm the flush debounce unless a flush is already scheduled.
+ *
+ * 1200 ms, not 400: every flush exports and seals the WHOLE database, which on
+ * a real clinic file is the single most expensive thing the UI thread does. The
+ * 5 s checkpoint in installLifecycleHooks still bounds the at-risk window, so a
+ * longer debounce trades no durability for roughly a third of the saves.
+ */
 function armFlush(): void {
   if (!flushTimer) {
     flushTimer = setTimeout(() => {
       flushTimer = null;
       void flushNow();
-    }, 400);
+    }, 1200);
   }
 }
 
@@ -1075,15 +1169,16 @@ function installLifecycleHooks(): void {
           // write stays as the synchronous fallback for engines that tear the
           // page down before an async store transaction settles.
           //
-          // Sealed like every other write: a locked page has no key, so there
-          // is nothing safe to write and the encrypted snapshot already on
-          // disk stays untouched.
-          const dek = currentDek();
-          if (dek) {
-            void encryptSnapshot(bytes, dek)
+          // Sealed like every other write when at-rest is on: a locked page
+          // has no key, so there is nothing safe to write and the encrypted
+          // snapshot already on disk stays untouched. With the policy off the
+          // plain bytes are the intended format.
+          const dek = currentSealingDek();
+          if (dek || !isAtRestEnabled()) {
+            void Promise.resolve(dek ? encryptSnapshot(bytes, dek) : bytes)
               .then((sealed) => {
                 const encoded = MAGIC + ':' + b64encode(sealed);
-                return writeIdbSnapshot(encoded).catch(() => {
+                return writeIdbSnapshot(sealed).catch(() => {
                   try {
                     localStorage.setItem(SNAPSHOT_KEY, encoded);
                     localStorage.setItem(DIRTY_KEY, 'false');
