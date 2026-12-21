@@ -149,11 +149,20 @@ export async function createBackup(note?: string): Promise<BackupPackage> {
    */
   const dek = currentDek();
   if (!dek) throw new AtRestLockedError();
+  const db = getDatabase();
+  /* Reclaim freelist pages first when they are a real share of the file: a
+     backup copies every page, including the ones left free by years of
+     delete-and-reinsert syncs. Below the threshold a VACUUM would cost more
+     time than the bytes it saves, so it is skipped. */
+  try {
+    const free = Number(db.scalar('PRAGMA freelist_count') ?? 0);
+    const total = Number(db.scalar('PRAGMA page_count') ?? 0);
+    if (total > 0 && free / total > 0.15) db.compact();
+  } catch { /* compaction is an optimisation, never a reason to fail a backup */ }
   // Sessions are stripped while the bytes are still a database the scratch
   // engine can open; nothing readable leaves this function afterwards.
   const plain = await withoutSessions(exportDatabaseBytes());
   const bytes = await encryptSnapshot(plain, dek);
-  const db = getDatabase();
   /* gzip before base64: base64 alone inflates by a third, and the sealed
      SQLite pages compress heavily. Checksum and size still describe the
      UNcompressed sealed bytes so the integrity contract is unchanged. */
