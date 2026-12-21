@@ -3,6 +3,7 @@ import initSqlJs from 'sql.js';
 import { SqliteEngine } from '../../src/db/engine';
 import { decryptSnapshot, generateDek, wrapDekForUser } from '../../src/db/atRest';
 import { AUTH_INDEX_WEB_KEY } from '../../src/db/authIndexStore';
+import { setAtRestEnabled } from '../../src/db/atRestPolicy';
 import { setDatabase, getDatabase } from '../../src/db/core';
 import { labsRepo, appMetaRepo } from '../../src/db/repos';
 import { installAutoPersistence, persistEngineNow, flushNow, isSnapshotDirty } from '../../src/db/persistence';
@@ -99,6 +100,8 @@ describe('backup restore writes through to persistence', () => {
     shim = makeMemoryShim();
     (globalThis as any).localStorage = shim;
     shim.setItem(AUTH_INDEX_WEB_KEY, authIndexJson);
+    /* These pin the sealed restore path; sealing is opt-in now. */
+    setAtRestEnabled(true);
   });
 
   it('persists the restored database, so the post-restore reload sees it', async () => {

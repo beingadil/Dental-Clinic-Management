@@ -12,6 +12,9 @@ import { AtRestLockedError, decryptSnapshot, encryptSnapshot, isEncryptedSnapsho
 import { isAtRestEnabled } from './atRestPolicy';
 import { currentDek } from './atRestSession';
 
+/** The key to seal with, or null when the policy is off (plaintext is intended). */
+const currentSealingDek = (): CryptoKey | null => (isAtRestEnabled() ? currentDek() : null);
+
 /**
  * Local persistence for the SQLite database.
  *
@@ -786,8 +789,11 @@ async function saveSnapshotNow(engine: SqliteEngine, opts: { force?: boolean } =
     const bytes = engine.export();
     lastSnapshotBytes = bytes.length;
     /* With sealing on, the file is the envelope: magic ‖ IV ‖ ciphertext.
-       With it off, the plain database is written as-is. */
-    const sealed = dek ? await encryptSnapshot(bytes, dek) : bytes;
+       With it off, the plain database is written as-is EVEN IF a data key
+       happens to be in memory (the login still unwraps one for sync/restore):
+       otherwise the next save would re-seal the file and the password stage
+       would come back. */
+    const sealed = isAtRestEnabled() && dek ? await encryptSnapshot(bytes, dek) : bytes;
     if (isDesktop()) {
       try {
         const tauri = await desktopDb();
@@ -1094,7 +1100,7 @@ function installLifecycleHooks(): void {
           // has no key, so there is nothing safe to write and the encrypted
           // snapshot already on disk stays untouched. With the policy off the
           // plain bytes are the intended format.
-          const dek = currentDek();
+          const dek = currentSealingDek();
           if (dek || !isAtRestEnabled()) {
             void Promise.resolve(dek ? encryptSnapshot(bytes, dek) : bytes)
               .then((sealed) => {

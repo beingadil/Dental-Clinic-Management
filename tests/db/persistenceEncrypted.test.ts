@@ -16,6 +16,7 @@
 import { describe, it, expect, beforeAll, beforeEach, afterEach, vi } from 'vitest';
 import initSqlJs from 'sql.js';
 import { SqliteEngine } from '../../src/db/engine';
+import { setAtRestEnabled } from '../../src/db/atRestPolicy';
 
 /**
  * Stands in for the at-rest session: the real module keeps the key in private
@@ -44,9 +45,12 @@ const asDesktop = () => {
 beforeEach(() => {
   holder.dek = null;
   asDesktop();
+  /* This suite pins the SEALED mode; sealing is opt-in now (atRestPolicy). */
+  setAtRestEnabled(true);
 });
 
 afterEach(() => {
+  setAtRestEnabled(false);
   delete (globalThis as any).window.__TAURI_INTERNALS__;
 });
 

@@ -1,8 +1,9 @@
-import { describe, it, expect, beforeAll, afterAll, vi } from 'vitest';
+import { describe, it, expect, beforeAll, beforeEach, afterAll, afterEach, vi } from 'vitest';
 import initSqlJs from 'sql.js';
 import { SqliteEngine } from '../../src/db/engine';
 import { b64encodeForTest } from './helpers';
 import { decryptSnapshot, generateDek } from '../../src/db/atRest';
+import { setAtRestEnabled } from '../../src/db/atRestPolicy';
 
 /* Snapshot writes are sealed with the session key now; the semantics pinned
    here (fail-closed boot, serialized writes) are independent of the envelope,
@@ -36,6 +37,14 @@ beforeAll(async () => {
 
 afterAll(() => {
   delete (globalThis as any).window;
+});
+
+/* This suite pins the SEALED mode; sealing is opt-in now (atRestPolicy). */
+beforeEach(() => {
+  setAtRestEnabled(true);
+});
+afterEach(() => {
+  setAtRestEnabled(false);
 });
 
 /** Make `isDesktop()` true for the module under test. */

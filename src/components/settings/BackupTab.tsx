@@ -51,6 +51,7 @@ import { currentDek } from '../../db/atRestSession';
 import { CLOUD_CLIENT_CONFIGURED } from '../../config/cloud';
 
 import { PersistenceHealthPanel } from './PersistenceHealthPanel';
+import { AtRestSecurityCard } from './AtRestSecurityCard';
 import { SyncConflictLog } from './SyncConflictLog';
 import { initEngineFromBytes, getDatabase } from '../../db';
 import { getDesktopDatabasePath, getLastSaveError } from '../../db/persistence';
@@ -1224,6 +1225,9 @@ export const BackupTab: React.FC<{
               )}
             </div>
           )}
+
+          {/* DATABASE SECURITY - at-rest sealing toggle (off by default). */}
+          <AtRestSecurityCard />
 
           {/* SAVE & SYNC HEALTH — the persisted failure journal. */}
           <PersistenceHealthPanel />

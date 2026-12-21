@@ -16,18 +16,22 @@
  */
 const KEY = 'ds.atRest.enabled';
 
+/** In-memory mirror: storage can be unavailable (node tests, restricted webviews). */
+let memoryFlag: boolean | null = null;
+
 export const isAtRestEnabled = (): boolean => {
   try {
-    return localStorage.getItem(KEY) === 'true';
-  } catch {
-    return false;
-  }
+    const stored = localStorage.getItem(KEY);
+    if (stored !== null) return stored === 'true';
+  } catch { /* storage unavailable */ }
+  return memoryFlag ?? false;
 };
 
 export const setAtRestEnabled = (enabled: boolean): void => {
+  memoryFlag = enabled;
   try {
     localStorage.setItem(KEY, enabled ? 'true' : 'false');
-  } catch { /* storage unavailable: stay on the default */ }
+  } catch { /* storage unavailable: the memory flag still applies this session */ }
 };
 
 export const AT_REST_POLICY_KEY = KEY;
