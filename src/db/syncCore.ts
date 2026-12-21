@@ -76,10 +76,11 @@ export function syncCollectionsToDb(collections: SyncCollections): void {
   if (!isDatabaseReady()) return;
   if (lastSyncedCollections && sameCollections(collections, lastSyncedCollections)) return;
   if (syncTimer) clearTimeout(syncTimer);
+  const previous = lastSyncedCollections;
   syncTimer = setTimeout(() => {
     syncTimer = null;
     try {
-      syncNow(collections);
+      syncNow(collections, previous);
       lastSyncedCollections = collections;
       lastError = null;
       lastSyncAt = new Date().toISOString();
@@ -125,9 +126,18 @@ function parseBytes(value: unknown): number | null {
   return Math.round(n * mult[(m[2] || 'b').toLowerCase()]);
 }
 
-function syncNow(c: SyncCollections): void {
+function syncNow(c: SyncCollections, prev?: SyncCollections | null): void {
   const db = getDatabase();
   const now = new Date().toISOString();
+  /* Per-collection change test for tables that NOTHING references (no FK
+     points at them): when the collection is the same array reference as the
+     last successful sync, its rows on disk are already correct and the whole
+     delete-and-reinsert can be skipped. Collections are replaced immutably,
+     so reference equality is exact. `prev` absent (first sync of the session)
+     rebuilds everything, exactly as before. */
+  const changed = (key: keyof SyncCollections): boolean =>
+    !prev || (prev as unknown as Record<string, unknown>)[key as string]
+      !== (c as unknown as Record<string, unknown>)[key as string];
 
   /* Duplicate-document-number healer. Pre-fix state can contain two payments
      sharing one PAY- number (one receipt split across several invoices) or two
@@ -666,28 +676,34 @@ function syncNow(c: SyncCollections): void {
     }
 
     // ── reconciliation ──
-    tx.run('DELETE FROM reconciliation_items');
-    for (const r of c.reconciliationItems) {
-      tx.run(
-        `INSERT INTO reconciliation_items (id, payment_id, reference_number, method, amount, date, lab_id, lab_name, invoice_id, invoice_number, status, exception_reason, notes, proof_url, verified_at, verified_by, created_at)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-        [r.id, r.payment_id || null, r.reference_number || null, r.method, r.amount, r.date,
-         r.lab_id || null, r.lab_name || null, r.invoice_id || null, r.invoice_number || null,
-         r.status ?? 'unmatched', r.exception_reason || null, r.notes || null, r.proof_url || null,
-         r.verified_at || null, r.verified_by || null, r.created_at ?? now]
-      );
+    // Nothing references this table, so an unchanged collection skips the
+    // rebuild entirely.
+    if (changed('reconciliationItems')) {
+      tx.run('DELETE FROM reconciliation_items');
+      for (const r of c.reconciliationItems) {
+        tx.run(
+          `INSERT INTO reconciliation_items (id, payment_id, reference_number, method, amount, date, lab_id, lab_name, invoice_id, invoice_number, status, exception_reason, notes, proof_url, verified_at, verified_by, created_at)
+           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+          [r.id, r.payment_id || null, r.reference_number || null, r.method, r.amount, r.date,
+           r.lab_id || null, r.lab_name || null, r.invoice_id || null, r.invoice_number || null,
+           r.status ?? 'unmatched', r.exception_reason || null, r.notes || null, r.proof_url || null,
+           r.verified_at || null, r.verified_by || null, r.created_at ?? now]
+        );
+      }
     }
 
     // ── vouchers ──
-    tx.run('DELETE FROM saved_vouchers');
-    for (const v of c.savedVouchers) {
-      tx.run(
-        `INSERT INTO saved_vouchers (id, voucher_number, voucher_type, case_id, case_number, lab_name, doctor_name, patient_name, case_type_name, amount, saved_by, notes, created_at)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-        [v.id, v.voucher_number, v.voucher_type, v.case_id, v.case_number || null, v.lab_name || null,
-         v.doctor_name || null, v.patient_name || null, v.case_type_name ?? null, v.amount ?? null,
-         v.saved_by, v.notes || null, v.created_at ?? now]
-      );
+    if (changed('savedVouchers')) {
+      tx.run('DELETE FROM saved_vouchers');
+      for (const v of c.savedVouchers) {
+        tx.run(
+          `INSERT INTO saved_vouchers (id, voucher_number, voucher_type, case_id, case_number, lab_name, doctor_name, patient_name, case_type_name, amount, saved_by, notes, created_at)
+           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+          [v.id, v.voucher_number, v.voucher_type, v.case_id, v.case_number || null, v.lab_name || null,
+           v.doctor_name || null, v.patient_name || null, v.case_type_name ?? null, v.amount ?? null,
+           v.saved_by, v.notes || null, v.created_at ?? now]
+        );
+      }
     }
 
     // ── notifications ──
@@ -695,26 +711,28 @@ function syncNow(c: SyncCollections): void {
     // generation: one duplicate would abort this entire transaction and
     // silently stop ALL persistence for the profile (no saves at all).
     // First occurrence wins; later duplicates are dropped.
-    const seenNotificationIds = new Set<string>();
-    // Enum healer. `notifications.type` is a CHECK list, and state can hold a
-    // type the schema no longer accepts (a retired kind, or an import that
-    // invented one). One bad value aborts this whole transaction — same blast
-    // radius as the duplicate-id bug — so unknown kinds degrade to 'system'
-    // instead of taking the entire database's persistence down with them.
-    const NOTIFICATION_TYPES = new Set([
-      'overdue_case', 'pending_payment', 'escalation', 'status_change', 'unpaid_invoice', 'system',
-    ]);
-    tx.run('DELETE FROM notifications');
-    for (const n of c.notifications) {
-      if (seenNotificationIds.has(n.id)) continue;
-      seenNotificationIds.add(n.id);
-      tx.run(
-        `INSERT INTO notifications (id, type, title, message, case_id, case_number, invoice_id, lab_id, read, is_archived, priority, link_url, created_at)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-        [n.id, NOTIFICATION_TYPES.has(n.type) ? n.type : 'system', n.title, n.message, n.case_id || null, n.case_number || null,
-         n.invoice_id || null, n.lab_id || null, (n.is_read || n.read) ? 1 : 0,
-         n.is_archived ? 1 : 0, n.priority || null, n.link_url || null, n.created_at ?? now]
-      );
+    if (changed('notifications')) {
+      const seenNotificationIds = new Set<string>();
+      // Enum healer. `notifications.type` is a CHECK list, and state can hold a
+      // type the schema no longer accepts (a retired kind, or an import that
+      // invented one). One bad value aborts this whole transaction — same blast
+      // radius as the duplicate-id bug — so unknown kinds degrade to 'system'
+      // instead of taking the entire database's persistence down with them.
+      const NOTIFICATION_TYPES = new Set([
+        'overdue_case', 'pending_payment', 'escalation', 'status_change', 'unpaid_invoice', 'system',
+      ]);
+      tx.run('DELETE FROM notifications');
+      for (const n of c.notifications) {
+        if (seenNotificationIds.has(n.id)) continue;
+        seenNotificationIds.add(n.id);
+        tx.run(
+          `INSERT INTO notifications (id, type, title, message, case_id, case_number, invoice_id, lab_id, read, is_archived, priority, link_url, created_at)
+           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+          [n.id, NOTIFICATION_TYPES.has(n.type) ? n.type : 'system', n.title, n.message, n.case_id || null, n.case_number || null,
+           n.invoice_id || null, n.lab_id || null, (n.is_read || n.read) ? 1 : 0,
+           n.is_archived ? 1 : 0, n.priority || null, n.link_url || null, n.created_at ?? now]
+        );
+      }
     }
 
     /* ── audit ──
@@ -732,29 +750,31 @@ function syncNow(c: SyncCollections): void {
        WHERE below turns an upsert whose stored payload already matches into a
        true no-op (no row version, no index churn), while a row that actually
        diverged - e.g. a legacy double-encoded old_state - still heals. */
-    for (const a of c.auditEvents) {
-      if (seenAuditEventIds.has(a.id)) continue; // dedup: one row per event
-      seenAuditEventIds.add(a.id);
-      tx.run(
-        `INSERT INTO audit_events (id, timestamp, actor, action, entity_type, entity_id, entity_ref, reason, old_state, new_state, notes)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-         ON CONFLICT(id) DO UPDATE SET timestamp=excluded.timestamp, actor=excluded.actor, action=excluded.action,
-           entity_type=excluded.entity_type, entity_id=excluded.entity_id, entity_ref=excluded.entity_ref,
-           reason=excluded.reason, old_state=excluded.old_state, new_state=excluded.new_state, notes=excluded.notes
-         WHERE audit_events.timestamp IS NOT excluded.timestamp
-            OR audit_events.actor IS NOT excluded.actor
-            OR audit_events.action IS NOT excluded.action
-            OR audit_events.entity_type IS NOT excluded.entity_type
-            OR audit_events.entity_id IS NOT excluded.entity_id
-            OR audit_events.entity_ref IS NOT excluded.entity_ref
-            OR audit_events.reason IS NOT excluded.reason
-            OR audit_events.old_state IS NOT excluded.old_state
-            OR audit_events.new_state IS NOT excluded.new_state
-            OR audit_events.notes IS NOT excluded.notes`,
-        [a.id, a.timestamp, a.actor, a.action, a.entity_type, a.entity_id, a.entity_ref || null,
-         a.reason || null, encodeAuditState(a.old_state),
-         encodeAuditState(a.new_state), a.notes || null]
-      );
+    if (changed('auditEvents')) {
+      for (const a of c.auditEvents) {
+        if (seenAuditEventIds.has(a.id)) continue; // dedup: one row per event
+        seenAuditEventIds.add(a.id);
+        tx.run(
+          `INSERT INTO audit_events (id, timestamp, actor, action, entity_type, entity_id, entity_ref, reason, old_state, new_state, notes)
+           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+           ON CONFLICT(id) DO UPDATE SET timestamp=excluded.timestamp, actor=excluded.actor, action=excluded.action,
+             entity_type=excluded.entity_type, entity_id=excluded.entity_id, entity_ref=excluded.entity_ref,
+             reason=excluded.reason, old_state=excluded.old_state, new_state=excluded.new_state, notes=excluded.notes
+           WHERE audit_events.timestamp IS NOT excluded.timestamp
+              OR audit_events.actor IS NOT excluded.actor
+              OR audit_events.action IS NOT excluded.action
+              OR audit_events.entity_type IS NOT excluded.entity_type
+              OR audit_events.entity_id IS NOT excluded.entity_id
+              OR audit_events.entity_ref IS NOT excluded.entity_ref
+              OR audit_events.reason IS NOT excluded.reason
+              OR audit_events.old_state IS NOT excluded.old_state
+              OR audit_events.new_state IS NOT excluded.new_state
+              OR audit_events.notes IS NOT excluded.notes`,
+          [a.id, a.timestamp, a.actor, a.action, a.entity_type, a.entity_id, a.entity_ref || null,
+           a.reason || null, encodeAuditState(a.old_state),
+           encodeAuditState(a.new_state), a.notes || null]
+        );
+      }
     }
   });
 }
