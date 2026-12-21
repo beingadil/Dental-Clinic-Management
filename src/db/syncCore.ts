@@ -2,6 +2,7 @@ import { getDatabase, isDatabaseReady } from './core';
 import { getFailureSummary, recordFailure, recordSuccess } from './failureLog';
 import { encodeAuditState } from './auditState';
 import { toStoredNeedsTeeth } from '../utils/catalogToothRequirement';
+import { IncrementalTx } from './incrementalTx';
 
 /**
  * Collection syncer: persists the AppContext collections into SQLite inside
@@ -187,7 +188,12 @@ function syncNow(c: SyncCollections, prev?: SyncCollections | null): void {
     return healed;
   };
 
-  db.withTransaction((tx) => {
+  db.withTransaction((realTx) => {
+    /* The body below is unchanged: it runs against a recording proxy that
+       captures row writes, then applies only the diff (see incrementalTx.ts).
+       DDL and upserts still execute immediately. */
+    const inc = new IncrementalTx(realTx);
+    const tx = inc as unknown as typeof realTx;
     // FK-aware delete order: children BEFORE parents. With PRAGMA
     // foreign_keys ON (enforced since the export() reset fix), deleting the
     // labs parent while case/invoice rows still reference it fails outright.
@@ -776,5 +782,6 @@ function syncNow(c: SyncCollections, prev?: SyncCollections | null): void {
         );
       }
     }
+    inc.apply(now);
   });
 }
