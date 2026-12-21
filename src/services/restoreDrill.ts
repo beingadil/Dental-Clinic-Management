@@ -11,6 +11,7 @@ import { createTransientEngine } from '../db';
 import { decryptSnapshot, isEncryptedSnapshot } from '../db/atRest';
 import { currentDek } from '../db/atRestSession';
 import { createBackup, serializeBackup, parseBackupFile, validateBackup, type BackupPackage } from './backupService';
+import { gunzipBytes } from '../utils/compress';
 
 export interface RestoreDrillResult {
   ok: boolean;
@@ -86,7 +87,8 @@ export async function runRestoreDrill(): Promise<RestoreDrillResult> {
  * password. A legacy plaintext package is used as-is.
  */
 async function payloadBytes(pkg: BackupPackage): Promise<Uint8Array> {
-  const bytes = base64ToBytes(pkg.database_b64);
+  const packed = base64ToBytes(pkg.database_b64);
+  const bytes = await gunzipBytes(packed, pkg.manifest?.compression === 'gzip');
   if (!isEncryptedSnapshot(bytes)) return bytes;
   const dek = currentDek();
   if (!dek) throw new Error('the session is locked');
