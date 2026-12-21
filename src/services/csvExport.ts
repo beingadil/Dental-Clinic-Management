@@ -36,11 +36,16 @@ export function toCSV(rows: (string | number | null | undefined)[][]): string {
  * the Tauri shell, which is why CSV export appeared to do nothing there. On web
  * this is still the browser download it always was.
  *
- * Fire-and-forget for the web path; callers that need the outcome (or an error
- * to show the operator) should await `saveCSV`.
+ * Returns the save outcome. This used to be fire-and-forget, so a quota error,
+ * an invalid path or a refused write produced no message at all and the
+ * operator believed the CSV existed. Callers that ignore the promise are
+ * choosing to be silent; the UI ones report `status: 'error'` through the toast.
  */
-export function downloadCSV(filename: string, rows: (string | number | null | undefined)[][]): void {
-  void saveCSV(filename, rows);
+export function downloadCSV(
+  filename: string,
+  rows: (string | number | null | undefined)[][],
+): Promise<SaveFileResult> {
+  return saveCSV(filename, rows);
 }
 
 export function saveCSV(

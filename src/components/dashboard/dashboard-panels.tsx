@@ -649,10 +649,15 @@ const STAGE_DETAIL: Record<ScheduleRow['status'], string> = {
 
 export const TodaySchedule: React.FC<{
   rows: ScheduleRow[];
+  /** Full population behind the capped list (the deliveries-today KPI count).
+   *  Defaults to the rows themselves so a complete list never shows an offer. */
+  total?: number;
   dateLabel: string;
   onOpenCase: (id: string) => void;
   onViewCalendar: () => void;
-}> = ({ rows, dateLabel, onOpenCase, onViewCalendar }) => (
+  /** Opens the full list when the panel could only show the first rows. */
+  onViewAll?: () => void;
+}> = ({ rows, total = rows.length, dateLabel, onOpenCase, onViewCalendar, onViewAll }) => (
   <section className="ds-panel ds-enter" data-purpose="today-schedule">
     <PanelHead
       icon={CalendarDays}
@@ -706,6 +711,16 @@ export const TodaySchedule: React.FC<{
           </li>
         ))}
       </ol>
+    )}
+
+    {total > rows.length && onViewAll && (
+      <button
+        type="button"
+        onClick={onViewAll}
+        className="mt-3 text-[10.5px] font-bold text-ds-accent hover:underline"
+      >
+        +{total - rows.length} more
+      </button>
     )}
   </section>
 );
@@ -1227,8 +1242,12 @@ export const LabPerformance: React.FC<{ rows: PerformanceRow[] }> = ({ rows }) =
 
 export const UpcomingDeliveries: React.FC<{
   rows: UpcomingRow[];
+  /** Full population behind the capped list (the upcoming-deliveries KPI). */
+  total?: number;
   onOpenCase: (id: string) => void;
-}> = ({ rows, onOpenCase }) => (
+  /** Opens the full list when the panel could only show the first rows. */
+  onViewAll?: () => void;
+}> = ({ rows, total = rows.length, onOpenCase, onViewAll }) => (
   <section className="ds-panel ds-enter" data-purpose="upcoming-deliveries">
     <PanelHead icon={Send} tone="dispatch" title="Upcoming Deliveries" subtitle="Promised after today" />
 
@@ -1271,6 +1290,16 @@ export const UpcomingDeliveries: React.FC<{
           </li>
         ))}
       </ul>
+    )}
+
+    {total > rows.length && onViewAll && (
+      <button
+        type="button"
+        onClick={onViewAll}
+        className="mt-3 text-[10.5px] font-bold text-ds-accent hover:underline"
+      >
+        +{total - rows.length} more
+      </button>
     )}
   </section>
 );

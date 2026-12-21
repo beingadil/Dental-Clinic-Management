@@ -252,6 +252,15 @@ function syncNow(c: SyncCollections, prev?: SyncCollections | null): void {
   const changed = (key: keyof SyncCollections): boolean =>
     !prev || (prev as unknown as Record<string, unknown>)[key as string]
       !== (c as unknown as Record<string, unknown>)[key as string];
+  /* case_teeth rows are a pure function of the cases collection (they are
+     built from each case's selected_teeth / tooth_details), and the table has
+     a composite PK instead of an id, so the incremental diff cannot collapse
+     its rewrite: every sync re-inserted all teeth rows one by one. When the
+     cases reference is unchanged the rows on disk are already exact - the
+     same immutable-replacement assumption `changed()` and the whole-sync skip
+     above already rest on - so the delete and the re-insert are skipped too.
+     Any case change (add, edit, delete) still rebuilds the whole table. */
+  const casesChanged = changed('cases');
 
   /* Duplicate-document-number healer. Pre-fix state can contain two payments
      sharing one PAY- number (one receipt split across several invoices) or two
@@ -343,7 +352,9 @@ function syncNow(c: SyncCollections, prev?: SyncCollections | null): void {
     // FK-aware delete order: children BEFORE parents. With PRAGMA
     // foreign_keys ON (enforced since the export() reset fix), deleting the
     // labs parent while case/invoice rows still reference it fails outright.
-    tx.run('DELETE FROM case_teeth');
+    // case_teeth is skipped when the cases collection is unchanged: the rows
+    // are rebuilt from that collection and would be identical.
+    if (casesChanged) tx.run('DELETE FROM case_teeth');
     tx.run('DELETE FROM case_status_history');
     tx.run('DELETE FROM case_notes');
     tx.run('DELETE FROM qc_inspections');
@@ -422,21 +433,31 @@ function syncNow(c: SyncCollections, prev?: SyncCollections | null): void {
     // IndexedDB may carry a snapshot from a code version where the labs table
     // predates migration 025. In that case, add the columns inline before
     // syncing so the data is never silently dropped.
-    const hasOpeningCols = ((): boolean => {
+    //
+    // One PRAGMA decides every ALTER: an `ADD COLUMN` for a column that already
+    // exists throws, and the throw used to be the normal path on every sync
+    // (two guaranteed-failing ALTERs per autosave). The columns are checked
+    // individually, so an old snapshot still gets exactly the missing ones.
+    const labColumns = ((): Set<string> => {
       try {
-        const info = tx.all<{ name: string }>('PRAGMA table_info("labs")');
-        return info.some((c) => c.name === 'opening_balance_type');
+        return new Set(tx.all<{ name: string }>('PRAGMA table_info("labs")').map((c) => c.name));
       } catch {
-        return false;
+        return new Set();
       }
     })();
-    if (!hasOpeningCols) {
+    if (!labColumns.has('opening_balance')) {
       try { tx.run('ALTER TABLE labs ADD COLUMN opening_balance REAL NOT NULL DEFAULT 0'); } catch { /* already exists */ }
+    }
+    if (!labColumns.has('opening_balance_type')) {
       try { tx.run("ALTER TABLE labs ADD COLUMN opening_balance_type TEXT NOT NULL DEFAULT 'debit'"); } catch { /* already exists */ }
     }
     // Ensure the person columns exist (migration 032) for older snapshots.
-    try { tx.run('ALTER TABLE labs ADD COLUMN person_id TEXT'); } catch { /* already exists */ }
-    try { tx.run('ALTER TABLE labs ADD COLUMN commission_rate REAL'); } catch { /* already exists */ }
+    if (!labColumns.has('person_id')) {
+      try { tx.run('ALTER TABLE labs ADD COLUMN person_id TEXT'); } catch { /* already exists */ }
+    }
+    if (!labColumns.has('commission_rate')) {
+      try { tx.run('ALTER TABLE labs ADD COLUMN commission_rate REAL'); } catch { /* already exists */ }
+    }
 
     for (const l of c.labs) {
       const saved = savedAssignment.get(l.id);
@@ -564,22 +585,24 @@ function syncNow(c: SyncCollections, prev?: SyncCollections | null): void {
          cse.price ?? 0, cse.discount ?? 0, cse.final_price ?? 0, cse.instructions ?? null,
          cse.photo_url ?? null, cse.status ?? 'received', cse.archived_at ?? null, cse.created_at ?? now, cse.updated_at ?? now]
       );
-      const details = cse.tooth_details || {};
-      const seenTeeth = new Set<number>();
-      for (const rawTooth of cse.selected_teeth || []) {
-        // case_teeth.tooth_number is INTEGER with CHECK (11..48): a string
-        // "18" from an import or a stray 99 aborted the whole sync.
-        const tooth = Number(rawTooth);
-        if (!Number.isInteger(tooth) || tooth < 11 || tooth > 48) continue;
-        if (seenTeeth.has(tooth)) continue; // PK (case_id, tooth_number): one row per tooth
-        seenTeeth.add(tooth);
-        const d = details[tooth] || {};
-        tx.run(
-          `INSERT INTO case_teeth (case_id, tooth_number, shade, prep_type, material, notes, implant_brand, implant_size)
-           VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
-          [cse.id, tooth, d.shade ?? null, d.prep_type ?? null, d.material ?? null,
-           d.notes ?? null, d.implant_brand ?? null, d.implant_size ?? null]
-        );
+      if (casesChanged) {
+        const details = cse.tooth_details || {};
+        const seenTeeth = new Set<number>();
+        for (const rawTooth of cse.selected_teeth || []) {
+          // case_teeth.tooth_number is INTEGER with CHECK (11..48): a string
+          // "18" from an import or a stray 99 aborted the whole sync.
+          const tooth = Number(rawTooth);
+          if (!Number.isInteger(tooth) || tooth < 11 || tooth > 48) continue;
+          if (seenTeeth.has(tooth)) continue; // PK (case_id, tooth_number): one row per tooth
+          seenTeeth.add(tooth);
+          const d = details[tooth] || {};
+          tx.run(
+            `INSERT INTO case_teeth (case_id, tooth_number, shade, prep_type, material, notes, implant_brand, implant_size)
+             VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
+            [cse.id, tooth, d.shade ?? null, d.prep_type ?? null, d.material ?? null,
+             d.notes ?? null, d.implant_brand ?? null, d.implant_size ?? null]
+          );
+        }
       }
       for (const h of cse.history || []) {
         let hid = h.id || genId('h');
@@ -995,12 +1018,25 @@ function syncNow(c: SyncCollections, prev?: SyncCollections | null): void {
 
     /* Surface every healed collision instead of renaming silently, and leave
        the counters aligned with the documents this rebuild just wrote so the
-       next allocation can never reissue a live number (DATA-13). */
-    tx.run(
-      `INSERT OR REPLACE INTO app_meta (key, value) VALUES ('document_number_collisions', ?)`,
-      [JSON.stringify(documentCollisions)],
-    );
-    realignSequences(tx);
+       next allocation can never reissue a live number (DATA-13).
+
+       Both are gated on an actual collision because this runs at the end of
+       EVERY sync: realignSequences is nine full table scans (cases, invoices,
+       payments, advances, the four adjustment series, journal entries) plus
+       its counter upserts, and on a large database that is pure overhead when
+       nothing was healed. The gate is safe by construction: nextFreeNumber
+       already raises the counter of the series it heals, and nextNumber
+       re-derives its floor from the documents before allocating - so a sync
+       that healed nothing has nothing to align. realignSequences stays in
+       place for imports/restores that carry documents without their counters
+       (legacyMigrator). */
+    if (documentCollisions.length > 0) {
+      tx.run(
+        `INSERT OR REPLACE INTO app_meta (key, value) VALUES ('document_number_collisions', ?)`,
+        [JSON.stringify(documentCollisions)],
+      );
+      realignSequences(tx);
+    }
     inc.apply(now);
   });
 }

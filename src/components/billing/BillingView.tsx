@@ -71,6 +71,7 @@ export const BillingView: React.FC = () => {
     renumberLegacyAdjustmentNumbers,
     updateLab,
     user,
+    showToast,
   } = useApp();
 
   // Core navigation. Clinic accounts, the double-entry ledger, the audit
@@ -354,16 +355,20 @@ export const BillingView: React.FC = () => {
       invoiceSettlementStatus(inv).toUpperCase(),
       inv.due_date
     ]);
-    downloadCSV(`Dental_Solutions_Invoices_${getTodayStr()}`, [headers, ...rows]);
+    void downloadCSV(`Dental_Solutions_Invoices_${getTodayStr()}`, [headers, ...rows]).then((outcome) => {
+      if (outcome.status === 'error') showToast(`Could not save the CSV: ${outcome.message}`, 'error');
+    });
   };
 
   /* Exports exactly what the register is showing — the same rows the operator
      can see, under the same filters. */
   const handleExportTransactionsCSV = () => {
-    downloadCSV(
+    void downloadCSV(
       `Dental_Solutions_Transactions_${getTodayStr()}`,
       transactionCsvRows(registerTransactions),
-    );
+    ).then((outcome) => {
+      if (outcome.status === 'error') showToast(`Could not save the CSV: ${outcome.message}`, 'error');
+    });
   };
 
   /* Open one voucher's official receipt. DB-loaded slices are stored without

@@ -70,7 +70,11 @@ interface InvoicedProps {
 export const InvoicedMetric: React.FC<InvoicedProps> = ({ metrics, collectionRate, compare }) => {
   const collectedPct = metrics.invoiced > 0 ? Math.round((metrics.collected / metrics.invoiced) * 100) : 0;
   const outstandingPct = metrics.invoiced > 0 ? Math.round((metrics.outstanding / metrics.invoiced) * 100) : 0;
-  const average = metrics.cases > 0 ? metrics.invoiced / metrics.cases : 0;
+  /* Average INVOICE: the invoiced total over the invoices that carry it. The
+     old denominator was cases received, which is a different population - one
+     invoice of 10,000 beside ten cases read as "avg 1,000". Null, not 0, when
+     there is no invoice: a zero average is a claim, not an absence. */
+  const average = metrics.invoiceCount > 0 ? metrics.invoiced / metrics.invoiceCount : null;
 
   const rails: { label: string; pct: number; tone: string }[] = [
     { label: 'Collected', pct: collectedPct, tone: 'insight-rail-fill--c' },
@@ -87,7 +91,7 @@ export const InvoicedMetric: React.FC<InvoicedProps> = ({ metrics, collectionRat
             {MONEY.format(Math.round(metrics.invoiced))}
           </p>
           <p className="mt-1.5 text-[10.5px] font-semibold text-ink-muted">
-            {metrics.cases} cases · avg {pkr(average)}
+            {metrics.cases} cases{average !== null ? ` · avg invoice ${pkr(average)}` : ''}
           </p>
         </div>
         <Delta now={metrics.invoiced} prev={metrics.invoicedPrev} compare={compare} />

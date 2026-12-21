@@ -125,4 +125,50 @@ describe('the XLSX writer', () => {
     const workbook = unzip(out).find((e) => e.name === 'xl/workbook.xml')?.data ?? '';
     expect(workbook).toContain('name="March 2026"');
   });
+
+  /**
+   * ADV-15: Excel treats sheet names case-insensitively and silently discards
+   * a duplicate - the workbook opens with a "repair" prompt and one sheet is
+   * gone. Truncating to 31 characters makes collisions easy: two long names
+   * that differ only past the limit become the same name.
+   */
+  const sheetNames = (out: Uint8Array): string[] => {
+    const workbook = unzip(out).find((e) => e.name === 'xl/workbook.xml')?.data ?? '';
+    return [...workbook.matchAll(/<sheet name="([^"]*)" sheetId=/g)].map((m) =>
+      m[1].replace(/&apos;/g, "'").replace(/&quot;/g, '"').replace(/&amp;/g, '&'),
+    );
+  };
+
+  it('keeps sheet names unique after truncation to 31 characters', () => {
+    const names = sheetNames(
+      buildXlsx([
+        { name: 'September 2026 Statement for Mir Dental Clinic A', rows: [[{ value: 'a' }]] },
+        { name: 'September 2026 Statement for Mir Dental Clinic B', rows: [[{ value: 'b' }]] },
+      ]),
+    );
+    expect(names).toHaveLength(2);
+    expect(new Set(names.map((n) => n.toLowerCase())).size).toBe(2);
+    for (const n of names) expect(n.length).toBeLessThanOrEqual(31);
+  });
+
+  it('deduplicates sheet names case-insensitively', () => {
+    const names = sheetNames(
+      buildXlsx([
+        { name: 'Summary', rows: [[{ value: 'a' }]] },
+        { name: 'summary', rows: [[{ value: 'b' }]] },
+      ]),
+    );
+    expect(new Set(names.map((n) => n.toLowerCase())).size).toBe(2);
+  });
+
+  it('trims the apostrophes and periods Excel rejects at the edges', () => {
+    const names = sheetNames(
+      buildXlsx([
+        { name: "'March 2026.'", rows: [[{ value: 'a' }]] },
+        { name: 'April 2026...', rows: [[{ value: 'b' }]] },
+      ]),
+    );
+    expect(names[0]).toBe('March 2026');
+    expect(names[1]).toBe('April 2026');
+  });
 });

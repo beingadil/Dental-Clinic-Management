@@ -255,6 +255,26 @@ async function saveInBrowser(
 }
 
 /**
+ * A file name every supported platform accepts, used for every export.
+ *
+ * Clinic names are free text and they are interpolated straight into export
+ * file names ("Statement_<clinic>_<date>"). A clinic called `Smile: Dental
+ * Care` or `A/B Dental` produced a suggested path Windows refuses (`:` and `/`
+ * are illegal), so the export failed unless the operator retyped the name.
+ *
+ * Characters Windows forbids are removed (they are also separators on other
+ * platforms), control characters go, whitespace runs collapse, and trailing
+ * dots/spaces are dropped because Windows silently strips them anyway.
+ */
+export function safeFileBase(name: string): string {
+  const cleaned = String(name ?? '')
+    .replace(/[\\/:*?"<>|\x00-\x1f]+/g, ' ')
+    .replace(/\s+/g, ' ')
+    .replace(/^[. ]+|[. ]+$/g, '');
+  return cleaned || 'export';
+}
+
+/**
  * Save `content` as `fileName`, asking the operator where it goes.
  *
  * Desktop gets the native dialog; a browser gets a Save As window via the File
@@ -270,6 +290,9 @@ export async function saveFile(
 ): Promise<SaveFileResult> {
   const bytes =
     typeof content === 'string' ? new TextEncoder().encode(content) : content;
+  // One sanitizer for every export. Callers pass clinic names and dates; the
+  // illegal characters are the caller's data, not the caller's bug.
+  const safeName = safeFileBase(fileName);
 
   const native = await loadTauriApis();
 
@@ -286,7 +309,7 @@ export async function saveFile(
           'The file-save helper could not be loaded in the desktop app, so nothing was written. Restart Dental Solutions and try again.',
       };
     }
-    return saveInBrowser(bytes, fileName, opts);
+    return saveInBrowser(bytes, safeName, opts);
   }
 
   if (!dialogApi || !invokeFn) {
@@ -299,9 +322,9 @@ export async function saveFile(
   try {
     const path = await dialogApi.save({
       title: opts.dialogTitle ?? 'Save file',
-      defaultPath: fileName.toLowerCase().endsWith(opts.extension)
-        ? fileName
-        : `${fileName}${opts.extension}`,
+      defaultPath: safeName.toLowerCase().endsWith(opts.extension)
+        ? safeName
+        : `${safeName}${opts.extension}`,
       filters: [{ name: opts.extension.replace('.', '').toUpperCase(), extensions: [opts.extension.replace('.', '')] }],
     });
     if (!path) return { status: 'cancelled' };

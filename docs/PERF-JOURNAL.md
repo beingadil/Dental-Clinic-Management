@@ -117,17 +117,268 @@ never asserted.
   statement span). Most of the wall clock is reading and decrypting the
   46.57 MB snapshot, not query work.
 
+## Sync hot spot — 2026-12-21
+
+Owner: `src/db/syncCore.ts`. Harness: `$env:PERF_DB=1; npx vitest run tests/perf/dbScale.test.ts`
+for the full lifecycle, plus the focused `tests/perf/syncHotspot.test.ts` (same fixture, the
+one-collection change synced three times; medians below). Fixture on this machine: 50.35 MB raw.
+
+The O0 baseline for this metric (35,414 statements) predates the upstream incremental-apply sync
+(`ee447ed`, `d367dbe`), so it was re-measured on the same harness before the change:
+**2,562 statements**. The after numbers are from the same fixture and change.
+
+| Metric | Before | After | Delta |
+|---|---|---|---|
+| one collection sync, statements (cases changed) | 2,562 | **2,531** | −31 (−1.2%) |
+| one collection sync, statements (leaf-only autosave*) | 2,563 | **30** | −2,533 (−98.8%) |
+| journal tail statements per sync | 28 | **0** | −28 |
+| guaranteed-failing `ALTER TABLE labs` statements per sync | 2 | **0** | −2 |
+| `realignSequences` alone (9 scans, 13.3k rows, 30 stmts) | 47–69 ms | not called without a collision | ~48 ms median |
+
+\* a notification arrived; the cases collection reference is unchanged.
+
+Changes, all in `syncCore.ts`:
+
+- **Tail gate** (`:1033`): the `app_meta(document_number_collisions)` write and
+  `realignSequences` only run when this sync healed a collision. `nextFreeNumber` already raises
+  the counter of the series it heals and `nextNumber` re-derives its floor from the documents
+  before allocating, so allocation stays collision-safe; `realignSequences` remains for
+  imports/restores that carry documents without counters (`legacyMigrator`).
+- **Labs columns** (`:441`): one `PRAGMA table_info` decides each `ALTER TABLE`; the two
+  guaranteed-failing ALTERs per sync are gone (an old snapshot still gets exactly the missing
+  columns).
+- **`case_teeth` gate** (`:357`, `:588`): the delete and the per-tooth inserts only run when the
+  cases collection reference changed. The rows are a pure function of that collection, and the
+  table has a composite PK and no `id`, so the incremental diff cannot collapse its rewrite:
+  every sync used to re-insert all 2,500 teeth rows.
+
+Timings stay logged-only. The full-sync wall clock measured 3.5 s before and 2.3 s after, but the
+same code swung between 1.2 s and 3.7 s across runs under load, so no ms claim is made for the
+full sync; only the isolated `realignSequences` cost above is a fair timing delta. The two size
+guards in `dbScale.test.ts` (snapshot payload, backup package) failed before and after this
+change; they belong to the persistence/backup work in flight, not to sync.
+
+Remaining gap (outside `syncCore`): one full-table `SELECT` per rebuilt table on every sync -
+including the attachments table that dominates the 50 MB - and the 2,500 raw `case_teeth` inserts
+when the cases collection does change. Both live in `IncrementalTx`, which applies tables without
+an `id` column raw; a diffable key for `case_teeth` is the next lever.
+
+## O1 - render & state (2026-12-21)
+
+Measured with the React Profiler in
+`tests/context/appContextRenderBudget.test.tsx` (jsdom, real `AppProvider`, five
+independent probe consumers, one action per run, counters reset after boot).
+A probe counts as a commit when its own Profiler reports one; the budget is
+asserted per probe.
+
+| Action | Before (single context) | After (five slices) | Asserted budget |
+|---|---|---|---|
+| one case edit (`updateCase`) | data 1, auth 1, actions 1, ui 1, toast 1 | **data 1**, auth 0, actions 0, ui 0, toast 0 | affected probe = 1; every other slice probe = 0 |
+| one toast (`showToast`) | every probe 1 | **toast 1**, data 0, auth 0, actions 0, ui 0 | same rule |
+| one sidebar toggle (`setSidebarOpen`) | every probe 1 | **ui 1**, data 0, auth 0, actions 0, toast 0 | same rule |
+
+The `useApp()` consumer is kept in the test as a control: it still commits on
+every action (1), so the split changed nothing for existing components. The
+case-edit numbers were captured before the change by running the same probes
+against the single context value.
+
+Changes:
+
+- `src/context/AppContext.tsx` - the provider publishes **five contexts**
+  (auth, data, actions, ui, toast), each memoized on its own fields, instead of
+  one ~120-field object. New hooks: `useAppData`, `useAppAuth`, `useAppActions`,
+  `useAppUi`, `useAppToast`. `useApp()` is assembled from the same five objects
+  and keeps the whole legacy surface.
+- `AppContext.tsx` - `useStableCommands`: command identities are fixed for the
+  provider's lifetime and forward to the latest committed closure. The domain
+  hooks (`useAuthDomain`, `useTransactionCommands`, …) return fresh closures on
+  every render; this contains them at the context boundary without editing
+  hooks owned elsewhere. Selectors are deliberately NOT facaded - they run
+  during render and must read the current render's state, so they stay real
+  closures in the data slice.
+- `AppContext.tsx` - structural sharing for the clinic-scoped view: a case edit
+  re-scopes every collection, but untouched collections keep their previous
+  array identity, so downstream memos keyed on invoices/payments/journals stop
+  re-running.
+- `AppContext.tsx` - `labDeletionImpact` is a memoized selector (it ran as a
+  fresh closure per render before, which alone forced the data slice to move).
+- `src/components/dashboard/DashboardView.tsx` - subscribes to four slices
+  instead of `useApp()`.
+- `src/components/insights/InsightsView.tsx` - subscribes to the data slice;
+  the board's filters and date range are `useDeferredValue`d so the ten-card
+  snapshot rebuild never blocks the controls that are being typed in.
+- `src/components/dashboard/CaseQueueModal.tsx` - the queue list is windowed
+  (it mounted one `<li>` per matching case inside a 46vh scroller) and its
+  search input is deferred. Covered by
+  `tests/dashboard/caseQueueVirtualization.test.tsx`: 800 cases mount < 50
+  rows, and scrolling to row 440 renders it.
+
+Remaining gap:
+
+- Consumers still on `useApp()` outside the migrated views re-render on every
+  slice change. Migrating them is per-component work; `App.tsx`, voice and
+  settings are other agents' files in this wave.
+- The actions facade forwards to the latest **committed** closure. A command
+  invoked from a child layout effect during the same commit would see the
+  previous commit's closure; event handlers and effects (every real call site)
+  run after commit.
+- Data is still one slice: any collection change re-renders every data
+  consumer. Splitting it per domain (cases / billing / labs) is the follow-up
+  once more consumers are migrated.
+
+## Wave O3 - backup remainder, 2026-12-21
+
+Same harness and fixture builder as the baseline (`PERF_DB=1`), so the numbers
+below are directly comparable except where the fixture itself grew (the schema
+now has 44 migrations, so the raw database is 50.87 MB instead of 46.57 MB).
+The opt-in harness still carries two O0 assertions written for the old
+base64-text snapshot store; they fail against the upstream raw-bytes change
+(`tests/perf/dbScale.test.ts:214` and `:259`) and their metrics are what is
+quoted here.
+
+### Already shipped upstream (verified, not re-implemented)
+
+| Change | Where | Evidence |
+|---|---|---|
+| gzip payload before base64 | `backupService.createBackup` | present - but see the finding below |
+| raw sealed bytes in IndexedDB (no `DSDB1:` base64) | `persistence.writeIdbSnapshot` | snapshot payload 53,338,112 B vs 65,115,534 chars before (-18.1%) |
+| 1,200 ms save debounce | `persistence.armFlush` | present |
+| freelist compaction before packing | `backupService.createBackup` (>15% freelist) | present |
+| incremental collection sync | `syncCore` | sync statements 2,531 vs 35,414 baseline |
+
+**Finding: gzip runs on already-sealed bytes.** `createBackup` encrypts first
+and gzips the ciphertext. AES-GCM output does not compress: 50 MB of
+incompressible bytes measured **3,522 ms -> 52,444,823 B (99.98%)**, versus
+**689 ms -> 203,712 B** for compressible data. The package is 133.3% of the raw
+database both before and after the gzip change (base64 alone). The one safe
+fix - skip gzip when the payload is sealed - is applied; compressing the
+plaintext before sealing would need a format change and is left as the gap.
+
+### Measured this wave
+
+| Metric | Before | After | Kind |
+|---|---|---|---|
+| scheduled backup (browser path) | 4,369 ms (46.57 MB fixture, pre-gzip) / 11,866 ms (gzip on sealed) | **5,221 ms** | timing |
+| backup package | 65,116,415 B = 133.3% of raw | 71,118,501 B = **133.3% of raw** | size |
+| gzip(raw database) | 68.9% of raw | 63.5% of raw, 4,306 ms | size |
+| one restore | 2,991 ms | 3,353 ms (9% larger fixture) | timing |
+| sha256 over 50 MB (content hash) | - | 253 ms | timing |
+| 2nd identical scheduled run | - | **0 file copies, 0 uploads, 0 bytes written** | count |
+| upload of already-uploaded content | - | **0 uploads** | count |
+
+### O3 remainder implemented
+
+| Item | Change | Guard |
+|---|---|---|
+| content-hash dedupe | `content_hash` in the manifest; scheduler and cloud skip identical content | `backupScheduler.test.ts`, `cloudBackup.test.ts`, `backup.test.ts` |
+| verify before prune | browser package opened read-only (`quick_check` + page math) before replacing the stored copy; desktop requires `quick_check` and the fresh `.bak` in the listing | `backupScheduler.test.ts`, `backupRetention.test.ts`, `backup.test.ts` |
+| tiered retention | hourly/daily/weekly/monthly selection plus pins and a newest-copy floor, for desktop rotation and cloud prune | `backupRetention.test.ts` |
+| resumable upload | package queued in IndexedDB before its first byte; resumed at boot; close bounded to 4 s | `cloudBackup.test.ts` |
+
+Known gaps: the desktop `.bak` itself cannot be opened from the frontend
+(no Rust command reads an arbitrary backup file), so its content is verified
+only through `quick_check` of the live database plus its presence in the
+listing; and the package is still not compressed before sealing.
+
 ## What later waves measure against this
 
 | Wave | Metric in this journal | Budget / target |
 |---|---|---|
-| O1 render/state | not covered here — use the React Profiler (commits per action) | record N commits |
+| O1 render/state | probe commits per action (above) | 1 commit for the affected slice, 0 elsewhere |
+
 | O2 persistence/IPC | one full save, IndexedDB payload, sync statements | save < 100 ms @ 50 MB, peak memory < 2.5× DB |
 | O3 backup | scheduled backup, backup package, gzip ratio, restore | package < 40% raw, backup < 2 s blocking |
 | O4 memory | add `process.memoryUsage` around save/restore (not measured yet) | peak < 2.5× DB |
 | O5 bundle/startup | separate (bundle size, not this harness) | — |
 
+## O5 bundle/startup — 2026-12-21
+
+Measured on the same machine (Windows x64, Intel i7-9750H), Vite 6.4.5, esbuild
+minify, production build. To keep the A/B controlled while other work was
+in progress in the shared tree, both sides were built in a `git worktree` of
+the branch tip with the same `node_modules`:
+
+```powershell
+git worktree add --detach $env:TEMP/opencode/perf-wt HEAD
+cd $env:TEMP/opencode/perf-wt; npx vite build           # before
+# apply the change, then:
+npx vite build                                          # after
+```
+
+The metric is the **entry (first-paint) payload**: what has to be parsed and
+evaluated before the boot splash can render. The lazy shell is fetched in
+parallel during database init, so it costs no paint.
+
+| Asset | Before | After | Δ |
+|---|---|---|---|
+| entry JS (`index-*.js`) | **878.44 kB** (gzip 251.93) | **285.59 kB** (gzip 74.21) | **−592.85 kB / −67.5%** (−177.72 gzip) |
+| shell JS (`App-*.js`, lazy) | — | 572.08 kB (gzip 171.75) | +572.08 kB (fetched during boot, not blocking paint) |
+| entry CSS (`index-*.css`) | 314.32 kB (gzip 48.44) | 296.47 kB (gzip 45.06) | −17.85 kB |
+| shell CSS (`App-*.css`, lazy) | — | 17.86 kB (gzip 3.66) | +17.86 kB |
+| `backupScheduler` (idle) | in entry | 2.75 kB (gzip 1.31) | split |
+| `cloudBackup` (close) | in entry | 4.26 kB (gzip 1.84) | split |
+| `expenseDomain` (idle) | in entry | 17.43 kB (gzip 5.93) | split |
+| `react-core` | 224.15 kB (gzip 69.54) | 224.15 kB (gzip 69.54) | unchanged |
+| `charts` (recharts) | 417.46 kB (gzip 119.35) | 417.46 kB (gzip 119.35) | unchanged |
+
+`index.html` still preloads the same vendor chunks (`react-core`, `db-engine`,
+`icons`); the entry script it references is now a third of its former size.
+
+### Changes
+
+| File | Change |
+|---|---|
+| `src/main.tsx:51` | The app shell is a lazy chunk: `const appShell = import('./App')` is prefetched at module load and `const App = lazy(() => appShell)` evaluates it only when rendered. `<Suspense fallback={<BootSplash />}>` (`:421`) wraps the ready branch. |
+| `src/main.tsx:75` | Close task imports `cloudBackup` when it runs instead of at boot. |
+| `src/main.tsx:315` | `backupScheduler` and `expenseDomain` are imported inside the existing idle callback (`initBackupScheduler()` and `materializeRecurring(loadExpenses())` calls unchanged). |
+| `tests/lib/bundleSplits.test.ts` | New source pins: no static `App` import in `main.tsx`, boot-only services stay dynamic, every view stays `lazy(...)`, view Suspense fallback stays real. |
+
+### Duplicate libraries
+
+Checked every chunk's sourcemap for a `node_modules` module emitted in more
+than one chunk. The app graph has **no duplicate library**: React, recharts,
+lucide, fflate and sql.js each live in exactly one chunk. The only repeats are
+inside `ledgerPdfWorker` (its own worker bundle cannot share the main chunk):
+`@tauri-apps/api` tslib/event/window and `sql.js`. The worker only loads when a
+ledger PDF is generated.
+
+Fonts are already vendored as per-weight, per-unicode-range woff2 subsets
+(10 files, 122 kB total, `src/fonts.css`), so there is no "every weight"
+payload left to subset.
+
+### Remaining gap
+
+- **The shell is still 572 kB.** Sourcemap attribution puts ~200 kB in the
+  voice stack alone (`voiceRegistry` 63.6, `VoiceShell` 46.0, `voiceTools`
+  26.8, `voiceAgent` 24.9, `VoiceStudio` 15.9, …). `VoiceShell` and
+  `JarvisProvider` are mounted eagerly in `App.tsx`; making them lazy would
+  cut the shell roughly in a third, but voice is owned elsewhere.
+- **`printRenderer` (28.7 kB) + `Odontogram` (19.9 kB) + `react-odontogram`
+  (28.3 kB)** stay in the shell because `services/voiceRegistry.ts` imports
+  `PRINT_SECTIONS` from `printRenderer`, which imports `Odontogram`. Detaching
+  the tooth constants into a tiny module would drop ~48 kB of odontogram from
+  the shell; it needs edits in `services/`/`components/` outside this change.
+- **`charts` (417 kB)** still loads with the dashboard, the default view,
+  because its KPI widgets import recharts at mount. Deferring the chart
+  widgets behind their own lazy boundary would move it off the first view.
+- **`ReportsView` (163 kB)** still pulls every reports tab (including
+  `GeneralLedgerView` and the charts) when any one tab is opened.
+
 ## History
 
+- **2026-12-21 (O1):** AppContext published as five memoized slices; command
+  facade; clinic-scope structural sharing; dashboard/insight consumers migrated;
+  queue windowed and insight filters deferred. Probes per action recorded
+  above (case edit 5/5 consumers before, 1/5 after).
 - **2026-12-20 (O0):** harness created (`tests/perf/dbScale.test.ts`,
   `tests/perf/helpers/*`); baseline recorded above. No optimization applied.
+- **2026-12-21 (O3):** backup remainder - content-hash dedupe,
+  verify-before-prune, tiered retention, resumable cloud upload; gzip skipped
+  on sealed payloads (it compressed ciphertext). See "Wave O3" above.
+- **2026-12-21 (sync hot spot):** `app_meta` collision write + `realignSequences` gated on a
+  real collision, labs `ALTER`s gated on one PRAGMA, `case_teeth` rebuild gated on the cases
+  reference. One sync: 2,562 → 2,531 statements; a leaf-only autosave: 2,563 → 30. `tests/db`
+  green; the two `dbScale` size guards are red from the persistence/backup work in flight.
+- **2026-12-21 (O5):** shell and boot-only services split out of the entry chunk
+  (`src/main.tsx`). Entry JS 878.44 → 285.59 kB (gzip 251.93 → 74.21); no
+  duplicate libraries found.

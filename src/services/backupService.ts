@@ -67,6 +67,16 @@ export interface BackupManifest {
    * checksum and db_size_bytes still describe the UNcompressed sealed bytes.
    */
   compression?: 'gzip';
+  /**
+   * SHA-256 (hex) of the database CONTENT, hashed before sealing.
+   *
+   * `db_checksum` cannot serve as an identity: the at-rest envelope uses a
+   * random IV, so two backups of the same database have different sealed
+   * bytes - and different checksums - every time. This hash is stable, which
+   * is what lets the scheduler and the cloud skip writing/uploading an
+   * identical copy. Absent on packages written before this field existed.
+   */
+  content_hash?: string;
   note?: string;
 }
 
@@ -163,14 +173,24 @@ export async function createBackup(note?: string): Promise<BackupPackage> {
   } catch { /* compaction is an optimisation, never a reason to fail a backup */ }
   // Sessions are stripped while the bytes are still a database the scratch
   // engine can open; nothing readable leaves this function afterwards.
-  const plain = await withoutSessions(exportDatabaseBytes());
+  const raw = exportDatabaseBytes();
+  /* Content identity, hashed on the raw export: `withoutSessions` opens a
+     scratch copy, and the identity must describe the same bytes the desktop
+     file backup copies. Sealing is random-IV, so this is the only stable
+     identity a package can carry. */
+  const contentHash = await sha256Hex(raw);
+  const plain = await withoutSessions(raw);
   // Sealed only when at-rest is on; otherwise the package carries the plain
   // database (restore already accepts plaintext payloads).
   const bytes = dek ? await encryptSnapshot(plain, dek) : plain;
-  /* gzip before base64: base64 alone inflates by a third, and the sealed
-     SQLite pages compress heavily. Checksum and size still describe the
-     UNcompressed sealed bytes so the integrity contract is unchanged. */
-  const packed = await gzipBytes(bytes);
+  /* gzip only what can compress: base64 alone inflates by a third and the
+     plain SQLite pages compress well, but a SEALED payload is AES-GCM
+     ciphertext - measured 99.98% of its size after 3.5 s of gzip on 50 MB.
+     Skipping it when sealed costs ~0.03% of size and saves seconds per
+     backup. Checksum and size still describe the sealed bytes, so the
+     integrity contract is unchanged; old gzip-sealed packages still restore
+     through `compression: 'gzip'`. */
+  const packed = dek ? { bytes, compressed: false } : await gzipBytes(bytes);
   const b64 = bytesToB64(packed.bytes);
   const counts: Record<string, number> = {};
   for (const t of MANIFEST_TABLES) {
@@ -189,9 +209,86 @@ export async function createBackup(note?: string): Promise<BackupPackage> {
     db_size_bytes: bytes.length,
     auth_index: dek ? (await loadAuthIndex()) ?? { version: 1, entries: [] } : undefined,
     ...(packed.compressed ? { compression: 'gzip' as const } : {}),
+    content_hash: contentHash,
     note,
   };
   return { manifest, database_b64: b64 };
+}
+
+/**
+ * Content identity of the LIVE database - the same hash `createBackup` puts in
+ * its manifest, without building a package.
+ *
+ * The scheduler uses it to answer "is there anything new to back up?" for the
+ * desktop file copy, which is made by Rust from the file on disk and carries no
+ * manifest of its own.
+ */
+export async function liveContentHash(): Promise<string> {
+  return sha256Hex(exportDatabaseBytes());
+}
+
+export interface BackupVerification {
+  ok: boolean;
+  detail: string;
+}
+
+/**
+ * Opens a package READ-ONLY and proves the copy is usable before anything is
+ * pruned in its favour (O3 item 3): payload decodes, checksum matches,
+ * `quick_check` is ok and the page count matches the payload size.
+ *
+ * Page count, not per-table row counts: counting every table walks the whole
+ * file again (seconds on a real database with attachments), while the page
+ * math already proves the file is complete and internally consistent.
+ *
+ * Never writes: a scratch engine on a copy of the bytes, no live engine, no
+ * storage. A package that fails here must not replace an older good copy.
+ */
+export async function verifyBackupReadOnly(pkg: BackupPackage): Promise<BackupVerification> {
+  const fail = (detail: string): BackupVerification => ({ ok: false, detail });
+  if (!pkg?.manifest || !pkg.database_b64) return fail('the package has no manifest or payload');
+
+  let bytes: Uint8Array;
+  try {
+    bytes = await payloadBytes(pkg);
+  } catch (err: any) {
+    return fail(`the payload could not be decoded (${err?.message || 'corrupt'})`);
+  }
+  const expected = 'sha256:' + (await sha256Hex(bytes));
+  if (typeof pkg.manifest.db_checksum !== 'string' || pkg.manifest.db_checksum.toLowerCase() !== expected) {
+    return fail('the payload checksum does not match the manifest');
+  }
+
+  /* A sealed payload is only openable with the session key - and a backup is
+     only ever verified right after being written in that same session. */
+  let plain = bytes;
+  if (isEncryptedSnapshot(bytes)) {
+    const dek = currentDek();
+    if (!dek) return fail('the backup is sealed and no key is available to verify it');
+    const opened = await decryptSnapshot(bytes, dek);
+    if (!opened) return fail('the backup could not be decrypted with the session key');
+    plain = opened;
+  }
+  if (!looksLikeSqlite(plain)) return fail('the payload is not a SQLite database');
+
+  let scratch: SqliteEngine;
+  try {
+    scratch = await createScratchEngine(plain);
+  } catch (err: any) {
+    return fail(`the database could not be opened (${err?.message || 'corrupt'})`);
+  }
+  try {
+    const quick = String(scratch.scalar('PRAGMA quick_check') ?? '');
+    if (quick !== 'ok') return fail(`quick_check reported: ${quick}`);
+    const pageSize = Number(scratch.scalar('PRAGMA page_size') ?? 0);
+    const pages = Number(scratch.scalar('PRAGMA page_count') ?? 0);
+    if (!(pageSize > 0) || pages * pageSize !== plain.length) {
+      return fail(`page count ${pages} x ${pageSize} does not match the ${plain.length}-byte payload`);
+    }
+    return { ok: true, detail: `${pages} pages, quick_check ok` };
+  } finally {
+    closeQuietly(scratch);
+  }
 }
 
 /** Decode a package payload back to the sealed database bytes. */
@@ -547,15 +644,24 @@ async function applyRestoredBytesNow(
    * needed. Taken before the swap, so a failure here aborts with nothing
    * replaced.
    */
-  if (previous && restoreDek) {
+  if (previous) {
     try {
+      /* Seal only when the session can recover the key after the reload that
+         follows a restore. With at-rest sealing OFF the login deliberately
+         skips unwrapping a key, so a copy sealed with the incoming key would be
+         unreadable exactly when Undo is clicked. In that mode the database
+         itself is plaintext, so the safety copy is stored the same way. */
+      const sealWith = isAtRestEnabled() ? restoreDek ?? currentDek() ?? undefined : null;
+      if (isAtRestEnabled() && !sealWith) {
+        throw new Error('the data key is not available to seal the pre-restore copy');
+      }
       await saveSafetySnapshot(
         previous.export(),
         {
           takenAt: new Date().toISOString(),
           schemaVersion: Number(previous.scalar('SELECT MAX(version) FROM schema_migrations') ?? 0),
         },
-        restoreDek,
+        sealWith,
       );
     } catch (err: any) {
       throw new Error(`the pre-restore safety copy could not be written (${err?.message || 'storage error'})`);

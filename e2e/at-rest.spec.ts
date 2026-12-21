@@ -14,6 +14,11 @@ test.describe('Encryption at rest', () => {
   test('a reload locks the database; only the right password reopens it', async ({ page }) => {
     await page.goto('/');
 
+    /* Sealing is opt-in now (at-restPolicy). This spec is the sealed-mode
+       contract, so pin it the same way the unit suites do before any save. */
+    await page.evaluate(() => localStorage.setItem('ds.atRest.enabled', 'true'));
+    await page.reload();
+
     // First run: create the administrator.
     await expect(page.getByText('Create the administrator')).toBeVisible({ timeout: 20_000 });
     await page.fill('#setup-name', 'Test Admin');

@@ -111,14 +111,12 @@ describe('encrypted backup package', () => {
     const pkg = await createBackup('sealed');
 
     expect(pkg.manifest.auth_index?.entries.map((e) => e.userId)).toEqual(['u1']);
-    /* The payload is compressed now (gzip before base64), so unwind it first.
-       What must still hold: the payload is the at-rest envelope, never plain
-       SQLite, and the manifest checksum describes the uncompressed bytes. */
-    const packed = b64ToBytes(pkg.database_b64);
-    expect(pkg.manifest.compression).toBe('gzip');
-    const bytes = new Uint8Array(await new Response(
-      new Blob([packed as unknown as BlobPart]).stream().pipeThrough(new DecompressionStream('gzip')),
-    ).arrayBuffer());
+    /* A sealed payload is not gzipped: ciphertext does not compress (measured
+       99.98% after seconds of gzip), so `compression` is absent and the bytes
+       are the at-rest envelope directly. What must still hold: the payload is
+       the envelope, never plain SQLite, and the checksum describes it. */
+    const bytes = b64ToBytes(pkg.database_b64);
+    expect(pkg.manifest.compression).toBeUndefined();
     expect(new TextDecoder().decode(bytes.slice(0, AT_REST_MAGIC.length))).toBe(AT_REST_MAGIC);
     expect(new TextDecoder().decode(bytes)).not.toContain('SQLite format 3');
     expect(pkg.manifest.db_checksum).toBe('sha256:' + (await sha256Hex(bytes)));

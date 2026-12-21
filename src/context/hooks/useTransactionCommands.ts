@@ -905,6 +905,14 @@ export function useTransactionCommands(deps: {
       denyPermission('payment:edit', paymentId);
       return false;
     }
+    /* The Clinic Credit Wallet is not a cash channel (ML-01 / BILL-01).
+       Re-labelling a receipt as an advance allocation would journal cash that
+       was never received and leave the wallet untouched, so the same credit
+       could be spent twice. Refused before any state is written, for the same
+       reason `prepareTransaction` refuses it on the create path: "Clinic Credit
+       Wallet cannot be recorded as a payment. Apply the credit from the
+       invoice drawer (Apply clinic advance credit)." */
+    if (patch.payment_method === 'advance') return false;
     const next = patch.amount === undefined ? 0 : roundMoney(patch.amount);
     if (patch.amount !== undefined && (!Number.isFinite(next) || next <= 0)) return false;
 
@@ -1048,34 +1056,76 @@ export function useTransactionCommands(deps: {
     });
     });
 
+    /* The rows the receipt has after this correction. Built once, outside the
+       journal block, because the reconciliation item and the rebuilt journal
+       must both describe the SAME corrected receipt. */
+    let liveRows: PaymentRecord[];
+    if (patch.allocations !== undefined) {
+      const allocsToApply = patch.allocations.filter((a) => (a.amount || 0) > 0);
+      liveRows = allocsToApply.map((alloc, idx) => {
+        const inv = invoices.find((i) => i.id === alloc.invoiceId);
+        return {
+          ...target,
+          id: `pay-slice-${Date.now()}-${alloc.invoiceId}`,
+          payment_number: allocsToApply.length > 1 ? `${baseNumber}-${idx + 1}` : baseNumber,
+          invoice_id: alloc.invoiceId,
+          invoice_number: inv?.invoice_number || 'INV',
+          amount: alloc.amount,
+          payment_method: applied.payment_method ?? target.payment_method,
+          payment_date: applied.payment_date ?? target.payment_date,
+          reference_number: applied.reference_number ?? target.reference_number,
+          notes: applied.notes ?? target.notes,
+          allocations: undefined,
+        } as PaymentRecord;
+      });
+    } else {
+      liveRows = invoices
+        .flatMap((inv) => inv.payments || [])
+        .filter((p) => receiptNumberOf(p.payment_number) === receiptNumber)
+        .map((p) => (p.id === edited.id ? { ...p, amount: amountOf, payment_method: applied.payment_method ?? p.payment_method, payment_date: applied.payment_date ?? p.payment_date, reference_number: applied.reference_number ?? p.reference_number, notes: applied.notes ?? p.notes } : p));
+    }
+    const correctedTotal = roundMoney(liveRows.reduce((sum, p) => sum + p.amount, 0));
+    const previousTotal = roundMoney(
+      invoices
+        .flatMap((inv) => inv.payments || [])
+        .filter((p) => receiptNumberOf(p.payment_number) === receiptNumber)
+        .reduce((sum, p) => sum + p.amount, 0),
+    );
+
+    /* The bank-reconciliation row is part of the receipt's footprint: it was
+       created from the old amount and date. Left alone it asks the operator to
+       match a deposit that no longer exists (the delete path already removes
+       its row), and a "verified" flag on the old figure is a false match. */
+    const receiptRefs = new Set(
+      [edited.id, edited.payment_number, edited.receipt_number, edited.reference_number, receiptNumber].filter(
+        (ref): ref is string => !!ref,
+      ),
+    );
+    const correctedDate = applied.payment_date ?? edited.payment_date;
+    const amountMoved = correctedTotal !== previousTotal;
+    const dateMoved = correctedDate !== edited.payment_date;
+    if (amountMoved || dateMoved) {
+      setReconciliationItems((prev) =>
+        prev.map((r) => {
+          if (!receiptRefs.has(r.payment_id) && !receiptRefs.has(r.reference_number)) return r;
+          /* A match verified against the old figure cannot survive the
+             correction: the statement line it was checked against is now a
+             different amount or day. It goes back in the queue. */
+          const reopened = r.status === 'verified' || r.status === 'matched';
+          return {
+            ...r,
+            amount: correctedTotal,
+            date: correctedDate || r.date,
+            status: reopened ? 'suggested_match' : r.status,
+            verified_at: reopened ? undefined : r.verified_at,
+            verified_by: reopened ? undefined : r.verified_by,
+          };
+        }),
+      );
+    }
+
     const journal = journalEntries.find((j) => j.id === edited.journal_id);
     if (journal) {
-      let liveRows: PaymentRecord[];
-      if (patch.allocations !== undefined) {
-        const allocsToApply = patch.allocations.filter((a) => (a.amount || 0) > 0);
-        liveRows = allocsToApply.map((alloc, idx) => {
-          const inv = invoices.find((i) => i.id === alloc.invoiceId);
-          return {
-            ...target,
-            id: `pay-slice-${Date.now()}-${alloc.invoiceId}`,
-            payment_number: allocsToApply.length > 1 ? `${baseNumber}-${idx + 1}` : baseNumber,
-            invoice_id: alloc.invoiceId,
-            invoice_number: inv?.invoice_number || 'INV',
-            amount: alloc.amount,
-            payment_method: applied.payment_method ?? target.payment_method,
-            payment_date: applied.payment_date ?? target.payment_date,
-            reference_number: applied.reference_number ?? target.reference_number,
-            notes: applied.notes ?? target.notes,
-            allocations: undefined,
-          } as PaymentRecord;
-        });
-      } else {
-        liveRows = invoices
-          .flatMap((inv) => inv.payments || [])
-          .filter((p) => receiptNumberOf(p.payment_number) === receiptNumber)
-          .map((p) => (p.id === edited.id ? { ...p, amount: amountOf, payment_method: applied.payment_method ?? p.payment_method, payment_date: applied.payment_date ?? p.payment_date, reference_number: applied.reference_number ?? p.reference_number, notes: applied.notes ?? p.notes } : p));
-      }
-      const unapplied = Math.max(0, roundMoney(edited.unapplied_amount || 0));
       const allocations: PaymentAllocation[] = liveRows.map((p) => {
         const prior = (edited.allocations || []).find((a) => a.invoice_id === p.invoice_id);
         return {
@@ -1091,13 +1141,19 @@ export function useTransactionCommands(deps: {
           notes: prior?.notes,
         };
       });
-      const total = roundMoney(liveRows.reduce((sum, p) => sum + p.amount, 0) + unapplied);
+      /* The corrected receipt is the live rows, never the old slice's
+         `unapplied_amount`: that field describes the receipt before this
+         correction and survived every re-allocation, so re-adding it debited
+         cash the clinic never received. Whatever the rows do not allocate is
+         the only remainder the rebuilt journal may credit to advances. */
+      const allocatedTotal = roundMoney(allocations.reduce((sum, a) => sum + a.amount, 0));
+      const unapplied = Math.max(0, roundMoney(correctedTotal - allocatedTotal));
       /* The journal is rebuilt from the corrected row, so a changed method or
          date lands on the ledger too — cash-vs-bank is an account choice, not
          decoration, and a corrected voucher that still posted to the old account
          would make the ledger disagree with the register. */
       const rebuilt = buildPaymentJournal(
-        { ...edited, amount: total, payment_method: applied.payment_method ?? edited.payment_method, payment_date: applied.payment_date ?? edited.payment_date, reference_number: applied.reference_number ?? edited.reference_number, notes: applied.notes ?? edited.notes },
+        { ...edited, amount: correctedTotal, payment_method: applied.payment_method ?? edited.payment_method, payment_date: applied.payment_date ?? edited.payment_date, reference_number: applied.reference_number ?? edited.reference_number, notes: applied.notes ?? edited.notes },
         allocations,
         unapplied,
         actor,

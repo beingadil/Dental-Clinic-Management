@@ -70,6 +70,39 @@ fn is_rotation_backup_name(name: &str, stem: &str) -> bool {
         && bytes.iter().enumerate().all(|(i, b)| i == 8 || b.is_ascii_digit())
 }
 
+/// Whether `name` is a derivative copy of the database that a factory reset
+/// may delete: the rotation backups `db_backup_file` writes, the updater's
+/// pre-update safety copies, half-written temp files, and the pre-migration
+/// copy. The live database itself (`{stem}.sqlite`) and its `-wal`/`-journal`
+/// sidecars never match.
+fn is_purgeable_backup_name(name: &str, stem: &str) -> bool {
+    let prefix = format!("{stem}.sqlite.");
+    let Some(rest) = name.strip_prefix(&prefix) else {
+        return false;
+    };
+    rest.ends_with(".bak")
+        || rest.ends_with(".bak.tmp")
+        || rest == "premigration"
+        || rest == "premigration.tmp"
+}
+
+/// Deletes every derivative copy of the database beside it and returns how
+/// many files were removed. Confined to the database directory: only names
+/// starting with the database's own file stem are considered.
+fn purge_backup_files(dir: &std::path::Path, stem: &str) -> usize {
+    let mut removed = 0;
+    if let Ok(entries) = fs::read_dir(dir) {
+        for e in entries.flatten() {
+            let name = e.file_name().to_string_lossy().to_string();
+            let is_file = e.file_type().map(|t| t.is_file()).unwrap_or(false);
+            if is_file && is_purgeable_backup_name(&name, stem) && fs::remove_file(e.path()).is_ok() {
+                removed += 1;
+            }
+        }
+    }
+    removed
+}
+
 /// Lists the automatic `.bak` rotation files next to the database.
 #[tauri::command]
 fn backup_list(state: State<DbState>) -> Result<Vec<BackupFileInfo>, String> {
@@ -141,6 +174,26 @@ fn backup_delete(state: State<DbState>, name: String) -> Result<(), String> {
         return Err("backup file not found".to_string());
     }
     fs::remove_file(target).map_err(|e| format!("delete failed: {e}"))
+}
+
+/// Deletes the desktop `.bak` (and pre-migration) copies of the database.
+/// Called by the factory reset: those files are full copies of the clinic
+/// being erased, so leaving them keeps the previous data recoverable.
+#[tauri::command]
+fn backup_purge_all(state: State<DbState>) -> Result<usize, String> {
+    let path = {
+        let path_lock = state.path.lock().unwrap();
+        path_lock
+            .as_ref()
+            .ok_or_else(|| "database not loaded".to_string())?
+            .clone()
+    };
+    let dir = path.parent().ok_or_else(|| "no parent dir".to_string())?;
+    let stem = path
+        .file_stem()
+        .and_then(|s| s.to_str())
+        .unwrap_or("dental_solutions");
+    Ok(purge_backup_files(dir, stem))
 }
 
 /// Resolves the one database file this app is allowed to touch.
@@ -313,29 +366,21 @@ fn db_load(app: AppHandle, state: State<DbState>) -> Result<DbLoadResult, String
     let db_path = resolve_db_path(&app)?;
     recover_interrupted_save(&db_path)?;
     let existed = db_path.exists();
-    // A 0-byte file holds nothing to protect: SQLite leaves one behind when
-    // db_load ran but no save ever landed, and refusing it would leave the
-    // app unbootable with no restore UI reachable. The webview reads empty
-    // bytes as "no snapshot" and starts fresh.
-    let empty = fs::metadata(&db_path)
-        .map(|m| m.len() == 0)
-        .unwrap_or(false);
-    if !empty {
-        match db_file_payload_kind(&db_path)? {
-            // Sealed at rest: decryption and authentication belong to the
-            // webview. SQLite must never touch these bytes - a header rewrite
-            // or a journal rollback would destroy the only copy.
-            Some(DbPayloadKind::Sealed) => {}
-            // Plaintext (or a fresh install): validate + normalize the file
-            // (creates it if missing, enables FK), then close - the sql.js
-            // engine in the webview owns all SQL work.
-            Some(DbPayloadKind::Sqlite) | None => {
-                let conn = Connection::open(&db_path)
-                    .map_err(|e| format!("cannot open database file: {e}"))?;
-                conn.pragma_update(None, "foreign_keys", "ON")
-                    .map_err(|e| e.to_string())?;
-                drop(conn);
-            }
+    match db_load_plan(&db_path)? {
+        // Sealed at rest: decryption and authentication belong to the
+        // webview. SQLite must never touch these bytes - a header rewrite or
+        // a journal rollback would destroy the only copy. An empty leftover
+        // holds nothing either: the webview reads it as "no snapshot".
+        DbLoadPlan::Sealed | DbLoadPlan::NoSnapshot => {}
+        // Plaintext (or a fresh install): validate + normalize the file
+        // (creates it if missing, enables FK), then close - the sql.js
+        // engine in the webview owns all SQL work.
+        DbLoadPlan::Open => {
+            let conn =
+                Connection::open(&db_path).map_err(|e| format!("cannot open database file: {e}"))?;
+            conn.pragma_update(None, "foreign_keys", "ON")
+                .map_err(|e| e.to_string())?;
+            drop(conn);
         }
     }
 
@@ -427,6 +472,40 @@ fn db_file_payload_kind(path: &std::path::Path) -> Result<Option<DbPayloadKind>,
     db_payload_kind(&head, len).map(Some).ok_or_else(|| {
         "the database file is neither a SQLite database nor a sealed snapshot".to_string()
     })
+}
+
+/// What boot should do with the database file, decided from its header.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum DbLoadPlan {
+    /// Missing or plaintext SQLite: let SQLite open it (creating a missing file).
+    Open,
+    /// The sealed envelope: only the webview can decrypt it.
+    Sealed,
+    /// A zero-byte leftover: no snapshot to open, nothing to protect.
+    NoSnapshot,
+}
+
+/// Classifies the database file for [`db_load`] without opening it in SQLite.
+///
+/// A 0-byte file holds nothing to protect: SQLite leaves one behind when
+/// db_load ran but no save ever landed, and refusing it would leave the app
+/// unbootable with no restore UI reachable. A sealed envelope must never reach
+/// SQLite, which would rewrite a header it cannot understand. Anything that is
+/// neither shape is refused with restore guidance: the file cannot be a
+/// database this app wrote, and opening it would let SQLite treat bytes it
+/// does not own as one.
+fn db_load_plan(path: &std::path::Path) -> Result<DbLoadPlan, String> {
+    if fs::metadata(path).map(|m| m.len() == 0).unwrap_or(false) {
+        return Ok(DbLoadPlan::NoSnapshot);
+    }
+    match db_file_payload_kind(path) {
+        Ok(Some(DbPayloadKind::Sealed)) => Ok(DbLoadPlan::Sealed),
+        Ok(Some(DbPayloadKind::Sqlite)) | Ok(None) => Ok(DbLoadPlan::Open),
+        Err(e) => Err(format!(
+            "{e}. Restore a backup (.dentalbackup) or move the file aside to start \
+             with an empty database, then retry."
+        )),
+    }
 }
 
 /// Durably writes engine bytes to the real file (atomic tmp + replace + fsync).
@@ -1947,6 +2026,7 @@ pub fn run() {
             db_premigration_delete,
             backup_list,
             backup_delete,
+            backup_purge_all,
             open_external,
             update_install,
             update_apply,
@@ -2223,6 +2303,51 @@ mod tests {
         // A sealed envelope shorter than magic + IV + tag is not plausible.
         fs::write(&main, b"DENTALDB1").unwrap();
         assert!(db_file_payload_kind(&main).is_err());
+
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    /// Boot's own decision, not just the classifier: a missing or plaintext
+    /// file opens, a sealed envelope skips SQLite, an empty leftover stays
+    /// "no snapshot", and junk is refused with guidance the operator can act
+    /// on (restore a backup) instead of a bare parse error.
+    #[test]
+    fn db_load_plan_keeps_empty_and_refuses_garbage_with_restore_guidance() {
+        let dir = scratch_dir("dental-load-plan");
+        let main = dir.join("dental_solutions.sqlite");
+
+        // Missing file: a fresh install - SQLite creates it on open.
+        assert_eq!(db_load_plan(&main).unwrap(), DbLoadPlan::Open);
+
+        // Empty: a leftover with nothing to protect; the webview reads it as
+        // "no snapshot" and starts fresh.
+        fs::write(&main, b"").unwrap();
+        assert_eq!(db_load_plan(&main).unwrap(), DbLoadPlan::NoSnapshot);
+
+        // A real SQLite database is handed to SQLite.
+        write_sqlite(&main, "real");
+        assert_eq!(db_load_plan(&main).unwrap(), DbLoadPlan::Open);
+
+        // The sealed at-rest envelope is never opened by SQLite.
+        fs::write(&main, sealed_envelope()).unwrap();
+        assert_eq!(db_load_plan(&main).unwrap(), DbLoadPlan::Sealed);
+
+        // Garbage is refused with restore guidance, not opened.
+        fs::write(&main, b"definitely not a database").unwrap();
+        let err = db_load_plan(&main).unwrap_err();
+        let guidance = err.to_ascii_lowercase();
+        assert!(
+            guidance.contains("restore") && guidance.contains("backup"),
+            "refusal has no restore guidance: {err}"
+        );
+
+        // A truncated SQLite header (magic, no page) is refused too.
+        fs::write(&main, b"SQLite format 3\0").unwrap();
+        assert!(db_load_plan(&main).is_err());
+
+        // A sealed envelope shorter than magic + IV + tag is not plausible.
+        fs::write(&main, b"DENTALDB1").unwrap();
+        assert!(db_load_plan(&main).is_err());
 
         let _ = fs::remove_dir_all(&dir);
     }
@@ -2724,6 +2849,62 @@ mod tests {
                 "{name} must not be treated as a rotation backup"
             );
         }
+    }
+
+    // --- factory reset: every derivative copy of the database goes too ---
+
+    #[test]
+    fn purgeable_backup_names_cover_every_copy_of_the_database() {
+        for name in [
+            "dental_solutions.sqlite.20261207-120000.bak",
+            "dental_solutions.sqlite.pre-update-2.46.0-20261207-120000.bak",
+            "dental_solutions.sqlite.20261207-120000.bak.tmp",
+            "dental_solutions.sqlite.premigration",
+        ] {
+            assert!(
+                is_purgeable_backup_name(name, "dental_solutions"),
+                "{name} is a copy of the database and must be purged"
+            );
+        }
+    }
+
+    #[test]
+    fn purgeable_backup_names_never_match_the_live_database_or_foreign_files() {
+        for name in [
+            "dental_solutions.sqlite", // the live database itself
+            "dental_solutions.sqlite-wal",
+            "dental_solutions.sqlite-journal",
+            "other.bak",
+            "other.sqlite.20261207-120000.bak",
+            "..\\dental_solutions.sqlite.20261207-120000.bak",
+        ] {
+            assert!(
+                !is_purgeable_backup_name(name, "dental_solutions"),
+                "{name} must not be deleted by the purge"
+            );
+        }
+    }
+
+    #[test]
+    fn purge_backup_files_deletes_the_copies_and_keeps_the_database() {
+        let dir = scratch_dir("dental-backup-purge");
+        fs::write(dir.join("dental_solutions.sqlite"), b"live").unwrap();
+        fs::write(dir.join("dental_solutions.sqlite.20261207-120000.bak"), b"old").unwrap();
+        fs::write(
+            dir.join("dental_solutions.sqlite.pre-update-2.46.0-20261207-120000.bak"),
+            b"old",
+        )
+        .unwrap();
+        fs::write(dir.join("dental_solutions.sqlite.premigration"), b"old").unwrap();
+        fs::write(dir.join("other.bak"), b"keep").unwrap();
+
+        let removed = purge_backup_files(&dir, "dental_solutions");
+
+        assert_eq!(removed, 3, "one copy per derivative name, nothing else");
+        assert!(dir.join("dental_solutions.sqlite").is_file());
+        assert!(dir.join("other.bak").is_file());
+        assert!(!dir.join("dental_solutions.sqlite.20261207-120000.bak").exists());
+        let _ = fs::remove_dir_all(&dir);
     }
 
     #[cfg(windows)]

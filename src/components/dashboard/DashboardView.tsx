@@ -15,7 +15,7 @@
  *   closing bar→ the promise the lab makes to its clinics
  */
 import React, { useMemo } from 'react';
-import { useApp } from '../../context/AppContext';
+import { useAppActions, useAppAuth, useAppData, useAppUi } from '../../context/AppContext';
 import { computeDashboardMetrics } from './dashboardMetrics';
 import {
   CasesAtRisk,
@@ -61,7 +61,12 @@ interface DashboardViewProps {
 }
 
 export const DashboardView: React.FC<DashboardViewProps> = ({ onOpenNewCaseModal }) => {
-  const { cases, invoices, allPayments, labs, user, userPreferences, setCurrentView, updateCase } = useApp();
+  /* Four narrow subscriptions instead of one catch-all: a toast, a search
+     keystroke or a role edit no longer re-renders the dashboard. */
+  const { cases, invoices, allPayments, labs, userPreferences } = useAppData();
+  const { user } = useAppAuth();
+  const { updateCase } = useAppActions();
+  const { setCurrentView } = useAppUi();
 
   /* Dashboard rows open the same Job Slip the Case Workstation opens, so a
    case behaves identically wherever it is clicked. The full CaseDetailModal
@@ -223,9 +228,12 @@ const [pendingShade, setPendingShade] = React.useState<string | null>(null);
     schedule: (
       <TodaySchedule
         rows={metrics.schedule}
+        /* The KPI holds the full day's population; the panel list is capped. */
+        total={metrics.kpis.deliveriesToday}
         dateLabel={scheduleDate}
         onOpenCase={openCase}
         onViewCalendar={() => setShowCalendar(true)}
+        onViewAll={() => setQueue('due_today')}
       />
     ),
     revenue: (
@@ -241,7 +249,14 @@ const [pendingShade, setPendingShade] = React.useState<string | null>(null);
     activity: <RecentActivity rows={metrics.activity} />,
     quickActions: <QuickActions actions={quickActions} />,
     performance: <LabPerformance rows={metrics.performance} />,
-    upcoming: <UpcomingDeliveries rows={metrics.upcoming} onOpenCase={openCase} />,
+    upcoming: (
+      <UpcomingDeliveries
+        rows={metrics.upcoming}
+        total={metrics.kpis.upcomingDeliveries}
+        onOpenCase={openCase}
+        onViewAll={() => setQueue('open')}
+      />
+    ),
   };
 
   const renderPanel = (k: string): React.ReactNode => (

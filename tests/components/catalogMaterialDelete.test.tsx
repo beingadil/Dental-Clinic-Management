@@ -107,6 +107,13 @@ beforeEach(() => {
   h.categoryRepo.all.mockReturnValue([
     { id: 'crown_bridge', name: 'Crown & Bridge', sort_order: 10 },
   ]);
+  // Default: the cascade succeeds. Tests that care about the result override it.
+  h.categoryRepo.deleteWithCascade.mockReturnValue({
+    ok: true,
+    blockingProducts: [],
+    removedCategories: 1,
+    removedProducts: 1,
+  });
   h.clinicalSpecsRepo.shadeGuides.all.mockReturnValue([]);
   vi.spyOn(window, 'confirm').mockReturnValue(true);
   vi.spyOn(window, 'alert').mockImplementation(() => {});
@@ -203,6 +210,43 @@ describe('Deleting a whole category with price-overridden materials', () => {
     expect(h.deletePricingOverride.mock.calls.map((c) => c[0]).sort()).toEqual(['po-1', 'po-2']);
     expect(h.deleteCaseType).toHaveBeenCalledWith('ct-1');
     expect(h.categoryRepo.deleteWithCascade).toHaveBeenCalledWith('crown_bridge');
+  });
+
+  it('asks the repository before removing any product from React state', () => {
+    openCascadePanel();
+    const order: string[] = [];
+    h.categoryRepo.deleteWithCascade.mockImplementation(() => {
+      order.push('repo');
+      return { ok: true, blockingProducts: [], removedCategories: 1, removedProducts: 1 };
+    });
+    h.deleteCaseType.mockImplementation(() => {
+      order.push('state');
+    });
+
+    fireEvent.click(screen.getByRole('button', { name: /delete everything/i }));
+
+    // The repository is the authority on what was destroyed. Removing the
+    // products from state first meant a refused cascade still emptied the UI.
+    expect(order).toEqual(['repo', 'state']);
+  });
+
+  it('keeps the products and overrides when the repository refuses the cascade', () => {
+    openCascadePanel();
+    h.categoryRepo.deleteWithCascade.mockReturnValue({
+      ok: false,
+      reason: 'last_category',
+      blockingProducts: [{ id: 'ct-1', name: 'Zirconia Crown' }],
+      removedProducts: 0,
+    });
+
+    fireEvent.click(screen.getByRole('button', { name: /delete everything/i }));
+
+    // Nothing was destroyed by the repo, so nothing may disappear from state
+    // and no override may be deleted.
+    expect(h.deleteCaseType).not.toHaveBeenCalled();
+    expect(h.deletePricingOverride).not.toHaveBeenCalled();
+    // The refusal is surfaced, not discarded.
+    expect(screen.getByText(/last remaining category/i)).toBeTruthy();
   });
 
   it('blocks the cascade when the caller cannot delete the overrides', () => {

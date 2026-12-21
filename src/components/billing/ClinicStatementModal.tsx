@@ -34,6 +34,7 @@ export const ClinicStatementModal: React.FC<ClinicStatementModalProps> = ({
     invoices,
     advancePayments,
     user,
+    showToast,
   } = useApp();
 
   const [from, setFrom] = useState<string>('');
@@ -200,7 +201,9 @@ export const ClinicStatementModal: React.FC<ClinicStatementModalProps> = ({
         e.running_balance
       ];
     });
-    downloadCSV(`Statement_${clinic.name.replace(/\s+/g, '_')}_${getTodayStr()}`, [headers, ...rows]);
+    void downloadCSV(`Statement_${clinic.name.replace(/\s+/g, '_')}_${getTodayStr()}`, [headers, ...rows]).then((outcome) => {
+      if (outcome.status === 'error') showToast(`Could not save the CSV: ${outcome.message}`, 'error');
+    });
   };
 
   return (

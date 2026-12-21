@@ -42,18 +42,52 @@ export const getNowStamp = (): string => {
   return `${getDateStr(d)} ${hours}:${minutes}`;
 };
 
+/**
+ * One real calendar day from stored text, or null when the text does not name
+ * one.
+ *
+ * ISO text (`YYYY-MM-DD`, optionally with a time or zone) is validated by
+ * round-tripping through Date: `2026-02-31` rolls over to 3 March, so the
+ * rolled-over parts not matching the input is the proof it was impossible.
+ *
+ * A non-ISO legacy shape is read only when it starts with the year
+ * (`2026/10/05`). `07-12-2026` and `12/07/2026` are ambiguous between
+ * day-first and month-first - the app writes ISO, so a legacy value like that
+ * cannot be resolved honestly, and guessing is exactly how 7 December became
+ * 12 July.
+ */
+const parseDay = (value: string): { year: number; month: number; day: number } | null => {
+  const text = String(value ?? '').trim();
+  if (!text) return null;
+  const iso = text.match(/^(\d{4})-(\d{2})-(\d{2})(?:$|[ T])/);
+  if (iso) {
+    const year = Number(iso[1]);
+    const month = Number(iso[2]);
+    const day = Number(iso[3]);
+    const probe = new Date(year, month - 1, day);
+    if (probe.getFullYear() !== year || probe.getMonth() !== month - 1 || probe.getDate() !== day) {
+      return null;
+    }
+    return { year, month, day };
+  }
+  if (!/^\d{4}[\/.]\d{1,2}[\/.]\d{1,2}/.test(text)) return null;
+  const parsed = Date.parse(text);
+  if (Number.isNaN(parsed)) return null;
+  const d = new Date(parsed);
+  return { year: d.getFullYear(), month: d.getMonth() + 1, day: d.getDate() };
+};
+
 export const formatDate = (dateStr?: string): string => {
   if (!dateStr) return 'N/A';
-  try {
-    const parts = dateStr.split('T')[0].split('-');
-    if (parts.length === 3) {
-      const d = new Date(parseInt(parts[0], 10), parseInt(parts[1], 10) - 1, parseInt(parts[2], 10));
-      return d.toLocaleDateString('en-US', { month: 'short', day: 'numeric', year: 'numeric' });
-    }
-    return new Date(dateStr).toLocaleDateString('en-US', { month: 'short', day: 'numeric', year: 'numeric' });
-  } catch {
-    return dateStr;
-  }
+  const day = parseDay(dateStr);
+  /* Unreadable text is shown as it was stored. A fabricated date is worse
+     than an unformatted one: it reads as authoritative. */
+  if (!day) return String(dateStr);
+  return new Date(day.year, day.month - 1, day.day).toLocaleDateString('en-US', {
+    month: 'short',
+    day: 'numeric',
+    year: 'numeric',
+  });
 };
 
 export const formatTimeAgo = (dateStr?: string): string => {
@@ -175,12 +209,21 @@ export const normalizeTimestamp = (value?: string | null): string => {
   return `${getDateStr(d)} ${hours}:${minutes}`;
 };
 
+/**
+ * Whole calendar days from `baseDateStr` to `targetDateStr` (negative when the
+ * target is in the past), or NaN when either date cannot be read.
+ *
+ * NaN is deliberate and load-bearing: callers compare this to 0 to decide
+ * "late" / "on time". A fabricated number makes an unreadable delivery date
+ * look on time; NaN at least never claims that, and a caller that wants to
+ * treat "unknown" as risky can test for it.
+ */
 export const daysDiff = (targetDateStr: string, baseDateStr = getTodayStr()): number => {
-  try {
-    const t = new Date(targetDateStr.split('T')[0]).getTime();
-    const b = new Date(baseDateStr.split('T')[0]).getTime();
-    return Math.round((t - b) / (1000 * 60 * 60 * 24));
-  } catch {
-    return 0;
-  }
+  const target = parseDay(targetDateStr);
+  const base = parseDay(baseDateStr);
+  if (!target || !base) return NaN;
+  // UTC midnights: the difference is exact whole days even across a DST change.
+  const t = Date.UTC(target.year, target.month - 1, target.day);
+  const b = Date.UTC(base.year, base.month - 1, base.day);
+  return Math.round((t - b) / 86_400_000);
 };

@@ -1,5 +1,5 @@
-import React, { useMemo, useState } from 'react';
-import { useApp } from '../../context/AppContext';
+import React, { useDeferredValue, useMemo, useState } from 'react';
+import { useAppData } from '../../context/AppContext';
 import { buildInsightsSnapshot, isInsightsPeriodEmpty, type InsightsFilters } from '../../services/insightsDomain';
 import { pkr } from './chartTheme';
 import { InsightsCard } from './InsightsCard';
@@ -30,7 +30,7 @@ import './insight.css';
  * the board instead of a second set of dead icons.
  */
 export const InsightsView: React.FC = () => {
-  const { cases, invoices, allPayments, labs, caseTypes } = useApp();
+  const { cases, invoices, allPayments, labs, caseTypes } = useAppData();
   const [fromDate, setFromDate] = useState<string>(() => {
     const d = new Date();
     return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-01`;
@@ -43,6 +43,29 @@ export const InsightsView: React.FC = () => {
   const [compare, setCompare] = useState(true);
   const [filters, setFilters] = useState<InsightsFilters>({ clinicIds: [], doctorNames: [], caseTypeIds: [] });
   const [showFilters, setShowFilters] = useState(false);
+  /**
+   * The board is the expensive half of this view: ten cards, each a pass over
+   * every case, invoice and payment, rebuilt whenever a date or a filter chip
+   * changes. The controls stay immediate (they are what the operator is
+   * touching), while the board reads deferred copies, so a click is never
+   * queued behind the previous board build. The final state is identical -
+   * only the intermediate render is skipped.
+   */
+  const deferredFilters = useDeferredValue(filters);
+  const deferredFromDate = useDeferredValue(fromDate);
+  const deferredToDate = useDeferredValue(toDate);
+  /**
+   * The window the board asks about. Empty dates mean the open-ended period
+   * the picker itself labels "All Time" (it emits ('','') for both Clear and
+   * the All Time preset) - not "no opinion, use this month".
+   */
+  const periodSpec = useMemo(
+    () =>
+      deferredFromDate || deferredToDate
+        ? { from: deferredFromDate, to: deferredToDate }
+        : { kind: 'allTime' as const },
+    [deferredFromDate, deferredToDate],
+  );
   /** True once the operator has chosen a window themselves, so the fallback
    *  never overrides a deliberate (if empty) selection. */
   const [rangeTouched, setRangeTouched] = useState(false);
@@ -89,17 +112,17 @@ export const InsightsView: React.FC = () => {
      empty board builds the fallback snapshot once instead of building the
      chosen window and then the fallback. */
   const boardIsEmpty = useMemo(
-    () => isInsightsPeriodEmpty({ cases, invoices, payments: allPayments }, { from: fromDate, to: toDate }, filters),
-    [cases, invoices, allPayments, fromDate, toDate, filters],
+    () => isInsightsPeriodEmpty({ cases, invoices, payments: allPayments }, periodSpec, deferredFilters),
+    [cases, invoices, allPayments, periodSpec, deferredFilters],
   );
   const usingFallback = boardIsEmpty && !rangeTouched && fallbackRange !== null;
 
   const metrics = useMemo(
     () =>
       usingFallback && fallbackRange
-        ? buildInsightsSnapshot({ cases, invoices, labs, caseTypes, payments: allPayments }, fallbackRange, filters)
-        : buildInsightsSnapshot({ cases, invoices, labs, caseTypes, payments: allPayments }, { from: fromDate, to: toDate }, filters),
-    [usingFallback, fallbackRange, cases, invoices, allPayments, labs, caseTypes, fromDate, toDate, filters],
+        ? buildInsightsSnapshot({ cases, invoices, labs, caseTypes, payments: allPayments }, fallbackRange, deferredFilters)
+        : buildInsightsSnapshot({ cases, invoices, labs, caseTypes, payments: allPayments }, periodSpec, deferredFilters),
+    [usingFallback, fallbackRange, cases, invoices, allPayments, labs, caseTypes, periodSpec, deferredFilters],
   );
 
   const inScopeInvoices = useMemo(() => {
@@ -162,8 +185,11 @@ export const InsightsView: React.FC = () => {
                 from={fromDate}
                 to={toDate}
                 onChange={(f, t) => {
-                  setFromDate(f || fromDate);
-                  setToDate(t || toDate);
+                  /* The picker's Clear and All Time both emit ('',''), so the
+                     values must be assigned as-is; `f || fromDate` kept the
+                     old window and made both controls no-ops. */
+                  setFromDate(f);
+                  setToDate(t);
                   setRangeTouched(true);
                 }}
                 className="w-[220px]"

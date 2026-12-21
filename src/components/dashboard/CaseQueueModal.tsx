@@ -7,7 +7,7 @@
  * you were just looking at. This is that subset, already filtered, with the
  * same Job Slip the workstation opens.
  */
-import React, { useEffect, useMemo, useState } from 'react';
+import React, { useDeferredValue, useEffect, useMemo, useRef, useState } from 'react';
 import { X, ExternalLink, ChevronRight, ChevronUp, ChevronDown } from 'lucide-react';
 import type { DentalCase, CaseStatus, PriorityLevel } from '../../types';
 import { EmptyState, Badge, CaseStatusBadge } from '../common/ui';
@@ -110,6 +110,16 @@ interface CaseQueueModalProps {
   onClose: () => void;
 }
 
+/* Fixed row estimate for the windowed queue. A row is one truncated title line
+   plus one truncated meta line inside a fixed padding, so the real height is
+   stable; the estimate only has to be close, because every row stays reachable
+   (the spacers are computed from the same number). */
+const QUEUE_ROW_HEIGHT = 64;
+const QUEUE_OVERSCAN = 6;
+/* Before the list is measured (jsdom, or the first frame) assume a phone-sized
+   viewport rather than 0, which would mount only the overscan ring. */
+const QUEUE_FALLBACK_VIEWPORT = 420;
+
 export const CaseQueueModal: React.FC<CaseQueueModalProps> = ({
   queue,
   cases,
@@ -120,6 +130,17 @@ export const CaseQueueModal: React.FC<CaseQueueModalProps> = ({
   const [search, setSearch] = useState('');
   const [sortBy, setSortBy] = useState<QueueSortKey>('due_date');
   const [sortOrder, setSortOrder] = useState<'asc' | 'desc'>('asc');
+
+  /* The search box stays responsive while a long queue re-filters: the input
+     is immediate, the list reads the deferred copy. */
+  const deferredSearch = useDeferredValue(search);
+
+  /* Windowing. The queue used to render every matching case inside a 46vh
+     scroller - a thousand rows of buttons and badges for "Open Cases" on a
+     busy database. Only the rows near the viewport mount now. */
+  const listRef = useRef<HTMLUListElement | null>(null);
+  const [scrollTop, setScrollTop] = useState(0);
+  const [viewportHeight, setViewportHeight] = useState(0);
 
   /* urgent first. Rank, not alphabet: `high` is a real PriorityLevel and
      omitting it made this object fail to type-check. */
@@ -148,7 +169,7 @@ export const CaseQueueModal: React.FC<CaseQueueModalProps> = ({
 
   const rows = useMemo(() => {
     if (!queue) return [];
-    const term = search.trim().toLowerCase();
+    const term = deferredSearch.trim().toLowerCase();
     return cases
       .filter((c) => inQueue(c, queue, today, horizon))
       .filter(
@@ -185,7 +206,22 @@ export const CaseQueueModal: React.FC<CaseQueueModalProps> = ({
       );
     // sortBy/sortOrder belong here: without them the dropdown re-rendered but
     // the row order never changed, because the memo never re-ran.
-  }, [cases, queue, search, today, horizon, sortBy, sortOrder]);
+  }, [cases, queue, deferredSearch, today, horizon, sortBy, sortOrder]);
+
+  /* Measure the scroller and jump back to the top whenever the visible set
+     changes under the reader (new queue, new search, new order). */
+  useEffect(() => {
+    if (!queue) return;
+    setViewportHeight(listRef.current?.clientHeight || QUEUE_FALLBACK_VIEWPORT);
+    setScrollTop(0);
+  }, [queue, deferredSearch, sortBy, sortOrder]);
+
+  const viewport = viewportHeight || QUEUE_FALLBACK_VIEWPORT;
+  const windowStart = Math.max(0, Math.floor(scrollTop / QUEUE_ROW_HEIGHT) - QUEUE_OVERSCAN);
+  const windowEnd = Math.min(rows.length, Math.ceil((scrollTop + viewport) / QUEUE_ROW_HEIGHT) + QUEUE_OVERSCAN);
+  const visibleRows = rows.slice(windowStart, windowEnd);
+  const topSpacer = windowStart * QUEUE_ROW_HEIGHT;
+  const bottomSpacer = Math.max(0, (rows.length - windowEnd) * QUEUE_ROW_HEIGHT);
 
   if (!queue) return null;
   const meta = QUEUE_TITLES[queue];
@@ -272,11 +308,18 @@ export const CaseQueueModal: React.FC<CaseQueueModalProps> = ({
             className="border-0"
           />
         ) : (
-          <ul className="divide-y divide-slate-100 max-h-[46vh] overflow-y-auto">
-            {rows.map((c) => {
+          <ul
+            ref={listRef}
+            onScroll={(event) => setScrollTop(event.currentTarget.scrollTop)}
+            className="divide-y divide-slate-100 max-h-[46vh] overflow-y-auto"
+            data-windowed="true"
+            aria-label={`${meta.title} rows`}
+          >
+            {topSpacer > 0 && <li aria-hidden="true" style={{ height: topSpacer }} />}
+            {visibleRows.map((c, index) => {
               const late = c.delivery_date ? daysDiff(c.delivery_date, today) : null;
               return (
-                <li key={c.id}>
+                <li key={c.id} data-index={windowStart + index}>
                   <button
                     type="button"
                     onClick={() => {
@@ -322,6 +365,7 @@ export const CaseQueueModal: React.FC<CaseQueueModalProps> = ({
                 </li>
               );
             })}
+            {bottomSpacer > 0 && <li aria-hidden="true" style={{ height: bottomSpacer }} />}
           </ul>
         )}
 

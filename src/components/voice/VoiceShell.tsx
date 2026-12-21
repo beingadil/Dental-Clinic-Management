@@ -140,6 +140,11 @@ export const VoiceShell: React.FC = () => {
   const turnTrace = useRef<string>('');
   /* 2–4 answers a tool offered instead of guessing; picking one is a new turn. */
   const [choices, setChoices] = useState<string[]>([]);
+  /* The session lock is LockScreen's state; it reaches this shell as a
+     same-document event. The sessionStorage flag is the reload-safe truth. */
+  const [sessionLocked, setSessionLocked] = useState<boolean>(() => {
+    try { return sessionStorage.getItem('dsw_locked') === '1'; } catch { return false; }
+  });
 
   const voiceEnabled = !!userPreferences?.voice_enabled;
   /* Key presence lives in the desktop backend; ask once and keep it in state so
@@ -164,11 +169,17 @@ export const VoiceShell: React.FC = () => {
       `submit()` so every gate (amber writes, typed-token destructive) still
       applies exactly as in push-to-talk. */
   const vadRef = useRef<{ stream: MediaStream; ctx: AudioContext; timer: number } | null>(null);
+  /* The clip the VAD is recording right now, so the lock (or close) can stop
+     the recorder itself, not just the microphone stream feeding it. */
+  const vadHandleRef = useRef<RecordingHandle | null>(null);
   /* Generation of the VAD session. stopAlwaysOn bumps it, so an in-flight poll
      from a replaced session sees a stale id and dies instead of re-arming a
      second 300 ms loop on the new vadRef. */
   const vadSession = useRef(0);
   const busyRef = useRef(busy); busyRef.current = busy;
+  /* Read inside async mic acquisition: the lock may arrive while getUserMedia
+     is still resolving, and that stream must not be armed afterwards. */
+  const sessionLockedRef = useRef(sessionLocked); sessionLockedRef.current = sessionLocked;
   /* Assigned lazily in startAlwaysOn: it runs from the effect, by which time
      `submit` below is initialized. */
   const submitRef = useRef<((raw?: string, origin?: SubmitOrigin) => Promise<void>) | null>(null);
@@ -184,6 +195,12 @@ export const VoiceShell: React.FC = () => {
       v.stream.getTracks().forEach((t) => t.stop());
       void v.ctx.close();
     }
+    /* A clip already being recorded is stopped too: killing the stream alone
+       leaves the recorder's promise open. The blob is discarded on purpose -
+       a capture cut by a lock is not something to transcribe or submit. */
+    const handle = vadHandleRef.current;
+    vadHandleRef.current = null;
+    if (handle) void handle.stop().catch(() => { /* discarded */ });
   };
 
   const startAlwaysOn = () => {
@@ -222,6 +239,15 @@ export const VoiceShell: React.FC = () => {
               setAnswer('Speak now — transcribing…');
               try {
                 handle = await recordClip();
+                if (session !== vadSession.current) {
+                  /* The lock (or close) arrived while the recorder was
+                     starting: release it instead of leaving it running. */
+                  const stale = handle;
+                  handle = null;
+                  void stale.stop().catch(() => { /* discarded */ });
+                  return;
+                }
+                vadHandleRef.current = handle;
               } catch {
                 recording = false;
                 setStatus('idle');
@@ -231,6 +257,7 @@ export const VoiceShell: React.FC = () => {
               recording = false;
               const done = handle;
               handle = null;
+              vadHandleRef.current = null;
               setStatus('idle');
               setAnswer('Listening (always-on)');
               void done?.stop()
@@ -273,6 +300,16 @@ export const VoiceShell: React.FC = () => {
     return isViewProtected(id, currentView) && !isModuleUnlocked(id);
   }, [currentView]);
 
+  /* Every patient name in context, fed to the TTS sink so a name that slips
+     through tool text is still masked before it is spoken (J-10). The
+     clinic-context snapshot is built from these same cases. */
+  const patientNamesForSpeech = useMemo(
+    () => [...new Set((cases || [])
+      .map((c) => String(c.patient_name || '').trim())
+      .filter((name) => name.length >= 2))],
+    [cases],
+  );
+
   const close = () => { stopAlwaysOn(); setOpen(false); setExpanded(false); setStatus('idle'); cancelSpeech(); recRef.current?.stop(); cloudStop.current?.(); cloudStop.current = null; };
 
   /* One line per exchange, kept for the console feed (and only there). */
@@ -284,7 +321,11 @@ export const VoiceShell: React.FC = () => {
   };
   const dropPendingTurns = () => setTurns((prev) => prev.filter((t) => !t.pending));
   const toggle = () => {
-    if (locked) { setStatus('locked'); setAnswer('This module is locked.'); return; }
+    if (locked || sessionLocked) {
+      setStatus('locked');
+      setAnswer(sessionLocked ? 'The session is locked.' : 'This module is locked.');
+      return;
+    }
     setOpen((v) => { const next = !v; if (next) setStatus('idle'); return next; });
   };
 
@@ -459,6 +500,9 @@ export const VoiceShell: React.FC = () => {
 
   const submit = async (raw?: string, origin: SubmitOrigin = 'typed') => {
     const text = (raw ?? query).trim();
+    /* A locked session is not listening: a transcript that finished after the
+       lock (or a stale recognizer callback) must not open an answer or a gate. */
+    if (sessionLockedRef.current) return;
     if (!text || busy || submitLatch.current) return;
     submitLatch.current = true;
     try {
@@ -658,6 +702,7 @@ export const VoiceShell: React.FC = () => {
         rate: userPreferences?.voice_tts_rate, voiceUri: userPreferences?.voice_tts_voice_uri,
         locale: userPreferences?.voice_locale || 'en-PK',
         allowClinicalDetail: !!userPreferences?.voice_read_clinical_detail,
+        patientNames: patientNamesForSpeech,
       });
     } catch {
       setStatus('error');
@@ -1499,7 +1544,7 @@ export const VoiceShell: React.FC = () => {
   };
 
   const listen = () => {
-    if (locked || busy) return;
+    if (locked || sessionLocked || busy) return;
     // Push-to-tap and Always-On are mutually exclusive — stop the poller
     // so the manual clip isn't appended to the still-open speech path.
     stopAlwaysOn();
@@ -1520,6 +1565,12 @@ export const VoiceShell: React.FC = () => {
           const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
           window.clearTimeout(startTimer);
           startTimer = null;
+          /* The lock may have arrived while the mic was being acquired:
+             release it instead of recording behind the lock screen. */
+          if (sessionLockedRef.current) {
+            stream.getTracks().forEach((t) => t.stop());
+            return;
+          }
           const mime = MediaRecorder.isTypeSupported('audio/webm;codecs=opus') ? 'audio/webm;codecs=opus' : 'audio/webm';
           const recorder = new MediaRecorder(stream, { mimeType: mime });
           const chunks: BlobPart[] = [];
@@ -1592,7 +1643,7 @@ export const VoiceShell: React.FC = () => {
     };
     window.addEventListener('keydown', onKey);
     return () => window.removeEventListener('keydown', onKey);
-  }, [voiceEnabled, user, open, locked]); // eslint-disable-line react-hooks/exhaustive-deps
+  }, [voiceEnabled, user, open, locked, sessionLocked]); // eslint-disable-line react-hooks/exhaustive-deps
 
   useEffect(() => { if (!voiceEnabled) cancelSpeech(); }, [voiceEnabled]);
   useEffect(() => {
@@ -1619,11 +1670,36 @@ export const VoiceShell: React.FC = () => {
     };
   }, [voiceEnabled]);
 
+  /* The session lock (LockScreen) reaches this shell as a same-document
+     event; the sessionStorage flag covers a reload while locked. */
+  useEffect(() => {
+    const onLock = (e: Event) => {
+      const detail = (e as CustomEvent<{ locked?: boolean }>).detail;
+      if (typeof detail?.locked === 'boolean') { setSessionLocked(detail.locked); return; }
+      try { setSessionLocked(sessionStorage.getItem('dsw_locked') === '1'); } catch { setSessionLocked(true); }
+    };
+    window.addEventListener('dsw-session-lock', onLock);
+    return () => window.removeEventListener('dsw-session-lock', onLock);
+  }, []);
+
+  /* A locked session has no live microphone or voice: stop the always-on
+     poller (and any clip it is recording), the push-to-talk recognizer, the
+     cloud recorder and any speech still reading an answer aloud. */
+  useEffect(() => {
+    if (!sessionLocked) return;
+    stopAlwaysOn();
+    recRef.current?.stop();
+    recRef.current = null;
+    cloudStop.current?.();
+    cloudStop.current = null;
+    cancelSpeech();
+  }, [sessionLocked]); // eslint-disable-line react-hooks/exhaustive-deps
+
   /* Always-on mode: armed while Always Listen is on and the orb is open. */
-  const alwaysOnActive = !!userPreferences?.voice_always_listen && !!cloudMic && !locked;
+  const alwaysOnActive = !!userPreferences?.voice_always_listen && !!cloudMic && !locked && !sessionLocked;
   /* Always-on mode: arm the VAD poller while the orb is open + toggle on. */
   useEffect(() => {
-    if (open && userPreferences?.voice_always_listen) {
+    if (open && userPreferences?.voice_always_listen && !sessionLocked) {
       if (cloudMic) startAlwaysOn();
       else {
         stopAlwaysOn();
@@ -1634,12 +1710,12 @@ export const VoiceShell: React.FC = () => {
       stopAlwaysOn();
     }
     return stopAlwaysOn;
-  }, [open, userPreferences?.voice_always_listen, cloudMic]); // eslint-disable-line react-hooks/exhaustive-deps
+  }, [open, userPreferences?.voice_always_listen, cloudMic, sessionLocked]); // eslint-disable-line react-hooks/exhaustive-deps
 
   /* A "listening" *speech capture* pulse beats faster; the always-on beat
      is steady — the visual says "already listening" vs "listening now". */
   const orbState: VoiceOrbState =
-    locked ? 'locked' : status === 'listening' ? 'listening' : alwaysOnActive ? 'always_on' : status === 'thinking' ? 'thinking' : 'idle';
+    locked || sessionLocked ? 'locked' : status === 'listening' ? 'listening' : alwaysOnActive ? 'always_on' : status === 'thinking' ? 'thinking' : 'idle';
   useEffect(() => { if (open) inputRef.current?.focus(); }, [open]);
 
   /* Console props: the current screen as a readable label, the redacted memory
@@ -1657,6 +1733,7 @@ export const VoiceShell: React.FC = () => {
     rate: userPreferences?.voice_tts_rate, voiceUri: userPreferences?.voice_tts_voice_uri,
     locale: userPreferences?.voice_locale || 'en-PK',
     allowClinicalDetail: !!userPreferences?.voice_read_clinical_detail,
+    patientNames: patientNamesForSpeech,
   });
 
   if (!voiceEnabled || !user || !online) return null;

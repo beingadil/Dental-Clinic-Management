@@ -530,19 +530,34 @@ export const CatalogView: React.FC = () => {
       return;
     }
     const doomed = pendingDelete?.blockingProducts ?? [];
+    let res: CategoryDeleteResult;
     try {
-      /* Permission-checked path FIRST. `deleteCaseType` throws when the caller
-         lacks catalog:edit, and only then would the category delete have run
-         against SQLite first and left DB and React state half-applied. If it
-         refuses, nothing has been touched yet. */
-      doomed.forEach((p) => deleteCaseType(p.id));
-      // Same deliberate, audited removal as a single material delete: the
-      // save would otherwise drop these overrides as an orphan cascade.
-      overrides.forEach((p) => deletePricingOverride(p.id));
-      categoryRepo.deleteWithCascade(deleteTargetId);
+      /* Repository FIRST. It is the authority on what actually gets destroyed:
+         `deleteWithCascade` refuses the last category before touching any row.
+         Removing the products from React state first meant a refusal still
+         emptied the UI while the category survived. */
+      res = categoryRepo.deleteWithCascade(deleteTargetId);
     } catch (err) {
       setCategoryError(err instanceof Error ? err.message : deniedTooltip);
       return;
+    }
+    if (!res.ok) {
+      // Nothing was destroyed. Keep the refusal on screen instead of
+      // discarding it, so the operator can see why and act on it.
+      setPendingDelete(res);
+      if (res.reason !== 'last_category') {
+        setCategoryError(`Could not delete “${target.name}”.`);
+      }
+      return;
+    }
+    try {
+      /* The rows are gone in SQLite now, so the React mirror follows in the
+         same turn. `deleteCaseType` re-checks permission and references; the
+         overrides go through their own audited delete. */
+      doomed.forEach((p) => deleteCaseType(p.id));
+      overrides.forEach((p) => deletePricingOverride(p.id));
+    } catch (err) {
+      setCategoryError(err instanceof Error ? err.message : deniedTooltip);
     }
     refreshCategories();
     setPendingDelete(null);

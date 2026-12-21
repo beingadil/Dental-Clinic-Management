@@ -35,6 +35,8 @@ export interface KpiMetrics {
   collected: number;
   outstanding: number;
   cases: number;
+  /** Invoices booked in the period (the denominator of "avg invoice"). */
+  invoiceCount: number;
   invoicedPrev: number;
   collectedPrev: number;
   outstandingPrev: number;
@@ -406,6 +408,7 @@ export function buildInsightsSnapshot(
 
   const kpi: KpiMetrics = {
     invoiced, collected, outstanding, cases: casesCount,
+    invoiceCount: kpiInvoices.length,
     invoicedPrev, collectedPrev, outstandingPrev, casesPrev: prevCases.length,
   };
 

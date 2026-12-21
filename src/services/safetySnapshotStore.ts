@@ -80,8 +80,10 @@ function epochUsable(recordEpoch: string | undefined): boolean {
  * locked session has no key to seal with, and a restore cannot meaningfully
  * run while locked, so that is an error rather than a plaintext fallback.
  */
-async function sealForStorage(bytes: Uint8Array, sealWith?: CryptoKey): Promise<Uint8Array> {
-  const dek = sealWith ?? currentDek();
+async function sealForStorage(bytes: Uint8Array, sealWith?: CryptoKey | null): Promise<Uint8Array> {
+  /* `null` means "store in the clear" (sealing is off); `undefined` means
+     "use the session key". They must not collapse into one another. */
+  const dek = sealWith === null ? null : sealWith ?? currentDek();
   if (!dek) {
     /* At-rest sealing off: the operator chose a plaintext database, so the
        safety copy is plaintext too. With sealing on, a locked session has no
@@ -207,7 +209,7 @@ export async function saveSafetySnapshot(
    * restore, so it must be sealed with the INCOMING key - the one the session
    * will hold when someone clicks Undo afterwards.
    */
-  sealWith?: CryptoKey,
+  sealWith?: CryptoKey | null,
 ): Promise<'indexeddb' | 'localstorage'> {
   // The sealed buffer is fresh, so sql.js reusing its WASM heap on the next
   // export() cannot mutate what we store.

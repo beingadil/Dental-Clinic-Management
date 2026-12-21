@@ -1,6 +1,7 @@
 import React, { useState, useMemo } from 'react';
 import { TransientBanner } from '../common/useTransient';
 import { getTodayStr } from '../../utils/dateUtils';
+import { sha256Hex } from '../../db/crypto';
 import { saveFile } from '../../lib/saveFile';
 import { useApp } from '../../context/AppContext';
 import { canManageSystem, deniedTooltip } from '../../services/permissions';
@@ -615,15 +616,10 @@ export const BackupTab: React.FC<{
         setBackupMessage({ type: 'error', text: 'No pre-restore copy is available to recover.' });
         return;
       }
-      try {
-        await saveSafetySnapshot(getDatabase().export(), {
-          takenAt: new Date().toISOString(),
-          schemaVersion: Number(getDatabase().scalar('SELECT MAX(version) FROM schema_migrations') ?? 0),
-        });
-      } catch {
-        /* best effort — the restore below still has its own copy available */
-      }
-      await applyRestoredBytes(
+      /* No pre-undo snapshot: writing the CURRENT state back over the stored
+         pre-restore copy destroys the very thing being recovered if the undo
+         then fails. The restored backup file is still on disk if needed. */
+      const outcome = await applyRestoredBytes(
         {
           manifest: {
             magic: 'DENTALBACKUP',
@@ -632,7 +628,9 @@ export const BackupTab: React.FC<{
             schema_version: snap.meta.schemaVersion,
             created_at: snap.meta.takenAt,
             table_counts: snap.meta.tableCounts ?? {},
-            db_checksum: '',
+            // The manifest is validated like any backup: an empty checksum is
+            // now refused, and ignoring that refusal lost the outgoing data.
+            db_checksum: 'sha256:' + (await sha256Hex(snap.data)),
             db_size_bytes: snap.data.length,
           },
           database_b64: bytesToBase64(snap.data),
@@ -644,6 +642,15 @@ export const BackupTab: React.FC<{
            strand the operator on the restore they are undoing. */
         { allowForeignKeyViolations: true },
       );
+      if (!outcome.ok) {
+        // eslint-disable-next-line no-console
+        console.error('[undo] refused', JSON.stringify(outcome));
+        setBackupMessage({
+          type: 'error',
+          text: `Could not recover the previous data (${outcome.reason ?? 'restore refused'}). The pre-restore copy is still available.`,
+        });
+        return;
+      }
       setUndoMeta(null);
       await clearSafetySnapshot();
       setBackupMessage({ type: 'success', text: 'Previous data recovered. Reloading…' });
@@ -651,6 +658,8 @@ export const BackupTab: React.FC<{
       // until the reload and must not get a chance to sync over the recovery.
       window.location.reload();
     } catch (err: any) {
+      // eslint-disable-next-line no-console
+      console.error('[undo] failed', err?.message || String(err));
       setBackupMessage({ type: 'error', text: `Could not recover the previous data: ${err?.message || 'unknown error'}` });
     } finally {
       setUndoBusy(false);

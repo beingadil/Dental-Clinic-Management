@@ -856,7 +856,7 @@ const tools: VoiceTool[] = [
   },
   {
     id: 'exportInvoicesCsv', description: 'Export the invoice list as a CSV file. No args.', risk: 'read',
-    run: (ctx) => {
+    run: async (ctx) => {
       if (ctx.user && !can(ctx.user, 'reports:export')) return { kind: 'read', text: 'Requires the "Export reports" permission.' };
       const rows: (string | number | null | undefined)[][] = [['Invoice #', 'Case #', 'Dental Clinic', 'Doctor', 'Material / Type', 'Final Amount (PKR)', 'Amount Paid (PKR)', 'Remaining (PKR)', 'Status', 'Due Date']];
       for (const inv of ctx.invoices || []) {
@@ -867,13 +867,16 @@ const tools: VoiceTool[] = [
         ]);
       }
       const stamp = new Date().toISOString().slice(0, 10);
-      downloadCSV(`Dental_Solutions_Invoices_${stamp}`, rows);
-      return { kind: 'read', text: `Exporting ${rows.length - 1} invoices to the downloads folder.` };
+      const outcome = await downloadCSV(`Dental_Solutions_Invoices_${stamp}`, rows);
+      if (outcome.status === 'error') {
+        return { kind: 'read', text: `Could not export the invoices: ${outcome.message}` };
+      }
+      return { kind: 'read', text: `Exported ${rows.length - 1} invoices to the downloads folder.` };
     },
   },
   {
     id: 'exportTransactionsCsv', description: 'Export the unified transaction register as CSV. No args.', risk: 'read',
-    run: (ctx) => {
+    run: async (ctx) => {
       if (ctx.user && !can(ctx.user, 'reports:export')) return { kind: 'read', text: 'Requires the "Export reports" permission.' };
       const register = buildUnifiedTransactions({
         allPayments: collectAllPayments(ctx.invoices || []),
@@ -883,8 +886,11 @@ const tools: VoiceTool[] = [
       });
       const rows = transactionCsvRows(register);
       const stamp = new Date().toISOString().slice(0, 10);
-      downloadCSV(`Dental_Solutions_Transactions_${stamp}`, rows);
-      return { kind: 'read', text: `Exporting ${rows.length - 1} transactions to the downloads folder.` };
+      const outcome = await downloadCSV(`Dental_Solutions_Transactions_${stamp}`, rows);
+      if (outcome.status === 'error') {
+        return { kind: 'read', text: `Could not export the transactions: ${outcome.message}` };
+      }
+      return { kind: 'read', text: `Exported ${rows.length - 1} transactions to the downloads folder.` };
     },
   },
   {

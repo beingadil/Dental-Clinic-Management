@@ -65,7 +65,14 @@ async function signInIfAsked(page: Page) {
     await page.fill('#login-password', 'password123');
     await page.click('button:has-text("Sign in")');
   }
-  await expect(page.locator('[data-purpose="dashboard-greeting"]')).toBeVisible({ timeout: 30000 });
+  /* The app restores the last view the session had open; a restore started
+     from Settings reloads on Settings. Go to the dashboard before asserting
+     its greeting. */
+  const greeting = page.locator('[data-purpose="dashboard-greeting"]');
+  if (!(await greeting.isVisible().catch(() => false))) {
+    await page.getByRole('button', { name: 'Dashboard' }).click().catch(() => {});
+  }
+  await expect(greeting).toBeVisible({ timeout: 30000 });
 }
 
 async function createClinic(page: Page, name: string) {

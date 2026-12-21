@@ -8,7 +8,7 @@
  * a screen-reader cursor could still read the shell underneath.
  */
 import { describe, it, expect, afterEach, beforeEach, vi } from 'vitest';
-import { render, screen, cleanup, fireEvent } from '@testing-library/react';
+import { render, screen, cleanup, fireEvent, waitFor } from '@testing-library/react';
 
 const { MOCK } = vi.hoisted(() => ({
   MOCK: {
@@ -37,6 +37,8 @@ vi.mock('../../src/db/atRestSession', () => ({
 
 import { LockScreen } from '../../src/components/common/LockScreen';
 import { GlobalToast } from '../../src/components/common/GlobalToast';
+import { auditRepo, usersRepo } from '../../src/db/repos';
+import { unlockAtRest } from '../../src/db/atRestSession';
 
 /** The shell the lock covers: a focusable app behind it and a toast above it. */
 const Shell = () => (
@@ -62,6 +64,7 @@ afterEach(() => {
   cleanup();
   sessionStorage.clear();
   localStorage.clear();
+  vi.clearAllMocks();
 });
 
 describe('LockScreen (SHELL-02)', () => {
@@ -149,5 +152,42 @@ describe('LockScreen (SHELL-02)', () => {
 
     expect(screen.queryByRole('dialog')).toBeNull();
     expect(document.getElementById('root')!.hasAttribute('inert')).toBe(false);
+  });
+
+  it('refuses to unlock a disabled account, even with the right password', async () => {
+    // is_active = 0: the login path already refuses this row; the lock must too,
+    // or a disable would only bite on the next sign-in, not on this session.
+    vi.mocked(usersRepo.byId).mockReturnValueOnce({
+      id: 'u1', password_hash: 'hash', is_active: 0,
+    } as ReturnType<typeof usersRepo.byId>);
+
+    render(<Shell />);
+    fireEvent.change(screen.getByPlaceholderText('Your password'), {
+      target: { value: 'secret-pass' },
+    });
+    fireEvent.click(screen.getByRole('button', { name: 'Unlock' }));
+
+    expect(await screen.findByText(/account is disabled/i)).toBeTruthy();
+    // Still locked: the overlay is up and the session flag was not cleared.
+    expect(screen.getByRole('dialog')).toBeTruthy();
+    expect(sessionStorage.getItem('dsw_locked')).toBe('1');
+    // The database key was never asked for.
+    expect(unlockAtRest).not.toHaveBeenCalled();
+    // The refusal is audited like a failed unlock.
+    expect(auditRepo.log).toHaveBeenCalledWith(
+      expect.objectContaining({ action: 'auth.lock.failed', reason: 'inactive_account' }),
+    );
+  });
+
+  it('still unlocks an active account with the right password', async () => {
+    render(<Shell />);
+    fireEvent.change(screen.getByPlaceholderText('Your password'), {
+      target: { value: 'secret-pass' },
+    });
+    fireEvent.click(screen.getByRole('button', { name: 'Unlock' }));
+
+    await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull());
+    expect(sessionStorage.getItem('dsw_locked')).toBeNull();
+    expect(unlockAtRest).toHaveBeenCalledWith('ada', 'secret-pass');
   });
 });

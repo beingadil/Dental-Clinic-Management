@@ -1,15 +1,11 @@
-import React, { useCallback, useEffect, useRef, useState } from 'react';
+import React, { Suspense, lazy, useCallback, useEffect, useRef, useState } from 'react';
 import { StrictMode } from 'react';
 import { createRoot } from 'react-dom/client';
-import App from './App';
 import './index.css';
 import './components/print/printStyles.css';
 import { initializeDatabase, initEngineFromBytes } from './db';
 import { flushNow, isDesktop, persistEngineNow, registerCloseTask, wasLastSnapshotEncrypted } from './db/persistence';
 import { isAtRestEnabled } from './db/atRestPolicy';
-import { initBackupScheduler } from './services/backupScheduler';
-import { loadCloudBackupConfig, uploadBackupNow } from './services/cloudBackup';
-import { loadExpenses, materializeRecurring } from './services/expenseDomain';
 import { applyStoredTheme } from './theme/theme';
 import { LockedSignIn, type LockedUnlockResult } from './components/auth/LockedSignIn';
 import { lockAtRest, unlockAtRest } from './db/atRestSession';
@@ -40,6 +36,21 @@ applyStoredTheme();
 // '/' for the default build and the desktop shell, so nothing changes there.
 const WASM_URL = `${import.meta.env.BASE_URL}vendor/sql-wasm.wasm`;
 
+/**
+ * The application shell is its own chunk, fetched while the database opens.
+ *
+ * Boot paints a splash before any data can be read, but a static `import App`
+ * meant the browser had to parse and evaluate the whole shell - every view
+ * module's shared services, the shell components, the context - before that
+ * splash could paint. `import()` starts the fetch immediately, React only
+ * evaluates the shell when <App /> actually renders (after the database is
+ * ready), and the splash paints from the small entry chunk in the meantime.
+ * The prefetched promise is reused, so the ready transition never waits for a
+ * second round trip.
+ */
+const appShell = import('./App');
+const App = lazy(() => appShell);
+
 // Global uncaught error & promise rejection safety guards
 if (typeof window !== 'undefined') {
   window.addEventListener('unhandledrejection', (event) => snapshotSafe(event));
@@ -58,7 +69,10 @@ function snapshotSafe(event: any): void {
 // Desktop close path: after the final database flush, upload the sealed
 // backup when the operator enabled cloud auto-upload. Runs bounded and
 // failure-tolerant inside the close handler - it can never block closing.
+// The module is imported here rather than at boot: nothing else on the shell
+// path needs it, so it stays out of the first-paint chunk.
 registerCloseTask(async () => {
+  const { loadCloudBackupConfig, uploadBackupNow } = await import('./services/cloudBackup');
   if (loadCloudBackupConfig().autoUpload) {
     await uploadBackupNow('close');
   }
@@ -260,6 +274,15 @@ registerCloseTask(async () => {
   } catch { /* storage unavailable - nothing to clear */ }
 });
 
+/** The one startup screen: database opening, or the shell chunk evaluating. */
+const BootSplash: React.FC = () => (
+  <div className="h-screen w-screen flex flex-col items-center justify-center bg-slate-50 gap-4">
+    <div className="w-10 h-10 border-4 border-indigo-200 border-t-indigo-600 rounded-full animate-spin" />
+    <div className="text-slate-600 font-medium">Initializing local database…</div>
+    <div className="text-ink-muted text-sm">All data stays on this computer</div>
+  </div>
+);
+
 const Boot: React.FC = () => {
   /**
    * 'locked' is the state of a sealed database with no key in memory: the file
@@ -278,21 +301,37 @@ const Boot: React.FC = () => {
        initBackupScheduler: boot hook, not a Settings side effect - the daily
        rotation used to start only when someone opened Settings → Backup.
        materializeRecurring: a rent row that only exists after someone looks
-       at the Expenses screen is missing from every report until then. */
+       at the Expenses screen is missing from every report until then.
+
+       Both modules are imported at idle instead of at boot: they are needed
+       seconds after startup (or on close), so evaluating them must not sit in
+       the first-paint chunk. */
     const idle = (task: () => void) => {
       const ric = (globalThis as { requestIdleCallback?: (cb: () => void, opts?: { timeout: number }) => number }).requestIdleCallback;
       if (typeof ric === 'function') ric(task, { timeout: 4000 });
       else setTimeout(task, 1500);
     };
     idle(() => {
-      initBackupScheduler();
-      try {
-        materializeRecurring(loadExpenses());
-      } catch (e) {
-        // A failed repeat must never block the app from starting.
-        // eslint-disable-next-line no-console
-        console.warn('[expenses] recurring materialisation failed', e);
-      }
+      void import('./services/backupScheduler')
+        .then(({ initBackupScheduler }) => initBackupScheduler())
+        .catch((e) => {
+          // eslint-disable-next-line no-console
+          console.warn('[backup] scheduler failed to start', e);
+        });
+      void import('./services/expenseDomain')
+        .then(({ loadExpenses, materializeRecurring }) => {
+          try {
+            materializeRecurring(loadExpenses());
+          } catch (e) {
+            // A failed repeat must never block the app from starting.
+            // eslint-disable-next-line no-console
+            console.warn('[expenses] recurring materialisation failed', e);
+          }
+        })
+        .catch((e) => {
+          // eslint-disable-next-line no-console
+          console.warn('[expenses] recurring materialisation failed', e);
+        });
     });
   }, []);
 
@@ -364,13 +403,7 @@ const Boot: React.FC = () => {
   };
 
   if (status === 'booting') {
-    return (
-      <div className="h-screen w-screen flex flex-col items-center justify-center bg-slate-50 gap-4">
-        <div className="w-10 h-10 border-4 border-indigo-200 border-t-indigo-600 rounded-full animate-spin" />
-        <div className="text-slate-600 font-medium">Initializing local database…</div>
-        <div className="text-ink-muted text-sm">All data stays on this computer</div>
-      </div>
-    );
+    return <BootSplash />;
   }
 
   if (status === 'locked') {
@@ -381,7 +414,14 @@ const Boot: React.FC = () => {
     return <BootFailureScreen error={error} />;
   }
 
-  return <App />;
+  /* The shell is a lazy chunk: the splash is the gap while it evaluates.
+     It is already being fetched since module load, so this is a paint, not a
+     network wait. */
+  return (
+    <Suspense fallback={<BootSplash />}>
+      <App />
+    </Suspense>
+  );
 };
 
 createRoot(document.getElementById('root')!).render(

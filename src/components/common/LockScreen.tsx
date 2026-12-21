@@ -36,6 +36,22 @@ const writeLockFlag = (locked: boolean): void => {
 };
 
 /**
+ * Same-document lock signal. The lock lives in this component, but the
+ * microphone lives in VoiceShell, a sibling in the same window: it needs to
+ * hear the lock engage (and lift) to stop always-on listening, push-to-talk
+ * capture and speech. The sessionStorage flag stays the reload-safe truth;
+ * the event is only the live hint.
+ */
+const announceLock = (locked: boolean): void => {
+  writeLockFlag(locked);
+  try {
+    window.dispatchEvent(new CustomEvent('dsw-session-lock', { detail: { locked } }));
+  } catch {
+    /* the flag already carries it */
+  }
+};
+
+/**
  * Unlock failures follow the same doubling policy as login (see
  * loginBackoff). Kept module-level so remounting the overlay cannot reset the
  * penalty, and keyed by user so one operator's failures never lock another out.
@@ -102,7 +118,7 @@ export const LockScreen: React.FC = () => {
         // the database is unreadable until this user's password returns it.
         lockAtRest();
         setLocked(true);
-        writeLockFlag(true);
+        announceLock(true);
       }, IDLE_MS);
     };
     const events = ['mousemove', 'mousedown', 'keydown', 'touchstart', 'scroll', 'wheel'];
@@ -119,8 +135,11 @@ export const LockScreen: React.FC = () => {
   // acts once a user exists, so the boot frame where `user` is still null
   // cannot erase a lock that a reload is supposed to restore.
   useEffect(() => {
-    if (user && !readLockFlag()) setLocked(false);
-  }, [user]);
+    if (user && locked && !readLockFlag()) {
+      setLocked(false);
+      announceLock(false);
+    }
+  }, [user, locked]);
 
   // Reset the form whenever the lock engages.
   useEffect(() => {
@@ -157,6 +176,25 @@ export const LockScreen: React.FC = () => {
     setError(null);
     try {
       const row = usersRepo.byId(user.id);
+      /* A disabled account must not get past the lock. Login already refuses
+         this row, but the session behind the overlay would otherwise outlive
+         the disable until the next sign-in. Checked before the password so the
+         operator is told why, and no backoff is charged: this is a policy
+         refusal, not a guess. */
+      if (row && !row.is_active) {
+        setError('This account is disabled. Ask an administrator to re-enable it.');
+        try {
+          auditRepo.log({
+            actor: user.name,
+            action: 'auth.lock.failed',
+            entity_type: 'user',
+            entity_id: user.id,
+            entity_ref: user.username,
+            reason: 'inactive_account',
+          });
+        } catch { /* audit is best-effort */ }
+        return;
+      }
       if (!row || !(await verifyPassword(password, row.password_hash))) {
         const lockedMs = recordAttempt(unlockBackoff, `lock:${user.id}`, false);
         setBlockedUntil(Date.now() + lockedMs);
@@ -201,7 +239,7 @@ export const LockScreen: React.FC = () => {
       recordAttempt(unlockBackoff, `lock:${user.id}`, true);
       setBlockedUntil(0);
       setLocked(false);
-      writeLockFlag(false);
+      announceLock(false);
       setPassword('');
     } finally {
       setChecking(false);

@@ -1,4 +1,4 @@
-import React, { createContext, useContext, useState, useEffect, useMemo, useRef, useCallback } from 'react';
+import React, { createContext, useContext, useState, useEffect, useMemo, useRef, useCallback, useLayoutEffect } from 'react';
 import { backoffStore } from './hooks/loginBackoff';
 import { sha256Hex } from '../db/crypto';
 import { lockAtRest } from '../db/atRestSession';
@@ -437,6 +437,132 @@ interface AppContextType {
 
 const AppContext = createContext<AppContextType | undefined>(undefined);
 
+/* ─── Context slices ──────────────────────────────────────────────────────────
+ *
+ * One provider used to publish ONE value object holding every collection and
+ * ~90 handlers. Memoizing that object helped only until any single field moved:
+ * a toast, a search keystroke or a case edit handed every consumer a brand-new
+ * object, so the whole shell re-rendered. The value is now published as five
+ * independent slices, each with its own memo, so a consumer subscribes to the
+ * part it reads:
+ *
+ *   auth    - signed-in user, users, roles, at-rest migration notice
+ *   data    - scoped collections, derived metrics and read-only selectors
+ *   actions - command functions (kept stable, see useStableCommands)
+ *   ui      - current view, sidebar, search text, selected case
+ *   toast   - the transient toast
+ *
+ * `useApp()` still returns the whole surface and still re-renders on anything
+ * (compatibility); new consumers should use the slice hooks. Granularity is per
+ * context: a component reading only `useAppToast()` does not re-render when a
+ * case changes, while a `useApp()` consumer still re-renders on any slice.
+ */
+
+type AppAuthSlice = Pick<
+  AppContextType,
+  | 'user' | 'signingIn' | 'users' | 'atRestMigration' | 'acknowledgeAtRestMigration' | 'roles'
+>;
+
+type AppDataSlice = Pick<
+  AppContextType,
+  | 'cases' | 'labs' | 'caseTypes' | 'invoices' | 'notifications' | 'templates'
+  | 'labContacts' | 'labAddresses' | 'pricingOverrides' | 'labReviews' | 'doctorPreferences'
+  | 'userPreferences' | 'integrityReport' | 'caseAttachments' | 'qcInspections'
+  | 'getQcState' | 'getQcMetrics' | 'caseNotes' | 'brandingSettings' | 'savedVouchers'
+  | 'advancePayments' | 'accountAdjustments' | 'journalEntries' | 'auditEvents'
+  | 'reconciliationItems' | 'unreadCount' | 'overdueCount' | 'allPayments'
+  | 'getLabFinancialSummary' | 'getLedgerEntries' | 'getDoctorPreferredLab'
+  | 'labDeletionImpact' | 'todayStr'
+>;
+
+type AppActionsSlice = Pick<
+  AppContextType,
+  | 'login' | 'logout' | 'addUser' | 'updateUser' | 'deleteUser' | 'changePassword'
+  | 'setUserClinicScope' | 'setUserPermissions' | 'addRole' | 'updateRole' | 'deleteRole'
+  | 'createInitialAdmin' | 'runIntegritySelfCheck' | 'recordQcCase'
+  | 'reconcileItemV2' | 'flagReconciliationExceptionV2' | 'updateBrandingSettings'
+  | 'getBackupData' | 'wipeAllData' | 'addCase' | 'updateCase' | 'deleteCase'
+  | 'archiveCase' | 'restoreCase' | 'deleteCasePermanently' | 'addCaseNote' | 'editCaseNote'
+  | 'deleteCaseNote' | 'addCaseAttachment' | 'deleteCaseAttachment' | 'saveAsTemplate'
+  | 'deleteTemplate' | 'addLab' | 'updateLab' | 'deleteLab' | 'reassignLabRecords'
+  | 'addLabContact' | 'deleteLabContact' | 'addLabAddress' | 'deleteLabAddress'
+  | 'addPricingOverride' | 'deletePricingOverride' | 'setDoctorPreferredLab'
+  | 'addCaseType' | 'updateCaseType' | 'deleteCaseType' | 'bulkMarkPaid' | 'deleteInvoice'
+  | 'recordAccountAdjustment' | 'deleteAccountAdjustment' | 'updateAccountAdjustment'
+  | 'renumberLegacyAdjustmentNumbers' | 'recordTransactionV2' | 'recordAdvanceDepositV2'
+  | 'applyAdvanceCreditV2' | 'applyCreditNoteToInvoiceV2' | 'updateAdvancePaymentV2'
+  | 'issueCreditNoteV2' | 'deletePaymentV2' | 'updatePaymentAmountV2' | 'updatePaymentV2'
+  | 'saveVoucherToSystem' | 'deleteSavedVoucher' | 'markNotificationRead'
+  | 'markNotificationUnread' | 'markAllNotificationsRead' | 'clearReadNotifications'
+  | 'clearAllNotifications' | 'archiveNotification' | 'restoreNotification'
+  | 'deleteNotification' | 'addNotification' | 'updateUserPreferences'
+>;
+
+type AppUiSlice = Pick<
+  AppContextType,
+  | 'currentView' | 'setCurrentView' | 'sidebarOpen' | 'setSidebarOpen' | 'searchTerm'
+  | 'setSearchTerm' | 'selectedCaseForModal' | 'setSelectedCaseForModal'
+>;
+
+type AppToastSlice = Pick<AppContextType, 'toast' | 'showToast' | 'hideToast'>;
+
+const AppAuthContext = createContext<AppAuthSlice | undefined>(undefined);
+const AppDataContext = createContext<AppDataSlice | undefined>(undefined);
+const AppActionsContext = createContext<AppActionsSlice | undefined>(undefined);
+const AppUiContext = createContext<AppUiSlice | undefined>(undefined);
+const AppToastContext = createContext<AppToastSlice | undefined>(undefined);
+
+const sliceHook = <T,>(ctx: React.Context<T | undefined>, name: string) => (): T => {
+  const value = useContext(ctx);
+  if (value === undefined) throw new Error(`${name} must be used within an AppProvider`);
+  return value;
+};
+
+/** Subscribe to the collections/metrics/selectors slice only. */
+
+export const useAppData = sliceHook(AppDataContext, 'useAppData');
+/** Subscribe to the signed-in user, users and roles slice only. */
+export const useAppAuth = sliceHook(AppAuthContext, 'useAppAuth');
+/** Subscribe to the command functions slice only (its identity is stable). */
+export const useAppActions = sliceHook(AppActionsContext, 'useAppActions');
+/** Subscribe to navigation/sidebar/search/selected-case state only. */
+export const useAppUi = sliceHook(AppUiContext, 'useAppUi');
+/** Subscribe to the transient toast only. */
+export const useAppToast = sliceHook(AppToastContext, 'useAppToast');
+
+type AnyCommand = (...args: any[]) => any;
+
+/**
+ * A facade over command functions whose identities are kept stable for the
+ * lifetime of the provider.
+ *
+ * Every domain hook (`useAuthDomain`, `useTransactionCommands`, …) returns
+ * fresh closures on each render. A context carrying them changes identity on
+ * every render, which re-renders every consumer even when nothing they read
+ * changed. Each facade function forwards to the LATEST COMMITTED implementation
+ * (the ref is written in a layout effect, never during render), so it can never
+ * run code from an uncommitted tree.
+ *
+ * Only commands belong here. Selectors (getQcState, getLedgerEntries, …) run
+ * during render and must read the current render's state, so they stay real
+ * closures in the data slice.
+ */
+function useStableCommands<T extends Record<string, AnyCommand>>(live: T): T {
+  const liveRef = useRef(live);
+  useLayoutEffect(() => {
+    liveRef.current = live;
+  });
+  const facadeRef = useRef<T | null>(null);
+  if (!facadeRef.current) {
+    const facade: Record<string, AnyCommand> = {};
+    for (const key of Object.keys(live)) {
+      facade[key] = (...args: unknown[]) => liveRef.current[key](...args);
+    }
+    facadeRef.current = facade as T;
+  }
+  return facadeRef.current;
+}
+
 /**
  * Hex token from the platform CSPRNG. The Math.random fallback only ever runs on
  * a runtime that exposes no WebCrypto at all (neither is acceptable for tokens,
@@ -654,6 +780,59 @@ export function buildClinicScope(input: ClinicScopeInput): ClinicScopeResult {
     auditEvents,
     reconciliationItems,
   };
+}
+
+/**
+ * Structural sharing for the scoped view.
+ *
+ * `buildClinicScope` re-filters every collection whenever ONE input changes, so
+ * a case edit handed consumers brand-new invoice, lab, payment and journal
+ * arrays. Every downstream `useMemo` keyed on those arrays re-ran for content
+ * that had not changed. Reuse the previous array whenever the items are the
+ * same objects in the same order.
+ */
+function sameItems<T>(before: T[], after: T[]): boolean {
+  if (before.length !== after.length) return false;
+  for (let i = 0; i < after.length; i += 1) if (before[i] !== after[i]) return false;
+  return true;
+}
+
+function reuseArray<T>(before: T[] | undefined, after: T[]): T[] {
+  return before && sameItems(before, after) ? before : after;
+}
+
+function reuseRecord<T>(before: Record<string, T[]> | undefined, after: Record<string, T[]>): Record<string, T[]> {
+  if (!before) return after;
+  const beforeKeys = Object.keys(before);
+  const afterKeys = Object.keys(after);
+  if (beforeKeys.length !== afterKeys.length) return after;
+  for (const key of afterKeys) {
+    const previous = before[key];
+    if (!previous || (previous !== after[key] && !sameItems(previous, after[key]))) return after;
+  }
+  return before;
+}
+
+function stabilizeClinicScope(previous: ClinicScopeResult | null, next: ClinicScopeResult): ClinicScopeResult {
+  if (!previous) return next;
+  const stable: ClinicScopeResult = {
+    labs: reuseArray(previous.labs, next.labs),
+    invoices: reuseArray(previous.invoices, next.invoices),
+    advancePayments: reuseArray(previous.advancePayments, next.advancePayments),
+    accountAdjustments: reuseArray(previous.accountAdjustments, next.accountAdjustments),
+    cases: reuseArray(previous.cases, next.cases),
+    allPayments: reuseArray(previous.allPayments, next.allPayments),
+    caseNotes: reuseRecord(previous.caseNotes, next.caseNotes),
+    caseAttachments: reuseRecord(previous.caseAttachments, next.caseAttachments),
+    qcInspections: reuseArray(previous.qcInspections, next.qcInspections),
+    savedVouchers: reuseArray(previous.savedVouchers, next.savedVouchers),
+    journalEntries: reuseArray(previous.journalEntries, next.journalEntries),
+    auditEvents: reuseArray(previous.auditEvents, next.auditEvents),
+    reconciliationItems: reuseArray(previous.reconciliationItems, next.reconciliationItems),
+  };
+  const unchanged = (Object.keys(stable) as (keyof ClinicScopeResult)[])
+    .every((key) => stable[key] === previous[key]);
+  return unchanged ? previous : stable;
 }
 
 /**
@@ -1797,38 +1976,43 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
 
     const nowStr = getNowStamp();
 
+    /* Everything the updater needs is computed HERE, from the committed
+       state, and every side effect runs once AFTER it. React may invoke an
+       updater more than once for the same dispatch (StrictMode does it on
+       purpose; concurrent rendering can replay it), so a notification or
+       workflow trigger inside it fires twice - and the second notification
+       cannot be deduped because the id is minted inside the replay. */
+    const targetCase = cases.find((c) => c.id === id);
+    const statusChanged = !!targetCase && updates.status !== undefined && updates.status !== targetCase.status;
+    const historyEntry = statusChanged
+      ? {
+          id: genId('h'),
+          case_id: id,
+          status: updates.status!,
+          notes: note || `Status changed from ${targetCase!.status} to ${updates.status}`,
+          timestamp: nowStr,
+          updated_by: user ? user.name : 'System'
+        }
+      : null;
+
     setCases((prev) =>
       prev.map((c) => {
         if (c.id !== id) return c;
-
-        const updatedHistory = [...c.history];
-        if (updates.status && updates.status !== c.status) {
-          updatedHistory.push({
-            id: genId('h'),
-            case_id: id,
-            status: updates.status,
-            notes: note || `Status changed from ${c.status} to ${updates.status}`,
-            timestamp: nowStr,
-            updated_by: user ? user.name : 'System'
-          });
-
-          // Trigger status change notification
-          if (updates.status === 'ready' || updates.status === 'delivered') {
-            pushNotifications(buildStatusChangeNotification({ id: genId('notif'), case: c, status: updates.status, at: nowStr }));
-          }
-        }
-
-        const updatedCase = {
+        return {
           ...c,
           ...updates,
           updated_at: nowStr,
-          history: updatedHistory
+          history: historyEntry ? [...c.history, historyEntry] : [...c.history]
         };
-
-        triggerAgentWorkflow('CASE_UPDATED', { case_id: id, updates });
-        return updatedCase;
       })
     );
+
+    if (statusChanged && (updates.status === 'ready' || updates.status === 'delivered')) {
+      pushNotifications(buildStatusChangeNotification({ id: genId('notif'), case: targetCase!, status: updates.status!, at: nowStr }));
+    }
+    if (targetCase) {
+      triggerAgentWorkflow('CASE_UPDATED', { case_id: id, updates });
+    }
 
     /* The invoice carries a COPY of the case's procedure so the billing
        document can be read without the case. That copy was written once at
@@ -2215,7 +2399,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   const archiveCase = useCallback((id: string) => {
     /* Archiving is a case write: a read-only role must not reach it through
        any caller (the button is the second layer, not the enforcement). */
-    if (user && !can(user, 'case:edit')) {
+    if (!hasAuthority(user, 'case:edit')) {
       showToast(deniedTooltip, 'error');
       return;
     }
@@ -2228,7 +2412,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   }, [cases, setCases, showToast, user]);
 
   const restoreCase = useCallback((id: string) => {
-    if (user && !can(user, 'case:edit')) {
+    if (!hasAuthority(user, 'case:edit')) {
       showToast(deniedTooltip, 'error');
       return;
     }
@@ -2288,7 +2472,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   }, [cases, caseNotes, caseAttachments, qcInspections, user, genId, setCases, setNotifications, setQcInspections, setCaseNotes, setCaseAttachments, setAuditEvents, showToast]);
 
   const addCaseNote = useCallback((caseId: string, noteText: string, author: string) => {
-    if (user && !can(user, 'case:edit')) {
+    if (!hasAuthority(user, 'case:edit')) {
       showToast(deniedTooltip, 'error');
       return;
     }
@@ -2308,7 +2492,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   }, [genId, triggerAgentWorkflow, user, setCaseNotes, showToast]);
 
   const editCaseNote = useCallback((caseId: string, noteId: string, noteText: string) => {
-    if (user && !can(user, 'case:edit')) {
+    if (!hasAuthority(user, 'case:edit')) {
       showToast(deniedTooltip, 'error');
       return;
     }
@@ -2320,18 +2504,37 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   }, [setCaseNotes, showToast, user]);
 
   const deleteCaseNote = useCallback((caseId: string, noteId: string) => {
-    if (user && !can(user, 'case:edit')) {
+    if (!hasAuthority(user, 'case:edit')) {
       showToast(deniedTooltip, 'error');
       return;
     }
+    const targetCase = cases.find((c) => c.id === caseId);
+    const removed = (caseNotes[caseId] || []).find((n) => n.id === noteId);
     setCaseNotes((prev) => ({
       ...prev,
       [caseId]: (prev[caseId] || []).filter((n) => n.id !== noteId)
     }));
-  }, [setCaseNotes, showToast, user]);
+    /* The removed note is clinical data that no longer exists anywhere: the
+       audit row is the only trace of what it said and who wrote it. */
+    if (removed) {
+      const text = removed.note_text || '';
+      const excerpt = text.length > 80 ? `${text.slice(0, 80)}…` : text;
+      setAuditEvents((prev) => [{
+        id: genId('aud'),
+        timestamp: getNowStamp(),
+        actor: user ? user.name : 'System',
+        action: 'CASE_NOTE_DELETED',
+        entity_type: 'case',
+        entity_id: caseId,
+        entity_ref: targetCase?.case_number || caseId,
+        old_state: { note_id: removed.id, note_text: text, author: removed.author, created_at: removed.created_at },
+        notes: `Deleted note by ${removed.author}: "${excerpt}"`,
+      }, ...prev]);
+    }
+  }, [cases, caseNotes, genId, setAuditEvents, setCaseNotes, showToast, user]);
 
   const addCaseAttachment = useCallback((caseId: string, fileData: Omit<CaseAttachment, 'id' | 'case_id' | 'uploaded_at'>) => {
-    if (user && !can(user, 'case:edit')) {
+    if (!hasAuthority(user, 'case:edit')) {
       showToast(deniedTooltip, 'error');
       return;
     }
@@ -2354,10 +2557,12 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   }, [triggerAgentWorkflow, setCaseAttachments, showToast, user]);
 
   const deleteCaseAttachment = useCallback((caseId: string, attachmentId: string) => {
-    if (user && !can(user, 'case:edit')) {
+    if (!hasAuthority(user, 'case:edit')) {
       showToast(deniedTooltip, 'error');
       return;
     }
+    const targetCase = cases.find((c) => c.id === caseId);
+    const removed = (caseAttachments[caseId] || []).find((a) => a.id === attachmentId);
     setCaseAttachments((prev) => {
       const currentMap = prev || {};
       const listForCase = currentMap[caseId] || [];
@@ -2366,7 +2571,29 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         [caseId]: listForCase.filter((a) => a.id !== attachmentId)
       };
     });
-  }, [setCaseAttachments, showToast, user]);
+    /* Same rule as a note: name the file that was removed, or the deletion is
+       invisible in the audit trail. */
+    if (removed) {
+      const size = removed.file_size ? `, ${removed.file_size}` : '';
+      setAuditEvents((prev) => [{
+        id: genId('aud'),
+        timestamp: getNowStamp(),
+        actor: user ? user.name : 'System',
+        action: 'CASE_ATTACHMENT_DELETED',
+        entity_type: 'case',
+        entity_id: caseId,
+        entity_ref: targetCase?.case_number || caseId,
+        old_state: {
+          attachment_id: removed.id,
+          filename: removed.filename,
+          file_type: removed.file_type,
+          file_size: removed.file_size,
+          uploaded_at: removed.uploaded_at,
+        },
+        notes: `Deleted attachment ${removed.filename} (${removed.file_type}${size})`,
+      }, ...prev]);
+    }
+  }, [caseAttachments, cases, genId, setAuditEvents, setCaseAttachments, showToast, user]);
 
   // Templates CRUD
   const saveAsTemplate = useCallback((templateName: string, caseData: DentalCase, description?: string) => {
@@ -2437,20 +2664,30 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     }));
   }, [user, setLabs]);
 
-  /**
- * Reads the same collections the cascade will read, so the warning the operator
- * sees cannot drift from what actually happens.
- */
-const labDeletionImpact = (id: string): LabDeletionImpact =>
-  buildLabDeletionImpact(labDeletionCollections(), id);
+  /** The collections the cascade reads, gathered once per call. */
+  const labDeletionCollections = useCallback(() => ({
+    labs, cases, invoices, advancePayments, accountAdjustments, journalEntries,
+    labContacts, labAddresses, pricingOverrides, labReviews, doctorPreferences,
+    qcInspections, caseNotes, caseAttachments, notifications, savedVouchers,
+    reconciliationItems,
+  }), [
+    labs, cases, invoices, advancePayments, accountAdjustments, journalEntries,
+    labContacts, labAddresses, pricingOverrides, labReviews, doctorPreferences,
+    qcInspections, caseNotes, caseAttachments, notifications, savedVouchers,
+    reconciliationItems,
+  ]);
 
-/** The collections the cascade reads, gathered once per call. */
-const labDeletionCollections = () => ({
-  labs, cases, invoices, advancePayments, accountAdjustments, journalEntries,
-  labContacts, labAddresses, pricingOverrides, labReviews, doctorPreferences,
-  qcInspections, caseNotes, caseAttachments, notifications, savedVouchers,
-  reconciliationItems,
-});
+  /**
+   * Reads the same collections the cascade will read, so the warning the operator
+   * sees cannot drift from what actually happens.
+   *
+   * Memoized: it is a SELECTOR (called during render by the delete dialog), so
+   * its identity may only change when the collections it reads change - a
+   * fresh closure per render would churn the data slice on every toast.
+   */
+  const labDeletionImpact = useCallback((id: string): LabDeletionImpact =>
+    buildLabDeletionImpact(labDeletionCollections(), id),
+  [labDeletionCollections]);
 
 /**
  * Hard delete with a full cascade.
@@ -2725,8 +2962,6 @@ const deleteLab = (id: string, authority?: SystemAuthority) => {
   const bulkMarkPaid = useCallback((invoiceIds: string[], paymentDate?: string, authority?: SystemAuthority) => {
     if (!hasPostAuthority(user, 'payment:bulk', authority)) throw new Error(deniedTooltip);
     const today = paymentDate || getTodayStr();
-    const newJournals: JournalEntry[] = [];
-    const newAudits: AuditEvent[] = [];
 
     // Unique payment number PER invoice: generatePaymentNumber() reads the
     // stale pre-update state, so calling it inside the map handed every
@@ -2736,78 +2971,80 @@ const deleteLab = (id: string, authority?: SystemAuthority) => {
     const payNumFor = (invId: string) =>
       invoiceIds.length > 1 ? `${basePayNum}-${invoiceIds.indexOf(invId) + 1}` : basePayNum;
 
-    setInvoices((prev) =>
-      prev.map((inv) => {
-        if (!invoiceIds.includes(inv.id)) return inv;
-        // Net due must respect stored credit notes, or the settlement records
-        // amount_paid beyond what the clinic actually owes.
-        const credits = inv.credit_notes_total || 0;
-        const remaining = inv.final_amount - credits - inv.amount_paid;
-        if (remaining <= 0) return inv;
+    /* Build the whole settlement plan from the committed snapshot BEFORE the
+       setter. The journals and audit rows used to be pushed into external
+       arrays from inside the setInvoices updater: a replayed updater
+       duplicated them, and when the updater ran after the arrays were read
+       they were lost entirely. An updater must be pure: state in, state out. */
+    const actor = user ? user.name : 'System';
+    const settled: Invoice[] = [];
+    const newJournals: JournalEntry[] = [];
+    const newAudits: AuditEvent[] = [];
+    for (const inv of invoices) {
+      if (!invoiceIds.includes(inv.id)) continue;
+      // Net due must respect stored credit notes, or the settlement records
+      // amount_paid beyond what the clinic actually owes.
+      const credits = inv.credit_notes_total || 0;
+      const remaining = inv.final_amount - credits - inv.amount_paid;
+      if (remaining <= 0) continue;
 
-        const payNum = payNumFor(inv.id);
-        const newPayment: PaymentRecord = {
-          id: `pay-${Date.now()}-${inv.id}`,
-          payment_number: payNum,
-          receipt_number: `REC-${payNum.replace('PAY-', '')}`,
-          invoice_id: inv.id,
-          invoice_number: inv.invoice_number,
-          case_id: inv.case_id,
-          case_number: inv.case_number,
-          lab_id: inv.lab_id,
-          lab_name: inv.lab_name,
-          amount: remaining,
-          payment_method: 'bank',
-          payment_date: today,
-          status: 'posted',
-          notes: 'Bulk payment settlement',
-          recorded_by: user ? user.name : 'System',
-          allocations: [
-            buildInvoiceAllocation({
-              payment: { id: `pay-${Date.now()}-${inv.id}`, payment_number: payNum, amount: remaining } as PaymentRecord,
-              invoice: inv,
-              actor: user ? user.name : 'System',
-            }),
-          ],
-        };
+      const payNum = payNumFor(inv.id);
+      const paymentId = `pay-${Date.now()}-${inv.id}`;
+      const newPayment: PaymentRecord = {
+        id: paymentId,
+        payment_number: payNum,
+        receipt_number: `REC-${payNum.replace('PAY-', '')}`,
+        invoice_id: inv.id,
+        invoice_number: inv.invoice_number,
+        case_id: inv.case_id,
+        case_number: inv.case_number,
+        lab_id: inv.lab_id,
+        lab_name: inv.lab_name,
+        amount: remaining,
+        payment_method: 'bank',
+        payment_date: today,
+        status: 'posted',
+        notes: 'Bulk payment settlement',
+        recorded_by: actor,
+        allocations: [
+          buildInvoiceAllocation({
+            payment: { id: paymentId, payment_number: payNum, amount: remaining } as PaymentRecord,
+            invoice: inv,
+            actor,
+          }),
+        ],
+      };
 
-        const journal = buildPaymentJournal(
-          newPayment,
-          newPayment.allocations || [],
-          0,
-          user ? user.name : 'System'
-        );
-        newJournals.push(journal);
+      newJournals.push(buildPaymentJournal(newPayment, newPayment.allocations || [], 0, actor));
 
-        newAudits.push({
-          id: `aud-${Date.now()}-${inv.id}`,
-          timestamp: getNowStamp(),
-          actor: user ? user.name : 'System',
-          action: 'BULK_PAYMENT_RECORDED',
-          entity_type: 'Invoice',
-          entity_id: inv.id,
-          entity_ref: inv.invoice_number,
-          notes: `Cleared outstanding PKR ${remaining.toLocaleString()} via bulk settlement`
-        });
+      newAudits.push({
+        id: `aud-${Date.now()}-${inv.id}`,
+        timestamp: getNowStamp(),
+        actor,
+        action: 'BULK_PAYMENT_RECORDED',
+        entity_type: 'Invoice',
+        entity_id: inv.id,
+        entity_ref: inv.invoice_number,
+        notes: `Cleared outstanding PKR ${remaining.toLocaleString()} via bulk settlement`
+      });
 
-        return {
-          ...inv,
-          amount_paid: inv.final_amount - credits,
-          payment_status: 'paid',
-          status_v2: 'paid',
-          payments: [newPayment, ...(inv.payments || [])]
-        };
-      })
-    );
-
-    if (newJournals.length > 0) {
-      setJournalEntries((prev) => [...newJournals, ...prev]);
+      settled.push({
+        ...inv,
+        amount_paid: inv.final_amount - credits,
+        payment_status: 'paid',
+        status_v2: 'paid',
+        payments: [newPayment, ...(inv.payments || [])]
+      });
     }
-    if (newAudits.length > 0) {
+
+    if (settled.length > 0) {
+      const settledById = new Map(settled.map((inv) => [inv.id, inv]));
+      setInvoices((prev) => prev.map((inv) => settledById.get(inv.id) ?? inv));
+      setJournalEntries((prev) => [...newJournals, ...prev]);
       setAuditEvents((prev) => [...newAudits, ...prev]);
     }
     showToast(`Bulk payment recorded for ${invoiceIds.length} invoice(s).`, 'success');
-  }, [user, generatePaymentNumber, setInvoices, setJournalEntries, setAuditEvents, showToast]);
+  }, [user, invoices, generatePaymentNumber, setInvoices, setJournalEntries, setAuditEvents, showToast]);
 
   const deleteInvoice = useCallback((id: string, authority?: SystemAuthority) => {
     /* Voiding is Accounting, not a correction. The drawer renders the button
@@ -3369,7 +3606,7 @@ const deleteLab = (id: string, authority?: SystemAuthority) => {
   // collection the context publishes comes from this one scoped view - the raw
   // state stays in the domain hooks and the SQLite sync, never in the UI.
   const allowedLabIds = useMemo(() => allowedLabIdsFor(user), [user]);
-  const clinicScope = useMemo(
+  const rawClinicScope = useMemo(
     () => buildClinicScope({
       allowedLabIds,
       labs, invoices, advancePayments, accountAdjustments, cases,
@@ -3382,6 +3619,15 @@ const deleteLab = (id: string, authority?: SystemAuthority) => {
       journalEntries, auditEvents, reconciliationItems,
     ],
   );
+  /* Structural sharing: a case edit re-scopes ALL collections, but only the
+     case list actually changed. Reusing the untouched arrays keeps every
+     downstream memo keyed on invoices/payments/journals from re-running. */
+  const clinicScopeRef = useRef<ClinicScopeResult | null>(null);
+  const clinicScope = useMemo(() => {
+    const stable = stabilizeClinicScope(clinicScopeRef.current, rawClinicScope);
+    clinicScopeRef.current = stable;
+    return stable;
+  }, [rawClinicScope]);
 
   // A case id from a stale search hit or an old notification must not open
   // another clinic's dossier in the detail modal.
@@ -3396,210 +3642,184 @@ const deleteLab = (id: string, authority?: SystemAuthority) => {
     [selectedCaseForModal, allowedLabIds],
   );
 
-  // One stable value object for every useApp consumer. The inline literal used
-  // to be rebuilt on every provider render, so even a toast or a search
-  // keystroke handed consumers a brand-new object with ~90 fresh handlers and
-  // re-rendered all of them. Keep the deps list below in step with the fields.
-  const appContextValue = useMemo<AppContextType>(() => ({
-        currentView,
-        setCurrentView: navigate,
-        user,
-        signingIn,
-        users,
-        login,
-        logout,
-        addUser,
-        updateUser,
-        deleteUser,
-        changePassword,
-        setUserPermissions,
-        setUserClinicScope,
-        roles,
-        addRole,
-        updateRole,
-        deleteRole,
-        createInitialAdmin,
-        sidebarOpen,
-        setSidebarOpen,
-        todayStr,
+  /* ── Slices ────────────────────────────────────────────────────────────────
+     Each slice is memoized on the fields it carries, so a change in one slice
+     never moves the identity of another. The useApp() compatibility value is
+     assembled from these same five objects, so the two APIs cannot disagree. */
+  const authValue = useMemo<AppAuthSlice>(() => ({
+    user,
+    signingIn,
+    users,
+    atRestMigration,
+    acknowledgeAtRestMigration,
+    roles,
+  }), [user, signingIn, users, atRestMigration, acknowledgeAtRestMigration, roles]);
 
-        cases: clinicScope.cases,
-        labs: clinicScope.labs,
-        caseTypes,
-        invoices: clinicScope.invoices,
-        notifications,
-        templates,
-        labContacts,
-        labAddresses,
-        pricingOverrides,
-        labReviews,
-        doctorPreferences,
-        userPreferences,
-        caseAttachments: clinicScope.caseAttachments,
-        caseNotes: clinicScope.caseNotes,
-        brandingSettings,
-        savedVouchers: clinicScope.savedVouchers,
-        qcInspections: clinicScope.qcInspections,
-        integrityReport,
-
-        unreadCount,
-        overdueCount,
-        atRestMigration,
-        acknowledgeAtRestMigration,
-
-        updateBrandingSettings,
-        getBackupData,
-        wipeAllData,
-        runIntegritySelfCheck,
-
-        addCase,
-        updateCase,
-        deleteCase,
-        archiveCase,
-        restoreCase,
-        deleteCasePermanently,
-        addCaseNote,
-        editCaseNote,
-        deleteCaseNote,
-        addCaseAttachment,
-        deleteCaseAttachment,
-
-        recordQcCase,
-        getQcState,
-        getQcMetrics,
-
-        saveAsTemplate,
-        deleteTemplate,
-
-        addLab,
-        updateLab,
-        deleteLab,
-        labDeletionImpact,
-        reassignLabRecords,
-        addLabContact,
-        deleteLabContact,
-        addLabAddress,
-        deleteLabAddress,
-        addPricingOverride,
-        deletePricingOverride,
-
-        setDoctorPreferredLab,
-        getDoctorPreferredLab,
-
-        addCaseType,
-        updateCaseType,
-        deleteCaseType,
-
-        allPayments: clinicScope.allPayments,
-        getLabFinancialSummary,
-        getLedgerEntries,
-        bulkMarkPaid,
-        deleteInvoice,
-
-        advancePayments: clinicScope.advancePayments,
-        accountAdjustments: clinicScope.accountAdjustments,
-        journalEntries: clinicScope.journalEntries,
-        auditEvents: clinicScope.auditEvents,
-        reconciliationItems: clinicScope.reconciliationItems,
-        reconcileItemV2,
-        flagReconciliationExceptionV2,
-        recordAccountAdjustment,
-        deleteAccountAdjustment,
-        updateAccountAdjustment,
-        renumberLegacyAdjustmentNumbers,
-
-        // Payments & Receivables 2.0
-        recordTransactionV2,
-        recordAdvanceDepositV2,
-        applyAdvanceCreditV2,
-        applyCreditNoteToInvoiceV2,
-        updateAdvancePaymentV2,
-        issueCreditNoteV2,
-        deletePaymentV2,
-        updatePaymentAmountV2,
-        updatePaymentV2,
-
-        saveVoucherToSystem,
-        deleteSavedVoucher,
-
-        markNotificationRead,
-        markNotificationUnread,
-        markAllNotificationsRead,
-        clearReadNotifications,
-        clearAllNotifications,
-        archiveNotification,
-        restoreNotification,
-        deleteNotification,
-        addNotification,
-
-        selectedCaseForModal: visibleSelectedCaseForModal,
-        setSelectedCaseForModal: guardedSetSelectedCaseForModal,
-
-        // Toast & Modals
-        toast,
-        showToast,
-        hideToast,
-
-        updateUserPreferences,
-
-        searchTerm,
-        setSearchTerm,
+  const dataValue = useMemo<AppDataSlice>(() => ({
+    cases: clinicScope.cases,
+    labs: clinicScope.labs,
+    caseTypes,
+    invoices: clinicScope.invoices,
+    notifications,
+    templates,
+    labContacts,
+    labAddresses,
+    pricingOverrides,
+    labReviews,
+    doctorPreferences,
+    userPreferences,
+    integrityReport,
+    caseAttachments: clinicScope.caseAttachments,
+    qcInspections: clinicScope.qcInspections,
+    getQcState,
+    getQcMetrics,
+    caseNotes: clinicScope.caseNotes,
+    brandingSettings,
+    savedVouchers: clinicScope.savedVouchers,
+    advancePayments: clinicScope.advancePayments,
+    accountAdjustments: clinicScope.accountAdjustments,
+    journalEntries: clinicScope.journalEntries,
+    auditEvents: clinicScope.auditEvents,
+    reconciliationItems: clinicScope.reconciliationItems,
+    unreadCount,
+    overdueCount,
+    allPayments: clinicScope.allPayments,
+    getLabFinancialSummary,
+    getLedgerEntries,
+    getDoctorPreferredLab,
+    labDeletionImpact,
+    todayStr,
   }), [
-    currentView, navigate, user, signingIn, users, login, logout, addUser, updateUser,
-    deleteUser, changePassword, setUserPermissions, setUserClinicScope, roles, addRole,
-    updateRole, deleteRole, createInitialAdmin, sidebarOpen, setSidebarOpen, todayStr,
-
     clinicScope, caseTypes, notifications, templates, labContacts,
     labAddresses, pricingOverrides, labReviews, doctorPreferences, userPreferences,
-    brandingSettings, integrityReport,
-
-    unreadCount, overdueCount, atRestMigration, acknowledgeAtRestMigration,
-
-    updateBrandingSettings, getBackupData, wipeAllData, runIntegritySelfCheck,
-
-    addCase, updateCase, deleteCase, archiveCase, restoreCase, deleteCasePermanently,
-    addCaseNote, editCaseNote, deleteCaseNote, addCaseAttachment, deleteCaseAttachment,
-
-    recordQcCase, getQcState, getQcMetrics,
-
-    saveAsTemplate, deleteTemplate,
-
-    addLab, updateLab, deleteLab, labDeletionImpact, reassignLabRecords, addLabContact,
-    deleteLabContact, addLabAddress, deleteLabAddress, addPricingOverride, deletePricingOverride,
-
-    setDoctorPreferredLab, getDoctorPreferredLab,
-
-    addCaseType, updateCaseType, deleteCaseType,
-
-    getLabFinancialSummary, getLedgerEntries, bulkMarkPaid, deleteInvoice,
-
-    reconcileItemV2, flagReconciliationExceptionV2, recordAccountAdjustment,
-    deleteAccountAdjustment, updateAccountAdjustment, renumberLegacyAdjustmentNumbers,
-
-    recordTransactionV2, recordAdvanceDepositV2, applyAdvanceCreditV2, applyCreditNoteToInvoiceV2,
-    updateAdvancePaymentV2, issueCreditNoteV2, deletePaymentV2, updatePaymentAmountV2, updatePaymentV2,
-
-    saveVoucherToSystem, deleteSavedVoucher,
-
-    markNotificationRead, markNotificationUnread, markAllNotificationsRead, clearReadNotifications,
-    clearAllNotifications, archiveNotification, restoreNotification, deleteNotification, addNotification,
-
-    visibleSelectedCaseForModal, guardedSetSelectedCaseForModal,
-
-    toast, showToast, hideToast,
-
-    updateUserPreferences,
-
-    searchTerm, setSearchTerm,
+    brandingSettings, integrityReport, unreadCount, overdueCount,
+    getQcState, getQcMetrics, getLabFinancialSummary, getLedgerEntries,
+    getDoctorPreferredLab, labDeletionImpact, todayStr,
   ]);
+
+  /* Commands only - selectors stay in the data slice (see useStableCommands). */
+  const actionsValue = useStableCommands({
+    login,
+    logout,
+    addUser,
+    updateUser,
+    deleteUser,
+    changePassword,
+    setUserClinicScope,
+    setUserPermissions,
+    addRole,
+    updateRole,
+    deleteRole,
+    createInitialAdmin,
+    runIntegritySelfCheck,
+    recordQcCase,
+    reconcileItemV2,
+    flagReconciliationExceptionV2,
+    updateBrandingSettings,
+    getBackupData,
+    wipeAllData,
+    addCase,
+    updateCase,
+    deleteCase,
+    archiveCase,
+    restoreCase,
+    deleteCasePermanently,
+    addCaseNote,
+    editCaseNote,
+    deleteCaseNote,
+    addCaseAttachment,
+    deleteCaseAttachment,
+    saveAsTemplate,
+    deleteTemplate,
+    addLab,
+    updateLab,
+    deleteLab,
+    reassignLabRecords,
+    addLabContact,
+    deleteLabContact,
+    addLabAddress,
+    deleteLabAddress,
+    addPricingOverride,
+    deletePricingOverride,
+    setDoctorPreferredLab,
+    addCaseType,
+    updateCaseType,
+    deleteCaseType,
+    bulkMarkPaid,
+    deleteInvoice,
+    recordAccountAdjustment,
+    deleteAccountAdjustment,
+    updateAccountAdjustment,
+    renumberLegacyAdjustmentNumbers,
+    recordTransactionV2,
+    recordAdvanceDepositV2,
+    applyAdvanceCreditV2,
+    applyCreditNoteToInvoiceV2,
+    updateAdvancePaymentV2,
+    issueCreditNoteV2,
+    deletePaymentV2,
+    updatePaymentAmountV2,
+    updatePaymentV2,
+    saveVoucherToSystem,
+    deleteSavedVoucher,
+    markNotificationRead,
+    markNotificationUnread,
+    markAllNotificationsRead,
+    clearReadNotifications,
+    clearAllNotifications,
+    archiveNotification,
+    restoreNotification,
+    deleteNotification,
+    addNotification,
+    updateUserPreferences,
+  });
+
+  const uiValue = useMemo<AppUiSlice>(() => ({
+    currentView,
+    setCurrentView: navigate,
+    sidebarOpen,
+    setSidebarOpen,
+    searchTerm,
+    setSearchTerm,
+    selectedCaseForModal: visibleSelectedCaseForModal,
+    setSelectedCaseForModal: guardedSetSelectedCaseForModal,
+  }), [
+    currentView, navigate, sidebarOpen, setSidebarOpen, searchTerm, setSearchTerm,
+    visibleSelectedCaseForModal, guardedSetSelectedCaseForModal,
+  ]);
+
+  const toastValue = useMemo<AppToastSlice>(
+    () => ({ toast, showToast, hideToast }),
+    [toast, showToast, hideToast],
+  );
+
+  // Compatibility value for every existing useApp() consumer: the same surface
+  // as before, now assembled from the slices so it can only change when one of
+  // them does. Keep this spread in step with the slices above.
+  const appContextValue = useMemo<AppContextType>(() => ({
+    ...authValue,
+    ...dataValue,
+    ...actionsValue,
+    ...uiValue,
+    ...toastValue,
+  }), [authValue, dataValue, actionsValue, uiValue, toastValue]);
 
   return (
     <AppContext.Provider value={appContextValue}>
-      {children}
+      <AppAuthContext.Provider value={authValue}>
+        <AppDataContext.Provider value={dataValue}>
+          <AppActionsContext.Provider value={actionsValue}>
+            <AppUiContext.Provider value={uiValue}>
+              <AppToastContext.Provider value={toastValue}>
+                {children}
+              </AppToastContext.Provider>
+            </AppUiContext.Provider>
+          </AppActionsContext.Provider>
+        </AppDataContext.Provider>
+      </AppAuthContext.Provider>
     </AppContext.Provider>
   );
 };
-
 export const useApp = () => {
   const context = useContext(AppContext);
   if (!context) {

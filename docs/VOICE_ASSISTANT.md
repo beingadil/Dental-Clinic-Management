@@ -12,9 +12,9 @@ Status: Phases 0–8 landed. Planner layer + voice CSV exports + print/notificat
 ## Product posture
 
 - Offline-first desktop (Tauri 2 / WebView2). Voice Assistant is OFF by default and must be enabled per user in Settings.
-- Groq is an opt-in channel: never baked into the bundle with a key, never sent patient clinical detail, never required for financial correctness.
+- Groq is an opt-in channel: never baked into the bundle with a key, never required for financial correctness. Clinical detail reaches a provider only behind the Super-Admin `voice_read_clinical_detail` opt-in (see below).
 - The local engine (ledger, statement, account position) is the source of truth for every figure the assistant speaks.
-- Irreversible/money-out actions (void, delete, paid-bulk, reopen, wipe, restore, module password) are never voice-issued without a gate: destructive actions need the typed token, never speech. Writes take an amber confirmation or the red typed-token gate, permissions are re-checked at execution, and every AI action is audited.
+- Irreversible/money-out actions (void, delete, paid-bulk, reopen, wipe, restore, module password) are never voice-issued without a gate: destructive actions need the typed token, never speech. Writes take an amber confirmation or the red typed-token gate, permissions are re-checked at execution, and every AI action is recorded in the audit trail (writes durably, reads in the live trail).
 
 ## Layers
 
@@ -22,7 +22,7 @@ Status: Phases 0–8 landed. Planner layer + voice CSV exports + print/notificat
 2. Speech in: browser `SpeechRecognition` feature-detected (Chrome/Edge); Groq Whisper through the Rust backend when a Groq key is stored and the operator presses the mic (or arms Always Listen). There is no native WinRT/Vosk path in this build.
 3. Speech out: `speechSynthesis`, through `voiceRedaction`; clinical notes are never read aloud by default.
 4. Clarification: the model asks instead of guessing. `ask_user` returns 2–4 complete options (clinic names, patients, cases) which the shell renders as pickable answers.
-5. Intent router: LLM tool calling. A first call selects the app domains a sentence needs (`select_domain`), then only those tool schemas (plus the always-on core) are sent. A failed router call falls back to sending every schema, never to a smaller tool set.
+5. Intent router: LLM tool calling. A first call selects the app domains a sentence needs (`select_domain`), then only those tool schemas (plus the always-on core) are sent. A failed provider call falls back to sending every schema; a malformed router reply is read as no domains, which narrows the turn to the core tools.
 6. RAG: tracked-corpus FTS4 index with JS-side BM25 (`scripts/build-rag-index.mjs`), chunked by heading/symbol, schema `{path, module, type, symbol, heading_path, content, sha, source, token_count}`, BM25 + filters, citations `path:symbol`.
 7. Deterministic tool layer: one declarative registry (`voiceRegistry.ts`) for reads and writes; every tool is wrapped by the module-lock/view-permission access guard and sanitizes record text as untrusted data.
 8. Narration: the LLM narrates from retrieved context + deterministic tool output; it refuses invented numbers and never does its own arithmetic.
@@ -31,13 +31,13 @@ Status: Phases 0–8 landed. Planner layer + voice CSV exports + print/notificat
 
 - Money answers are fetched, never invented.
 - No patient name, teeth, shade, procedure, notes or photos in the prompt by default; the Super-Admin-only `voice_read_clinical_detail` opt-in is the only way they enter a tool answer or the clinic-context snapshot.
-- Every AI action is audited: the durable row is `JARVIS_<RISK>_<PROPOSED|CONFIRMED|FAILED>` with `trace=<id>` in its notes, and the live trail in Settings → Jarvis Audit carries the same id from proposal to applied write. There is no separate `source=voice` column.
+- Every AI action is recorded in the live Jarvis Audit trail; write actions (proposed, confirmed, failed) also get a durable `audit_events` row named `JARVIS_<RISK>_<PROPOSED|CONFIRMED|FAILED>` with `trace=<id>` in its notes, and the live trail carries the same id from proposal to applied write. Read and export invocations are in the live trail only. There is no separate `source=voice` column.
 - Typed-phrase dialogs are never satisfied by voice: the destructive token is accepted only from the token box or its Confirm button, never from speech.
 - Locked modules are never read aloud.
 
 ## Settings (additive `voice_*` keys; no migration)
 
-`voice_enabled`, `voice_locale`, `voice_tts_voice_uri`, `voice_tts_rate`, `voice_read_clinical_detail`, `voice_groq_enabled`, `voice_always_listen`. Groq key is NOT stored in preferences JSON; it lives in the backend key file (`jarvis-ai.json` in the app-data directory) — never in bundle, never in git. Consent for cloud transcription is the explicit mic press or the Always Listen toggle; there is no separate consent flag.
+`voice_enabled`, `voice_locale`, `voice_tts_voice_uri`, `voice_tts_rate`, `voice_read_clinical_detail`, `voice_always_listen`. Groq key is NOT stored in preferences JSON; it lives in the backend key file (`jarvis-ai.json` in the app-data directory) — never in bundle, never in git. Consent for cloud transcription is the explicit mic press or the Always Listen toggle; there is no separate consent flag.
 
 ## Natural voice
 

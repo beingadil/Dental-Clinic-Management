@@ -2,7 +2,9 @@
 import { describe, it, expect, afterEach, vi } from 'vitest';
 import { render, screen, cleanup, fireEvent, within } from '@testing-library/react';
 
-const downloadCSV = vi.fn();
+// The exporter returns its save outcome now; a UI export awaits it, so the
+// stub has to be a promise, not undefined.
+const downloadCSV = vi.fn(async (..._args: unknown[]) => ({ status: 'saved' as const }));
 vi.mock('../../src/services/csvExport', () => ({
   downloadCSV: (...args: unknown[]) => downloadCSV(...args),
 }));

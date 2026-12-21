@@ -22,15 +22,27 @@ import { loadAuthIndex } from '../../db/authIndexStore';
 import { nextAuditId } from '../../services/transactionDomain';
 import { isAtRestEnabled } from '../../db/atRestPolicy';
 import { loadSyncConfig } from '../../services/syncSettings';
+import { clearSafetySnapshot } from '../../services/safetySnapshotStore';
 
 /**
- * D3 — the tables a full wipe has to delete explicitly, because the collection
- * sync does not own them: the write-through rebuild that follows a wipe only
- * re-INSERTs the collections it does own, so anything listed here would
- * otherwise survive a wipe that claims to leave a blank slate.
+ * D3 / DATA-16 — the tables a full wipe has to delete explicitly, because the
+ * collection sync does not own them: the write-through rebuild that follows a
+ * wipe only re-INSERTs the collections it does own, so anything listed here
+ * would otherwise survive a wipe that claims to leave a blank slate.
  *
- * `branding` and `user_preferences` are deliberately absent — setting their
- * state above persists defaults through their own effects (useSettingsDomain).
+ * Beyond the UI configuration tables (chairside appointments, notification
+ * config, email templates) this covers every residual with no React owner:
+ * - money-adjacent history: partner commission payouts, month closes, and the
+ *   person directory the commission rates hang off;
+ * - authority: session tokens, roles, per-user permissions and clinic scope;
+ * - operational state: document-number counters, print templates and per-user
+ *   preferences.
+ * Each of these is either a copy of the previous clinic's data or a live
+ * credential; a reset that leaves them keeps the old database recoverable
+ * from the same file (the audit's DATA-16).
+ *
+ * `branding` is deliberately absent: setting its state above persists the
+ * default through its own effect (useSettingsDomain).
  *
  * The service catalog (`case_types`) and the clinical spec tables
  * (clinical_materials / clinical_prep_types / shade_guides / implant_brands)
@@ -44,6 +56,18 @@ export const WIPE_EXPLICIT_TABLES = [
   'chairside_appointments',
   'notification_config',
   'email_templates',
+  /* Payouts BEFORE persons: commission_payouts.person_id is ON DELETE
+     RESTRICT, so the partner directory cannot go first. */
+  'commission_payouts',
+  'persons',
+  'month_closes',
+  'sessions',
+  'roles',
+  'user_permissions',
+  'user_clinics',
+  'user_preferences',
+  'doc_sequences',
+  'print_templates',
 ] as const;
 
 /**
@@ -129,6 +153,25 @@ export function useAuthDomain(deps: {
       localStorage.removeItem(key);
     } catch {
       /* storage unavailable — nothing to clean */
+    }
+  }
+
+  /**
+   * Deletes the desktop `.bak` copies of the database (DATA-16).
+   *
+   * The rotation backups, the updater's pre-update safety copy and the
+   * pre-migration copy are full copies of the clinic being erased: a factory
+   * reset that leaves them keeps the old data one file rename away. The shell
+   * owns those paths, so this asks it; the web build has nothing to ask.
+   */
+  function purgeDesktopBackups(): void {
+    try {
+      if (typeof window === 'undefined') return;
+      const api = (window as unknown as { __TAURI_INTERNALS__?: { invoke?: (cmd: string) => Promise<unknown> } }).__TAURI_INTERNALS__;
+      if (!api || typeof api.invoke !== 'function') return;
+      void api.invoke('backup_purge_all').catch(() => { /* best effort: never block the reset */ });
+    } catch {
+      /* not on desktop */
     }
   }
 
@@ -734,6 +777,11 @@ export function useAuthDomain(deps: {
     if (isDatabaseReady()) {
       try { dbWrite(() => userPermissionsRepo.setForUser(userId, safe, target?.isSuperAdmin ? [] : ALL_ACTIONS)); } catch { /* best-effort */ }
     }
+    /* AUTH-03: the edited authority is exactly what a live token carries.
+       Deleting the user's sessions (same rule as a role/password change) makes
+       the next session check sign the old authority out instead of letting it
+       run until expiry. */
+    revokeSessions(userId);
     setUsers((prev) => prev.map((u) => (u.id === userId ? { ...u, permissions: safe } : u)));
     if (user?.id === userId) {
       setUser((prev) => (prev ? { ...prev, permissions: safe } : prev));
@@ -764,10 +812,16 @@ export function useAuthDomain(deps: {
   };
 
   const setUserClinicScope = (userId: string, labIds: string[]) => {
+    /* AUTH-03: the same admin boundary as every other account edit - the
+       Settings tab was the only thing hiding this from non-admins. */
+    if (!requireUserAdmin()) return;
     const normalized = (labIds || []).filter(Boolean);
     if (isDatabaseReady()) {
       try { dbWrite(() => userClinicsRepo.setForUser(userId, normalized)); } catch { /* best-effort */ }
     }
+    // AUTH-03: clinic scope is authority too; old tokens must not keep the
+    // previous scope alive.
+    revokeSessions(userId);
     setUsers((prev) => prev.map((u) => (u.id === userId ? { ...u, clinic_ids: normalized } : u)));
     if (user?.id === userId) {
       setUser((prev) => (prev ? { ...prev, clinic_ids: normalized } : prev));
@@ -969,6 +1023,12 @@ export function useAuthDomain(deps: {
       // eslint-disable-next-line no-console
       console.warn('Notice clearing local storage:', e);
     }
+
+    /* DATA-16: the pre-restore safety copy (IndexedDB/localStorage) and the
+       desktop `.bak` files are full copies of the database that was just
+       erased. Both are best-effort - the SQL purge above is authoritative. */
+    void clearSafetySnapshot();
+    purgeDesktopBackups();
   };
 
   /**

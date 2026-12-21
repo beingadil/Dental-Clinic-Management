@@ -106,6 +106,23 @@ const receiptJournal = (amount = 10000): JournalEntry => ({
 const paidOf = (inv: Invoice) =>
   (inv.payments || []).reduce((sum, p) => sum + p.amount, 0);
 
+/** The bank-reconciliation row a bank/cheque receipt creates at entry. */
+const reconciliation = (over: Partial<ReconciliationItem> = {}): ReconciliationItem => ({
+  id: 'rec-1',
+  payment_id: 'pay-slice-1-inv-1',
+  reference_number: 'PAY-2026-0001',
+  method: 'bank',
+  amount: 10000,
+  date: '2026-10-05',
+  lab_id: CLINIC.id,
+  lab_name: CLINIC.name,
+  status: 'verified',
+  verified_at: '2026-10-06 10:00',
+  verified_by: 'Auditor',
+  notes: 'Payment PAY-2026-0001',
+  ...over,
+});
+
 /**
  * The command hook with its own state, so each test reads the state the command
  * actually produced rather than a copy the test made.
@@ -309,5 +326,87 @@ describe('changing a payment entry\'s amount', () => {
     }
 
     expect(result.current.invoices[0].amount_paid).toBe(10000);
+  });
+
+  it('rebuilds the journal from the corrected rows, not the old unapplied remainder', () => {
+    // A legacy receipt: 8,000 allocated, 2,000 held as an unapplied remainder.
+    const legacy = slice({
+      unapplied_amount: 2000,
+      allocations: [{ ...ALLOCATION, amount: 8000 }],
+    });
+    const { result } = harness({ invoices: [invoice(legacy)], journalEntries: [receiptJournal()] });
+
+    act(() => {
+      result.current.api.updatePaymentAmountV2('pay-slice-1-inv-1', 12500);
+    });
+
+    const journal = result.current.journalEntries[0];
+    const debits = journal.lines.reduce((sum, l) => sum + l.debit, 0);
+    const credits = journal.lines.reduce((sum, l) => sum + l.credit, 0);
+    // The receipt is now 12,500: the old 2,000 remainder must not be added on
+    // top of it, or the ledger debits cash the clinic never received.
+    expect(debits).toBe(12500);
+    expect(credits).toBe(12500);
+    expect(journal.lines.some((l) => l.account_code === '2100')).toBe(false);
+  });
+});
+
+describe('correcting a bank receipt\'s reconciliation item', () => {
+  it('moves the item to the corrected amount and date and reopens it for matching', () => {
+    const { result } = harness({
+      invoices: [invoice(slice())],
+      journalEntries: [receiptJournal()],
+      reconciliationItems: [reconciliation()],
+    });
+
+    act(() => {
+      result.current.api.updatePaymentV2('pay-slice-1-inv-1', {
+        amount: 8000,
+        payment_date: '2026-10-08',
+      });
+    });
+
+    const item = result.current.reconciliationItems[0];
+    // The bank statement line is 8,000 on the 8th, not 10,000 on the 5th.
+    expect(item.amount).toBe(8000);
+    expect(item.date).toBe('2026-10-08');
+    // A verification of the old figure cannot survive the correction.
+    expect(item.status).toBe('suggested_match');
+    expect(item.verified_at).toBeUndefined();
+    expect(item.verified_by).toBeUndefined();
+  });
+
+  it('keeps a verified item verified when the figure and date did not move', () => {
+    const { result } = harness({
+      invoices: [invoice(slice())],
+      journalEntries: [receiptJournal()],
+      reconciliationItems: [reconciliation()],
+    });
+
+    act(() => {
+      result.current.api.updatePaymentV2('pay-slice-1-inv-1', { reference_number: 'CHQ-77' });
+    });
+
+    const item = result.current.reconciliationItems[0];
+    expect(item.amount).toBe(10000);
+    expect(item.status).toBe('verified');
+  });
+});
+
+describe('switching a receipt to the Clinic Credit Wallet', () => {
+  it('is refused before the invoice, journal or wallet is rewritten', () => {
+    const { result } = harness({ invoices: [invoice(slice())], journalEntries: [receiptJournal()] });
+
+    let ok = true;
+    act(() => {
+      ok = result.current.api.updatePaymentV2('pay-slice-1-inv-1', { payment_method: 'advance' });
+    });
+
+    expect(ok).toBe(false);
+    expect(result.current.invoices[0].payments[0].payment_method).toBe('bank');
+    expect(result.current.invoices[0].amount_paid).toBe(10000);
+    expect(result.current.journalEntries[0].lines[0].debit).toBe(10000);
+    // Nothing was written, not even an audit line for a change that did not happen.
+    expect(result.current.auditEvents).toHaveLength(0);
   });
 });

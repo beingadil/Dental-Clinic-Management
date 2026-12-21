@@ -15,10 +15,16 @@
  * settingsRepo, so it rides the normal backup/restore path.
  */
 import { settingsRepo } from '../db/repos';
-import { flushNow, getLastSaveError } from '../db/persistence';
-import { pinnedBackupFiles } from './backupPins';
-import { createBackup, serializeBackup } from './backupService';
-import { loadCloudBackupConfig, uploadBackupNow } from './cloudBackup';
+import { flushNow, getLastSaveAt, getLastSaveError } from '../db/persistence';
+import { isDatabaseReady, getDatabase } from '../db/core';
+import {
+  DEFAULT_RETENTION_TIERS,
+  pinnedBackupFiles,
+  selectRetentionKeep,
+  type RetentionTiers,
+} from './backupPins';
+import { createBackup, liveContentHash, serializeBackup, verifyBackupReadOnly } from './backupService';
+import { loadCloudBackupConfig, resumePendingCloudUpload, uploadBackupNow } from './cloudBackup';
 
 export type BackupFrequency = 'off' | 'daily' | 'weekly';
 
@@ -32,17 +38,30 @@ export interface BackupRun {
 
 export interface BackupScheduleState {
   frequency: BackupFrequency;
-  keep: number;               // retention count (desktop file rotation)
+  keep: number;               // minimum newest copies the rotation always keeps
+  tiers?: RetentionTiers;     // hourly/daily/weekly/monthly retention
   lastRun: string | null;     // ISO timestamp of last successful run
   lastResult: BackupRun | null;
+  /**
+   * Content hash of the database the last successful backup captured.
+   * Unchanged since then means there is nothing new to copy - the run is still
+   * recorded as healthy, but no bytes are written.
+   */
+  lastContentHash?: string | null;
 }
 
 export const DEFAULT_BACKUP_SCHEDULE: BackupScheduleState = {
   frequency: 'daily',
   keep: 7,
+  tiers: DEFAULT_RETENTION_TIERS,
   lastRun: null,
   lastResult: null,
 };
+
+/** The effective tier policy: stored overrides on top of the defaults. */
+export function retentionTiersFor(state: Pick<BackupScheduleState, 'tiers'>): RetentionTiers {
+  return { ...DEFAULT_RETENTION_TIERS, ...(state.tiers ?? {}) };
+}
 
 const SCHEDULE_KEY = 'schedule';
 const RUNS_KEY = 'runs';
@@ -97,23 +116,50 @@ function isDue(state: BackupScheduleState, now: number): boolean {
   return now - new Date(state.lastRun).getTime() >= INTERVAL_MS[state.frequency];
 }
 
-/** Prune desktop .bak files beyond the retention count (newest kept). */
-async function pruneDesktopBackups(keep: number): Promise<void> {
+/**
+ * Prunes desktop `.bak` files with the tiered policy (hourly/daily/weekly/
+ * monthly, a newest-copy floor, and pins).
+ *
+ * `freshCopy` is the file just written: it is protected explicitly (the sweep
+ * must never delete the copy it is pruning around) and its presence in the
+ * listing is what proves the new copy exists before older ones go.
+ */
+async function pruneDesktopBackups(state: BackupScheduleState, freshCopy?: string): Promise<void> {
   const api = tauri();
-  if (!api || keep < 1) return;
+  if (!api) return;
   try {
     const files: Array<{ name: string; modified: string }> = await api.invoke('backup_list');
     /* The pre-migration safety copy is not part of the rotation: it is the
        only copy of the database from before a migration and must survive the
        sweep however old it is (DATA-08). */
     const pinned = pinnedBackupFiles();
-    const sorted = files
-      .filter((f) => !pinned.has(f.name))
-      .sort((a, b) => (b.modified || '').localeCompare(a.modified || ''));
-    for (const f of sorted.slice(keep)) {
+    if (freshCopy) pinned.add(freshCopy);
+    const keep = selectRetentionKeep(files, retentionTiersFor(state), pinned, state.keep);
+    for (const f of files) {
+      if (keep.has(f.name)) continue;
       await api.invoke('backup_delete', { name: f.name });
     }
   } catch { /* non-fatal: rotation is best-effort */ }
+}
+
+/**
+ * Read-only health check of the live database, run before any rotation.
+ *
+ * The copy itself cannot be opened from here (the desktop shell exposes no
+ * command to read a `.bak`), so this verifies the source the copy was taken
+ * from plus the existence of the copy in the listing: a database that fails
+ * `quick_check` must not cause older, possibly good copies to be deleted.
+ * Returns true when no engine is bound (there is nothing to check against -
+ * never the case in a running app, where the scheduler starts after boot).
+ */
+function liveDatabaseHealthy(): boolean {
+  if (!isDatabaseReady()) return true;
+  try {
+    const quick = String(getDatabase().scalar('PRAGMA quick_check') ?? '');
+    return quick === 'ok';
+  } catch {
+    return false;
+  }
 }
 
 /**
@@ -148,6 +194,8 @@ export async function runScheduledBackup(reason: 'boot' | 'interval' | 'manual',
 
   const api = tauri();
   let run: BackupRun;
+  /** Content hash captured by this run, recorded with the run's success. */
+  let capturedHash: string | null = null;
   if (api) {
     const blocker = await unsavedWorkBlocker();
     if (blocker) {
@@ -159,24 +207,86 @@ export async function runScheduledBackup(reason: 'boot' | 'interval' | 'manual',
         detail: `not backed up - changes are not saved to disk: ${blocker}`,
       };
     } else {
-      try {
-        const path: string = await api.invoke('db_backup_file');
-        const name = path.split(/[\\/]/).pop() || path;
-        run = { at: new Date().toISOString(), reason, kind: 'file', ok: true, detail: name };
-        await pruneDesktopBackups(state.keep);
-      } catch (err: any) {
-        run = { at: new Date().toISOString(), reason, kind: 'file', ok: false, detail: String(err?.message || err) };
+      /*
+       * Skip an identical copy (O3 item 2). The file backup has no manifest,
+       * so the identity is the hash of the live database bytes. Two cheap
+       * proofs come first: a successful save timestamp older than the last
+       * backup means nothing was written since, and a hash equal to the last
+       * backup's means the copy would be byte-for-byte the same content.
+       */
+      let unchanged = false;
+      if (isDatabaseReady()) {
+        try {
+          const lastSave = getLastSaveAt();
+          if (state.lastRun && lastSave && Date.parse(lastSave) <= Date.parse(state.lastRun)) {
+            unchanged = true;
+          } else {
+            capturedHash = await liveContentHash();
+            unchanged = Boolean(state.lastContentHash && state.lastContentHash === capturedHash);
+          }
+        } catch {
+          // Hashing is an optimisation: if it fails, back up anyway.
+          capturedHash = null;
+          unchanged = false;
+        }
+      }
+      if (unchanged) {
+        run = {
+          at: new Date().toISOString(),
+          reason,
+          kind: 'file',
+          ok: true,
+          detail: 'unchanged since the last backup - skipped',
+        };
+      } else {
+        try {
+          const path: string = await api.invoke('db_backup_file');
+          const name = path.split(/[\\/]/).pop() || path;
+          run = { at: new Date().toISOString(), reason, kind: 'file', ok: true, detail: name };
+          /* Verify before prune (O3 item 3): a healthy source, and the fresh
+             copy actually present in the listing. Only then may older copies
+             be deleted - a prune around a copy that failed would destroy the
+             last good backup. */
+          if (liveDatabaseHealthy()) {
+            const listed: Array<{ name: string }> = await api.invoke('backup_list');
+            if (Array.isArray(listed) && listed.some((f) => f.name === name)) {
+              await pruneDesktopBackups(state, name);
+            }
+          } else {
+            run.detail = `${name} (rotation skipped: the database did not pass quick_check)`;
+          }
+        } catch (err: any) {
+          run = { at: new Date().toISOString(), reason, kind: 'file', ok: false, detail: String(err?.message || err) };
+        }
       }
     }
   } else {
     try {
       const pkg = await createBackup('automatic');
-      const json = serializeBackup(pkg);
-      try {
-        localStorage.setItem(BROWSER_LATEST_KEY, json);
-        run = { at: new Date().toISOString(), reason, kind: 'browser', ok: true, detail: `${(json.length / 1024).toFixed(0)} KB` };
-      } catch {
-        run = { at: new Date().toISOString(), reason, kind: 'browser', ok: false, detail: 'browser storage full — export a .dentalbackup manually' };
+      const hash = pkg.manifest.content_hash ?? null;
+      if (hash && state.lastContentHash === hash) {
+        // Identical content: keep the existing copy, report the healthy check.
+        run = { at: new Date().toISOString(), reason, kind: 'browser', ok: true, detail: 'unchanged since the last backup - skipped' };
+      } else {
+        /* Verify read-only BEFORE the stored copy is replaced: the package is
+           the only backup in the browser, so a corrupt new one must not prune
+           the previous good one. Nothing stored yet means nothing to protect,
+           and verification (a full quick_check) is skipped. */
+        let previousStored: string | null = null;
+        try { previousStored = localStorage.getItem(BROWSER_LATEST_KEY); } catch { /* storage unavailable */ }
+        const verified = previousStored ? await verifyBackupReadOnly(pkg) : { ok: true, detail: 'first copy' };
+        if (!verified.ok) {
+          run = { at: new Date().toISOString(), reason, kind: 'browser', ok: false, detail: `the new backup failed verification (${verified.detail}) - the previous copy was kept` };
+        } else {
+          const json = serializeBackup(pkg);
+          try {
+            localStorage.setItem(BROWSER_LATEST_KEY, json);
+            run = { at: new Date().toISOString(), reason, kind: 'browser', ok: true, detail: `${(json.length / 1024).toFixed(0)} KB` };
+            capturedHash = hash;
+          } catch {
+            run = { at: new Date().toISOString(), reason, kind: 'browser', ok: false, detail: 'browser storage full — export a .dentalbackup manually' };
+          }
+        }
       }
     } catch (err: any) {
       run = { at: new Date().toISOString(), reason, kind: 'browser', ok: false, detail: String(err?.message || err) };
@@ -184,7 +294,7 @@ export async function runScheduledBackup(reason: 'boot' | 'interval' | 'manual',
   }
 
   recordRun(run);
-  if (run.ok) saveBackupSchedule({ lastRun: run.at, lastResult: run });
+  if (run.ok) saveBackupSchedule({ lastRun: run.at, lastResult: run, ...(capturedHash ? { lastContentHash: capturedHash } : {}) });
   else saveBackupSchedule({ lastResult: run });
 
   // Feed the cloud after a successful DESKTOP backup, when the operator
@@ -212,4 +322,10 @@ export function initBackupScheduler(): void {
   };
   setTimeout(() => tick('boot'), 60 * 1000);
   timer = setInterval(() => tick('interval'), 60 * 60 * 1000);
+  /* A cloud upload interrupted by a close is resumed here, in the background:
+     it was durably queued before its first byte left, so nothing is lost and
+     the boot path never waits for the network. */
+  void Promise.resolve()
+    .then(() => resumePendingCloudUpload())
+    .catch(() => { /* resume is best effort - the next run retries */ });
 }

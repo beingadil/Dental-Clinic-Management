@@ -13,11 +13,14 @@ import {
   validateBackup,
   applyRestoredBytes,
   createSafetySnapshot,
+  liveContentHash,
+  verifyBackupReadOnly,
   BACKUP_MAGIC,
   BACKUP_FORMAT_VERSION,
   APP_VERSION,
 } from '../../src/services/backupService';
 import { initEngineFromBytes } from '../../src/db';
+import { sha256Hex } from '../../src/db/crypto';
 
 let SQL: any;
 
@@ -218,6 +221,77 @@ describe('.dentalbackup package pipeline', () => {
     expect(cases.map((c: any) => c.case_number)).toContain('DS-9901');
     expect(restored.scalar('SELECT MAX(version) FROM schema_migrations')).toBeGreaterThan(0);
     expect(installAutoPersistence).toBeDefined(); // engine reattached; marker check
+  });
+
+  /*
+   * O3 dedupe identity: the sealed checksum is useless as an identity because
+   * the envelope's IV is random, so an unchanged database must still produce
+   * the SAME content hash across packages.
+   */
+  it('gives identical content the same content hash across re-sealed packages', async () => {
+    const engine = await SqliteEngine.create(SQL, null);
+    engine.migrate();
+    setDatabase(engine);
+    labsRepo.insert({ id: 'lab-h1', name: 'Hash Lab', created_at: '2026-01-01' });
+
+    const first = await createBackup();
+    const second = await createBackup();
+
+    expect(first.manifest.content_hash).toMatch(/^[0-9a-f]{64}$/);
+    expect(second.manifest.content_hash).toBe(first.manifest.content_hash);
+    // The whole reason a content hash is needed: ciphertext differs every time.
+    expect(second.manifest.db_checksum).not.toBe(first.manifest.db_checksum);
+    // The scheduler's live hash describes the same content.
+    expect(await liveContentHash()).toBe(first.manifest.content_hash);
+  });
+
+  /*
+   * O3 verify-before-prune: a package must prove it is usable before it may
+   * replace an older copy. The checksum alone does not prove the database is
+   * sound or that the manifest matches its contents.
+   */
+  it('verifies a package read-only and rejects a corrupt one', async () => {
+    const engine = await SqliteEngine.create(SQL, null);
+    engine.migrate();
+    setDatabase(engine);
+    labsRepo.insert({ id: 'lab-v1', name: 'Verified Lab', created_at: '2026-01-01' });
+
+    const pkg = await createBackup();
+    const good = await verifyBackupReadOnly(pkg);
+    expect(good.ok).toBe(true);
+    expect(good.detail).toMatch(/quick_check ok/);
+
+    // A corrupted payload fails on the checksum before any engine opens it.
+    const idx = Math.floor(pkg.database_b64.length / 2);
+    const flipped = pkg.database_b64[idx] === 'A' ? 'B' : 'A';
+    const corrupt = {
+      manifest: pkg.manifest,
+      database_b64: pkg.database_b64.slice(0, idx) + flipped + pkg.database_b64.slice(idx + 1),
+    };
+    const corruptVerdict = await verifyBackupReadOnly(corrupt);
+    expect(corruptVerdict.ok).toBe(false);
+    // Flipped bytes break gzip decoding before the checksum can even be compared.
+    expect(corruptVerdict.detail).toMatch(/checksum|could not be decoded/i);
+
+    // A package whose checksum is honest but whose database is damaged must
+    // also be refused: the checksum alone cannot prove the copy is usable.
+    const raw = engine.export();
+    const damaged = new Uint8Array(raw);
+    damaged[Math.floor(damaged.length / 2)] ^= 0xff;
+    const damagedPkg = {
+      manifest: {
+        ...pkg.manifest,
+        db_checksum: 'sha256:' + (await sha256Hex(damaged)),
+        db_size_bytes: damaged.length,
+        // The payload below is the plain database, not a gzipped one.
+        compression: undefined,
+      },
+      database_b64: Buffer.from(damaged).toString('base64'),
+    };
+    const damagedVerdict = await verifyBackupReadOnly(damagedPkg);
+    expect(damagedVerdict.ok).toBe(false);
+    // Either the engine refuses to open it or quick_check reports the damage.
+    expect(damagedVerdict.detail).toMatch(/quick_check|opened|page count/i);
   });
 
   it('creates a safety snapshot containing the full current database', async () => {

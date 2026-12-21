@@ -1,3 +1,20 @@
+## [2.48.0] - 2026-12-21
+
+### Added
+- **Two-way sync** (from v2.46-2.47): change log, device identity, LWW with archive, tombstones, manifest-gated retention, Drive transport and the sync UI.
+- **Database security toggle**: at-rest sealing is opt-in; the app boots without a password stage when it is off.
+
+### Changed
+- Raw binary database transfer over IPC (base64 fallback), gzip backup payloads, raw snapshot bytes in IndexedDB, incremental sync row apply.
+- Bundle split: the app shell is a lazy chunk; entry JS 878 kB → 286 kB.
+- AppContext split into five memoized slices; case queue virtualized.
+
+### Fixed
+- Pre-production audit remediation across money, RBAC, data durability, clinical workflow, voice, print and Rust IPC (see `.planning/audits/2026-12-07/MASTER-REMEDIATION-PLAN.md`): wallet settlement, receipt reversal, credit-note unwind, clinic scoping, session revocation, append-only audit, QC gate, prompt-injection containment, save-path validation, opener plugin, key-store durability, CSP narrowing and more.
+- Backup undo path: real manifest checksum, refused restores no longer discard the safety copy, and the pre-restore copy stays readable after a reload when sealing is off.
+- Scheduled backup no longer gzips sealed (incompressible) payloads: 11.9 s → 5.2 s.
+- Leaf-only autosaves issue 30 SQL statements instead of 2,563.
+
 ## [2.46.0] - 2026-12-16
 
 ### Changed

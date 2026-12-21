@@ -191,8 +191,14 @@ export const sessionsRepo = {
     );
   },
   findValid(token: string): { token: string; user_id: string; expires_at: string } | undefined {
+    /* A token is not authority by itself (AUTH-03): the user row is re-read on
+       every check (boot, focus, the five-minute timer), so a session restored
+       from an older backup - or left alive by any path that missed a
+       revocation - cannot act for an account that is now disabled. */
     return requireEngine().get(
-      'SELECT * FROM sessions WHERE token = ? AND expires_at > ?',
+      `SELECT s.* FROM sessions s
+       JOIN users u ON u.id = s.user_id
+       WHERE s.token = ? AND s.expires_at > ? AND u.is_active = 1`,
       [token, utcNow()]
     );
   },
@@ -2482,12 +2488,11 @@ export const auditRepo = {  all(): AuditEntry[] {
         for (const stmt of AUDIT_APPEND_ONLY_TRIGGERS) engine.run(stmt);
       }
     }
-    /* Two kinds of residual state used to survive the reset: the quarantine
-       of unimported legacy records and the month-close statements of the
-       clinic being erased (SCH-08). They are dropped here because this is the
-       reset's only explicit database hook. */
+    /* The quarantine of unimported legacy records used to survive the reset.
+       It is dropped here because this is the reset's only explicit database
+       hook for it. Month closes are purged through WIPE_EXPLICIT_TABLES
+       (DATA-16), not here: an audit purge should not own money tables. */
     try { engine.run('DELETE FROM legacy_backup'); } catch { /* pre-001 profile */ }
-    try { engine.run('DELETE FROM month_closes'); } catch { /* pre-030 profile */ }
   },
 };
 

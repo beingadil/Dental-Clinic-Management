@@ -1,9 +1,32 @@
 # Optimization Plan
 
 - **Date:** 2026-12-19
+- **Re-scoped:** 2026-12-21 after merging `origin/master` (v2.47.0)
 - **Scope:** whole application + backup pipeline
 - **Rule:** measure first, then change. No optimization lands without a before/after number or an operation-count guard.
-- **Related:** `.planning/audits/2026-12-07/MASTER-REMEDIATION-PLAN.md`, `docs/REMOTE_SYNC_PLAN.md`
+- **Related:** `.planning/audits/2026-12-07/MASTER-REMEDIATION-PLAN.md`, `docs/REMOTE_SYNC_PLAN.md`, `docs/PERF-JOURNAL.md`
+
+## 0. Re-scope after the merge (2026-12-21)
+
+The other laptop shipped a large part of O2/O3 before this plan could run:
+
+| Shipped upstream | Commit |
+|---|---|
+| Raw binary DB transfer over IPC (base64 fallback) | `738c099` |
+| Gzip backup payloads, raw snapshot bytes in IndexedDB, longer save debounce | `c06de71` |
+| Incremental sync row apply + skip unchanged leaf tables | `ee447ed`, `d367dbe` |
+| Skip the redundant boot-time full rewrite, defer housekeeping | `09b8e07` |
+| Reuse the sealed snapshot + sql.js module across locked boot and unlock | `6d794dc` |
+| Freelist compaction before packing | `9ec8e7b` |
+
+Still worth doing (see the measured baseline below):
+- **O1 render/state** - untouched upstream (memoize/split AppContext, deferred filters).
+- **O5 bundle/startup** - lazy-load pdf/xlsx/charts/odontogram, split per view.
+- **O3 remainder** - verify what already exists, then content-hash dedupe, verify-before-prune, tiered retention, resumable upload.
+- **Sync hot spot** - `syncCore` runs `realignSequences` (nine full table scans) plus an `app_meta` collision write on every autosave; gate both on an actual collision.
+- **Attachments off SQLite** - the real lever for backup and snapshot size (audit `CASE-15`).
+- **O4 memory** - one `process.memoryUsage` row around save/restore.
+
 
 ## 1. Baseline (measured today)
 

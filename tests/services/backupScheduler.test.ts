@@ -16,8 +16,13 @@ const state = vi.hoisted(() => ({
   autoUpload: false,
   flush: async (): Promise<boolean> => true,
   lastSaveError: null as string | null,
+  lastSaveAt: null as string | null,
   saved: [] as Array<{ ns: string; key: string; value: any }>,
   schedule: null as any,
+  dbReady: false,
+  contentHash: 'hash-1',
+  quickCheck: 'ok',
+  verify: { ok: true, detail: 'stub verification' },
 }));
 
 vi.mock('../../src/db/repos', () => ({
@@ -32,6 +37,25 @@ vi.mock('../../src/db/repos', () => ({
 vi.mock('../../src/db/persistence', () => ({
   flushNow: () => state.flush(),
   getLastSaveError: () => state.lastSaveError,
+  getLastSaveAt: () => state.lastSaveAt,
+}));
+
+vi.mock('../../src/db/core', () => ({
+  isDatabaseReady: () => state.dbReady,
+  getDatabase: () => ({
+    scalar: (sql: string) => (sql.includes('quick_check') ? state.quickCheck : 0),
+    export: () => new Uint8Array([1, 2, 3]),
+  }),
+}));
+
+vi.mock('../../src/services/backupService', () => ({
+  createBackup: async () => ({
+    manifest: { table_counts: {}, content_hash: state.contentHash },
+    database_b64: 'AA==',
+  }),
+  serializeBackup: () => '{"manifest":{},"database_b64":"AA=="}',
+  verifyBackupReadOnly: async () => state.verify,
+  liveContentHash: vi.fn(async () => state.contentHash),
 }));
 
 vi.mock('../../src/services/cloudBackup', () => ({
@@ -42,12 +66,15 @@ vi.mock('../../src/services/cloudBackup', () => ({
     deviceLabel: 'workshop-pc',
   }),
   uploadBackupNow: vi.fn(async () => ({ ok: true, detail: 'uploaded' })),
+  resumePendingCloudUpload: vi.fn(async () => null),
 }));
 
 import { uploadBackupNow } from '../../src/services/cloudBackup';
+import { liveContentHash } from '../../src/services/backupService';
 import { runScheduledBackup } from '../../src/services/backupScheduler';
 
 const uploadMock = uploadBackupNow as unknown as ReturnType<typeof vi.fn>;
+const hashMock = liveContentHash as unknown as ReturnType<typeof vi.fn>;
 
 function memoryShim() {
   const store = new Map<string, string>();
@@ -156,5 +183,115 @@ describe('scheduled backup must not copy a stale database (DATA-07)', () => {
     expect(run?.ok).toBe(true);
     expect(invokeMock).toHaveBeenCalledWith('db_backup_file');
     expect(state.saved.some((c) => c.key === 'schedule' && c.value?.lastRun)).toBe(true);
+  });
+});
+
+/**
+ * O3 items 2/3/6: an unchanged database is not written again, the copy is
+ * verified before older ones are pruned, and the browser package replaces the
+ * stored copy only after it verifies.
+ */
+describe('backup dedupe and verify-before-prune', () => {
+  beforeEach(() => {
+    state.autoUpload = false;
+    state.flush = async () => true;
+    state.lastSaveError = null;
+    state.lastSaveAt = null;
+    state.saved = [];
+    state.schedule = {
+      frequency: 'daily',
+      keep: 7,
+      lastRun: '2026-12-20T10:00:00Z',
+      lastResult: null,
+      lastContentHash: 'hash-1',
+    };
+    state.dbReady = true;
+    state.contentHash = 'hash-1';
+    state.quickCheck = 'ok';
+    state.verify = { ok: true, detail: 'stub verification' };
+    hashMock.mockClear();
+    (globalThis as any).localStorage = memoryShim();
+    invokeMock = vi.fn(async (cmd: string) => {
+      if (cmd === 'db_backup_file') return 'C:/data/dental_solutions.sqlite.20260106-000000.bak';
+      if (cmd === 'backup_list') return [{ name: 'dental_solutions.sqlite.20260106-000000.bak', modified: '6' }];
+      return null;
+    });
+    (globalThis as any).window = { __TAURI_INTERNALS__: { invoke: invokeMock } };
+  });
+
+  it('does not write an identical desktop backup', async () => {
+    const run = await runScheduledBackup('manual', true);
+
+    expect(run?.ok).toBe(true);
+    expect(run?.detail).toMatch(/skipped/);
+    expect(invokeMock).not.toHaveBeenCalledWith('db_backup_file');
+    expect(hashMock).toHaveBeenCalledTimes(1);
+  });
+
+  it('skips without hashing when nothing was saved since the last backup', async () => {
+    state.lastSaveAt = '2026-12-20T09:00:00Z';
+
+    const run = await runScheduledBackup('manual', true);
+
+    expect(run?.ok).toBe(true);
+    expect(run?.detail).toMatch(/skipped/);
+    expect(hashMock).not.toHaveBeenCalled();
+  });
+
+  it('records the content hash when the database changed', async () => {
+    state.contentHash = 'hash-2';
+
+    const run = await runScheduledBackup('manual', true);
+
+    expect(run?.ok).toBe(true);
+    expect(invokeMock).toHaveBeenCalledWith('db_backup_file');
+    expect(state.saved.some((c) => c.key === 'schedule' && c.value?.lastContentHash === 'hash-2')).toBe(true);
+  });
+
+  it('does not rotate when the database fails quick_check', async () => {
+    state.contentHash = 'hash-2';
+    state.quickCheck = 'database disk image is malformed';
+
+    const run = await runScheduledBackup('manual', true);
+
+    expect(run?.ok).toBe(true);
+    expect(invokeMock).toHaveBeenCalledWith('db_backup_file');
+    expect(invokeMock).not.toHaveBeenCalledWith('backup_list');
+    expect(run?.detail).toMatch(/rotation skipped/);
+  });
+
+  it('browser: does not store an identical package', async () => {
+    (globalThis as any).window = {};
+
+    const run = await runScheduledBackup('manual', true);
+
+    expect(run?.ok).toBe(true);
+    expect(run?.detail).toMatch(/skipped/);
+    expect(localStorage.getItem('dsw_autobackup_latest')).toBeNull();
+  });
+
+  it('browser: keeps the previous copy when the new package fails verification', async () => {
+    (globalThis as any).window = {};
+    localStorage.setItem('dsw_autobackup_latest', 'previous-good-copy');
+    state.contentHash = 'hash-2';
+    state.verify = { ok: false, detail: 'quick_check reported: malformed' };
+
+    const run = await runScheduledBackup('manual', true);
+
+    expect(run?.ok).toBe(false);
+    expect(run?.detail).toMatch(/verification/);
+    // The old copy is pruned only by a verified replacement.
+    expect(localStorage.getItem('dsw_autobackup_latest')).toBe('previous-good-copy');
+  });
+
+  it('browser: skips verification when there is nothing to protect yet', async () => {
+    (globalThis as any).window = {};
+    state.contentHash = 'hash-2';
+    state.verify = { ok: false, detail: 'would have failed' };
+
+    const run = await runScheduledBackup('manual', true);
+
+    expect(run?.ok).toBe(true);
+    expect(localStorage.getItem('dsw_autobackup_latest')).not.toBeNull();
   });
 });

@@ -286,8 +286,11 @@ export function computeAttention(input: MetricsInput): AttentionRow[] {
   };
 
   const worstOverdue = overdue[0];
+  /* daysDiff(target, base) = target − base, so the promise must be the base
+     and today the target: the other way round is negative for a late case and
+     the qualifier (overdueDays > 0) could never render. */
   const overdueDays = worstOverdue?.delivery_date
-    ? daysDiff(worstOverdue.delivery_date, today)
+    ? daysDiff(today, worstOverdue.delivery_date)
     : 0;
 
   return [

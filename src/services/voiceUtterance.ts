@@ -13,6 +13,12 @@ export interface SpeakOptions {
   voiceUri?: string;
   locale?: string;
   allowClinicalDetail?: boolean;
+  /**
+   * Known patient names in context, masked before anything is spoken (J-10).
+   * Names are not pattern-matchable, so the caller supplies them; this is the
+   * last line of defence when a tool text slips through.
+   */
+  patientNames?: string[];
   onEnd?: () => void;
   onError?: (err: unknown) => void;
 }
@@ -157,6 +163,7 @@ export const speak = (text: string, opts: SpeakOptions = {}): boolean => {
   const synth = window.speechSynthesis;
   const redacted = redactVoiceText(text || '', {
     allowClinicalDetail: opts.allowClinicalDetail,
+    patientNames: opts.patientNames,
   }).text;
   const spoken = spokenSummary(redacted);
   if (!spoken) return false;
