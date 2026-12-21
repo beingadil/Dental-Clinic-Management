@@ -99,7 +99,7 @@ import {
 import { dbRows, dbMirror } from './hooks/domainState';
 import { isDatabaseReady } from '../db/core';
 import { DEFAULT_BRANDING_SETTINGS } from '../db/defaults';
-import { syncCollectionsToDb, getLastSyncError } from '../db/syncCore';
+import { syncCollectionsToDb, primeSyncedCollections, getLastSyncError } from '../db/syncCore';
 import { peekPendingSignIn, takePendingSignIn } from '../services/pendingSignIn';
 import { runIntegrityCheckSafe, IntegrityReport } from '../db/integrityCheck';
 import {
@@ -675,13 +675,25 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
 
   // ─── SQLite write-through sync (replaces all dsw_* localStorage writes) ───
   // React state = UI mirror; SQLite = authoritative store.
+  //
+  // The FIRST effect run happens right after hydration: every collection was
+  // just read from SQLite, so writing them all back (full rebuild + full
+  // database save) is pure startup cost. It is primed as already-synced; any
+  // later state change syncs normally against it.
+  const syncPrimed = React.useRef(false);
   useEffect(() => {
-    syncCollectionsToDb({
+    const collections = {
       cases, labs, caseTypes, invoices, advancePayments, accountAdjustments,
       journalEntries, reconciliationItems, notifications, savedVouchers, auditEvents,
       templates, labContacts, labAddresses, pricingOverrides, labReviews, doctorPreferences,
       caseNotes, caseAttachments, qcInspections,
-    });
+    };
+    if (!syncPrimed.current) {
+      syncPrimed.current = true;
+      primeSyncedCollections(collections);
+      return;
+    }
+    syncCollectionsToDb(collections);
   }, [
     cases, labs, caseTypes, invoices, advancePayments, accountAdjustments,
     journalEntries, reconciliationItems, notifications, savedVouchers, auditEvents,

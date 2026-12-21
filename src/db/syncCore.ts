@@ -73,6 +73,20 @@ const sameCollections = (a: SyncCollections, b: SyncCollections): boolean =>
       (a as unknown as Record<string, unknown>)[k] === (b as unknown as Record<string, unknown>)[k],
   );
 
+/**
+ * Declares collections already in sync.
+ *
+ * Boot reads every collection FROM SQLite and then the mount effect used to
+ * write them all back: a full rebuild plus a full-database save before the
+ * user had touched anything. The state just came from the store, so the first
+ * write-through is redundant by definition. Priming records that fact; the
+ * next real state change diffs against it as usual (and a change to any
+ * collection still triggers a sync, so nothing is lost).
+ */
+export function primeSyncedCollections(collections: SyncCollections): void {
+  if (!lastSyncedCollections) lastSyncedCollections = collections;
+}
+
 export function syncCollectionsToDb(collections: SyncCollections): void {
   if (!isDatabaseReady()) return;
   if (lastSyncedCollections && sameCollections(collections, lastSyncedCollections)) return;

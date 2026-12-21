@@ -66,22 +66,29 @@ const Boot: React.FC = () => {
 
   /** Work that only makes sense once a real engine is open. */
   const afterBoot = useCallback(() => {
-    /* Boot hook, not a Settings side effect: the daily .bak rotation used
-       to start only when someone opened Settings → Backup, so a clinic PC
-       that never opened it had no automatic backup at all. Idempotent -
-       Settings calls it too. */
-    initBackupScheduler();
-    /* Monthly expenses are due with the month, not with the first visit
-       to the Expenses screen - a rent row that only exists after someone
-       looks at it is missing from every report until then. Idempotent:
-       each generated row points at its origin and a month fills once. */
-    try {
-      materializeRecurring(loadExpenses());
-    } catch (e) {
-      // A failed repeat must never block the app from starting.
-      // eslint-disable-next-line no-console
-      console.warn('[expenses] recurring materialisation failed', e);
-    }
+    /* Deferred to idle: first paint belongs to the user. The daily .bak
+       rotation and the monthly expense rows are due "with the day/month",
+       not with the first millisecond of boot, and both are idempotent.
+
+       initBackupScheduler: boot hook, not a Settings side effect - the daily
+       rotation used to start only when someone opened Settings → Backup.
+       materializeRecurring: a rent row that only exists after someone looks
+       at the Expenses screen is missing from every report until then. */
+    const idle = (task: () => void) => {
+      const ric = (globalThis as { requestIdleCallback?: (cb: () => void, opts?: { timeout: number }) => number }).requestIdleCallback;
+      if (typeof ric === 'function') ric(task, { timeout: 4000 });
+      else setTimeout(task, 1500);
+    };
+    idle(() => {
+      initBackupScheduler();
+      try {
+        materializeRecurring(loadExpenses());
+      } catch (e) {
+        // A failed repeat must never block the app from starting.
+        // eslint-disable-next-line no-console
+        console.warn('[expenses] recurring materialisation failed', e);
+      }
+    });
   }, []);
 
   useEffect(() => {
