@@ -17,6 +17,7 @@ import { flushNow, installAutoPersistence, persistEngineNow, rearmAutoPersistenc
 import { saveSafetySnapshot } from './safetySnapshotStore';
 import { canManageSystem } from './permissions';
 import { resetSyncIdentity } from './syncService';
+import { gzipBytes, gunzipBytes } from '../utils/compress';
 
 /**
  * Phase 8 — `.dentalbackup` package format.
@@ -58,6 +59,12 @@ export interface BackupManifest {
    * without a password exactly as they always did.
    */
   auth_index?: AuthIndex;
+  /**
+   * How `database_b64` was encoded. Absent on legacy packages = raw base64 of
+   * the sealed database. 'gzip' = base64 of the gzipped sealed database; the
+   * checksum and db_size_bytes still describe the UNcompressed sealed bytes.
+   */
+  compression?: 'gzip';
   note?: string;
 }
 
@@ -147,7 +154,11 @@ export async function createBackup(note?: string): Promise<BackupPackage> {
   const plain = await withoutSessions(exportDatabaseBytes());
   const bytes = await encryptSnapshot(plain, dek);
   const db = getDatabase();
-  const b64 = bytesToB64(bytes);
+  /* gzip before base64: base64 alone inflates by a third, and the sealed
+     SQLite pages compress heavily. Checksum and size still describe the
+     UNcompressed sealed bytes so the integrity contract is unchanged. */
+  const packed = await gzipBytes(bytes);
+  const b64 = bytesToB64(packed.bytes);
   const counts: Record<string, number> = {};
   for (const t of MANIFEST_TABLES) {
     try { counts[t] = db.rowCount(t); } catch { counts[t] = -1; }
@@ -164,9 +175,16 @@ export async function createBackup(note?: string): Promise<BackupPackage> {
     db_checksum: 'sha256:' + (await sha256Hex(bytes)),
     db_size_bytes: bytes.length,
     auth_index: (await loadAuthIndex()) ?? { version: 1, entries: [] },
+    ...(packed.compressed ? { compression: 'gzip' as const } : {}),
     note,
   };
   return { manifest, database_b64: b64 };
+}
+
+/** Decode a package payload back to the sealed database bytes. */
+async function payloadBytes(pkg: BackupPackage): Promise<Uint8Array> {
+  const raw = b64ToBytes(pkg.database_b64);
+  return gunzipBytes(raw, pkg.manifest?.compression === 'gzip');
 }
 
 export function serializeBackup(pkg: BackupPackage): string {
@@ -215,7 +233,7 @@ export async function validateBackup(pkg: BackupPackage): Promise<RestoreValidat
 
   let payload: Uint8Array | null = null;
   try {
-    payload = b64ToBytes(pkg.database_b64);
+    payload = await payloadBytes(pkg);
     const expected = 'sha256:' + (await sha256Hex(payload));
     if (m.db_checksum && m.db_checksum !== expected) {
       errors.push('Integrity checksum mismatch — the backup is corrupt or was modified.');
@@ -224,7 +242,7 @@ export async function validateBackup(pkg: BackupPackage): Promise<RestoreValidat
       warnings.push('Recorded size differs slightly from payload; continuing with checksum verdict.');
     }
   } catch {
-    errors.push('Database payload could not be decoded.');
+    errors.push('Integrity check failed: the database payload could not be decoded (the backup is corrupt or was modified).');
   }
 
   if (payload && isEncryptedSnapshot(payload)) {
@@ -333,7 +351,7 @@ export async function applyRestoredBytes(
   engineFactory: (bytes: Uint8Array) => Promise<SqliteEngine>,
   credentials?: RestoreCredentials,
 ): Promise<RestoreOutcome> {
-  const payload = b64ToBytes(pkg.database_b64);
+  const payload = await payloadBytes(pkg);
   // No registered user means no authority to destroy data (tests and the
   // restore drill pass an explicit value or exercise a different path).
   if (currentUser && !canManageSystem(currentUser as any, 'backup:restore')) {

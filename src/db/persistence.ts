@@ -376,15 +376,29 @@ function idbRequest<T>(mode: IDBTransactionMode, fn: (store: IDBObjectStore) => 
   );
 }
 
-/** Reads the browser snapshot from IndexedDB; null when absent/unavailable. */
-async function readIdbSnapshot(): Promise<string | null> {
-  const value = await idbRequest<string>('readonly', (s) => s.get(IDB_KEY) as IDBRequest);
-  return typeof value === 'string' ? value : null;
+/**
+ * Reads the browser snapshot from IndexedDB; null when absent/unavailable.
+ *
+ * The snapshot is stored as the RAW sealed bytes (a Uint8Array). Older builds
+ * stored `MAGIC:base64` text, which inflated every save and load by a third
+ * and spent main-thread time in a JavaScript base64 loop on every write; both
+ * shapes are accepted so upgrades keep their data.
+ */
+async function readIdbSnapshot(): Promise<string | Uint8Array | null> {
+  const value = await idbRequest<unknown>('readonly', (s) => s.get(IDB_KEY) as IDBRequest);
+  if (typeof value === 'string') return value;
+  /* Binary values survive structured clone, but the CLONE's prototype can
+     belong to another realm (jsdom, workers, older engines), where
+     `instanceof Uint8Array` is false. Accept any binary view. */
+  if (value instanceof Uint8Array) return value;
+  if (value instanceof ArrayBuffer) return new Uint8Array(value);
+  if (ArrayBuffer.isView(value)) return new Uint8Array(value.buffer, value.byteOffset, value.byteLength);
+  return null;
 }
 
 /** Writes the browser snapshot to IndexedDB. Throws on a real write failure. */
-async function writeIdbSnapshot(text: string): Promise<void> {
-  await idbRequest('readwrite', (s) => s.put(text, IDB_KEY) as IDBRequest);
+async function writeIdbSnapshot(value: string | Uint8Array): Promise<void> {
+  await idbRequest('readwrite', (s) => s.put(value, IDB_KEY) as IDBRequest);
 }
 
 /**
@@ -445,7 +459,7 @@ async function readStoredSnapshot(): Promise<StoredSnapshot | null> {
     }
   }
 
-  let raw: string | null = null;
+  let raw: string | Uint8Array | null = null;
   let fromIdb = false;
   try {
     raw = await readIdbSnapshot();
@@ -456,6 +470,9 @@ async function readStoredSnapshot(): Promise<StoredSnapshot | null> {
     return null;
   }
   if (!raw) return null;
+  /* Raw-bytes form (current): the sealed envelope or a legacy plaintext
+     SQLite file, stored without the MAGIC:base64 wrapper. */
+  if (raw instanceof Uint8Array) return { bytes: raw, existed: true };
   if (!raw.startsWith(MAGIC + ':')) {
     console.warn('[db] snapshot header mismatch — starting from empty database');
     if (fromIdb) await idbRequest('readwrite', (s) => s.delete(IDB_KEY) as IDBRequest).catch(() => null);
@@ -527,7 +544,7 @@ export async function saveRawSnapshot(bytes: Uint8Array): Promise<void> {
   if (await openIdb()) {
     // A failing IndexedDB write must not fall back to localStorage: the stale
     // IndexedDB copy wins on the next load and would shadow the newer bytes.
-    await writeIdbSnapshot(encoded);
+    await writeIdbSnapshot(bytes);
     dropLegacySnapshot();
   } else {
     if (!ls()) throw new Error('This browser exposes no storage for the database snapshot.');
@@ -748,7 +765,10 @@ async function saveSnapshotNow(engine: SqliteEngine, opts: { force?: boolean } =
     let idbError: unknown = null;
     try {
       if (await openIdb()) {
-        await writeIdbSnapshot(encoded);
+        /* Store the sealed bytes as-is: IndexedDB holds binary natively, so
+           the base64 text (a third more bytes, encoded in a JS loop on every
+           save) is only needed by the localStorage fallback below. */
+        await writeIdbSnapshot(sealed);
         stored = true;
         lastBackend = 'indexeddb';
         // IndexedDB now owns the only copy; reclaim the legacy one.
@@ -888,13 +908,20 @@ export async function runCloseTasks(budgetMs: number = CLOSE_PATH_BUDGET_MS): Pr
   }
 }
 
-/** Arm the 400 ms debounce unless a flush is already scheduled. */
+/**
+ * Arm the flush debounce unless a flush is already scheduled.
+ *
+ * 1200 ms, not 400: every flush exports and seals the WHOLE database, which on
+ * a real clinic file is the single most expensive thing the UI thread does. The
+ * 5 s checkpoint in installLifecycleHooks still bounds the at-risk window, so a
+ * longer debounce trades no durability for roughly a third of the saves.
+ */
 function armFlush(): void {
   if (!flushTimer) {
     flushTimer = setTimeout(() => {
       flushTimer = null;
       void flushNow();
-    }, 400);
+    }, 1200);
   }
 }
 
@@ -1022,7 +1049,7 @@ function installLifecycleHooks(): void {
             void encryptSnapshot(bytes, dek)
               .then((sealed) => {
                 const encoded = MAGIC + ':' + b64encode(sealed);
-                return writeIdbSnapshot(encoded).catch(() => {
+                return writeIdbSnapshot(sealed).catch(() => {
                   try {
                     localStorage.setItem(SNAPSHOT_KEY, encoded);
                     localStorage.setItem(DIRTY_KEY, 'false');

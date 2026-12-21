@@ -186,9 +186,12 @@ describe('backup restore writes through to persistence', () => {
     installAutoPersistence(engine);
 
     const pkg = await createBackup();
+    /* A text file where the database should be. The payload is gzip-compressed
+       now, so this is refused when it cannot be decompressed - still a loud
+       refusal, never a silent load. */
     const bogus = { ...pkg, database_b64: btoa('this is a text file, not a database') };
     await expect(applyRestoredBytes(bogus, (bytes) => initEngineFromBytes(bytes))).rejects.toThrow(
-      /not a SQLite database/i,
+      /not a SQLite database|could not be decompressed/i,
     );
   });
 
