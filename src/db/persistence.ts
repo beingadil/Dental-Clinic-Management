@@ -220,7 +220,19 @@ async function desktopDb(): Promise<{
   return {
     db_load: () => invoke('db_load'),
     db_read_bytes: () => invoke('db_read_bytes'),
-    db_save_bytes: (bytes) => invoke('db_save_bytes', bytes),
+    /* Raw binary first; if the webview/Tauri pair does not deliver it as a raw
+       body the command still accepts { bytesB64 }, so a save is never lost. */
+    db_save_bytes: async (bytes) => {
+      try {
+        return await invoke('db_save_bytes', bytes);
+      } catch (rawError) {
+        try {
+          return await invoke('db_save_bytes', { bytesB64: b64encode(bytes) });
+        } catch {
+          throw rawError;
+        }
+      }
+    },
     db_backup_file: () => invoke('db_backup_file'),
     auth_index_load: () => invoke('auth_index_load'),
     auth_index_save: (args) => invoke('auth_index_save', args),

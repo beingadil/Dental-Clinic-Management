@@ -302,6 +302,15 @@ fn db_save_bytes(state: State<'_, DbState>, request: Request<'_>) -> Result<Save
 
     let bytes = match request.body() {
         InvokeBody::Raw(data) => data.clone(),
+        /* Fallback shape: the webview sent a JSON payload with base64. Kept
+           so an older/failed raw path can never lose a save. */
+        InvokeBody::Json(value) => {
+            let b64 = value
+                .get("bytesB64")
+                .and_then(|v| v.as_str())
+                .ok_or_else(|| "db_save_bytes expects raw bytes or { bytesB64 }".to_string())?;
+            base64_decode(b64)?
+        }
         _ => return Err("db_save_bytes expects raw bytes".to_string()),
     };
     let tmp = path.with_extension("sqlite.tmp");
