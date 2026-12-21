@@ -120,11 +120,32 @@ export function nextFreeNumber(
   taken: Set<string>,
 ): string {
   const source = SEQ_SOURCES[key];
-  let value = source ? maxInDocuments(tx, source) + 1 : 1;
+  /* The healer runs inside the incremental transaction, where rows written
+     earlier in this same sync are still buffered and invisible to a query.
+     Numbers already assigned in this pass live in `taken`, so the floor is the
+     max of the stored documents and `taken` - never a number below a live one. */
+  const takenMax = [...taken].reduce((max, n) => Math.max(max, maxDocumentSeq([n], prefix)), 0);
+  let value = Math.max(source ? maxInDocuments(tx, source) : 0, takenMax) + 1;
   const format = (n: number): string => `${prefix}-${String(n).padStart(4, '0')}`;
   while (taken.has(format(value))) value += 1;
   ensureCounterAtLeast(tx, key, value + 1);
   return format(value);
+}
+
+/**
+ * The number a document row already carries, if any. Used by the duplicate
+ * healer to keep its earlier assignment: re-running the same mirror must not
+ * hand the same row a new identity on every autosave.
+ */
+export function storedDocumentNumber(tx: TransactionApi, key: string, rowId: string): string | null {
+  const source = SEQ_SOURCES[key];
+  if (!source) return null;
+  const rows = tx.all<Record<string, unknown>>(
+    `SELECT ${source.column} AS value FROM ${source.table} WHERE id = ?`,
+    [rowId]
+  );
+  const value = rows[0]?.value;
+  return typeof value === 'string' && value ? value : null;
 }
 
 /** Peeks without consuming (used for UI preview). Applies the same document

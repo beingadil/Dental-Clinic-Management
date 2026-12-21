@@ -2220,7 +2220,7 @@ export const MIGRATION_040_SYNC_FOUNDATION: Migration = {
 };
 
 /**
- * 044 - a partner delete must not erase recorded commission payouts.
+ * 041 - a partner delete must not erase recorded commission payouts.
  *
  * Migration 033's own rationale says a payout is the record that money was
  * handed over and cannot be recomputed, yet its FK was ON DELETE CASCADE:
@@ -2233,8 +2233,8 @@ export const MIGRATION_040_SYNC_FOUNDATION: Migration = {
  * cannot satisfy the constraint and are dropped here, or the runner's
  * pre-commit foreign_key_check would make the app unbootable.
  */
-export const MIGRATION_044_PAYOUT_PARTNER_RESTRICT: Migration = {
-  version: 44,
+export const MIGRATION_041_PAYOUT_PARTNER_RESTRICT: Migration = {
+  version: 41,
   name: 'commission_payout_partner_restrict',
   rebuildsTable: true,
   statements: [
@@ -2260,12 +2260,12 @@ export const MIGRATION_044_PAYOUT_PARTNER_RESTRICT: Migration = {
     `DROP TABLE commission_payouts`,
     `ALTER TABLE commission_payouts__new RENAME TO commission_payouts`,
     ...(['insert', 'update', 'delete'] as const).map((event) => syncTrigger('commission_payouts', ['id'], event)),
-    `INSERT OR REPLACE INTO app_meta (key, value) VALUES ('schema_version', '44')`,
+    `INSERT OR REPLACE INTO app_meta (key, value) VALUES ('schema_version', '41')`,
   ],
 };
 
 /**
- * 045 - month closes follow the clinic they describe.
+ * 042 - month closes follow the clinic they describe.
  *
  * `month_closes.lab_id` had no foreign key, so deleting a clinic left its
  * month-end statements behind: the close screen listed them under a generic
@@ -2276,8 +2276,8 @@ export const MIGRATION_044_PAYOUT_PARTNER_RESTRICT: Migration = {
  * labs rebuild take the closes with them. Closes already orphaned are
  * removed first for the same reason as migration 040.
  */
-export const MIGRATION_045_MONTH_CLOSES_FOLLOW_CLINIC: Migration = {
-  version: 45,
+export const MIGRATION_042_MONTH_CLOSES_FOLLOW_CLINIC: Migration = {
+  version: 42,
   name: 'month_closes_follow_clinic',
   rebuildsTable: true,
   statements: [
@@ -2305,12 +2305,12 @@ export const MIGRATION_045_MONTH_CLOSES_FOLLOW_CLINIC: Migration = {
     `DROP TABLE month_closes`,
     `ALTER TABLE month_closes__new RENAME TO month_closes`,
     ...(['insert', 'update', 'delete'] as const).map((event) => syncTrigger('month_closes', ['id'], event)),
-    `INSERT OR REPLACE INTO app_meta (key, value) VALUES ('schema_version', '45')`,
+    `INSERT OR REPLACE INTO app_meta (key, value) VALUES ('schema_version', '42')`,
   ],
 };
 
 /**
- * 046 - one timestamp encoding in the business columns.
+ * 043 - one timestamp encoding in the business columns.
  *
  * Two writers stamped the same columns differently: the app's own code uses
  * the local wall clock `YYYY-MM-DD HH:mm` (getNowStamp), while the repo and
@@ -2381,16 +2381,22 @@ const BUSINESS_TIMESTAMP_COLUMNS: ReadonlyArray<readonly [string, string]> = [
   ['users', 'updated_at'],
 ];
 
-export const MIGRATION_046_NORMALIZE_TIMESTAMPS: Migration = {
-  version: 46,
+export const MIGRATION_043_NORMALIZE_TIMESTAMPS: Migration = {
+  version: 43,
   name: 'normalize_business_timestamps',
   statements: [
+    ...SYNCED_TABLES.flatMap(({ table }) =>
+      (['insert', 'update', 'delete'] as const).map((event) => `DROP TRIGGER IF EXISTS trg_sync_${table}_${event}`),
+    ),
     ...BUSINESS_TIMESTAMP_COLUMNS.map(
       ([table, column]) =>
         `UPDATE ${table} SET ${column} = COALESCE(strftime('%Y-%m-%d %H:%M', ${column}, 'localtime'), ${column}) ` +
         `WHERE ${column} LIKE '%T%'`,
     ),
-    `INSERT OR REPLACE INTO app_meta (key, value) VALUES ('schema_version', '46')`,
+    ...SYNCED_TABLES.flatMap(({ table, pk }) =>
+      (['insert', 'update', 'delete'] as const).map((event) => syncTrigger(table, pk, event)),
+    ),
+    `INSERT OR REPLACE INTO app_meta (key, value) VALUES ('schema_version', '43')`,
   ],
 };
 
@@ -2412,12 +2418,18 @@ export const AUDIT_APPEND_ONLY_TRIGGERS: string[] = [
 ];
 
 /** 043 - the audit trail can be appended to and read, never rewritten. */
-export const MIGRATION_047_AUDIT_APPEND_ONLY: Migration = {
-  version: 47,
+export const MIGRATION_044_AUDIT_APPEND_ONLY: Migration = {
+  version: 44,
   name: 'audit_events_append_only',
   statements: [
     ...AUDIT_APPEND_ONLY_TRIGGERS,
-    `INSERT OR REPLACE INTO app_meta (key, value) VALUES ('schema_version', '47')`,
+    `INSERT OR REPLACE INTO app_meta (key, value) VALUES ('schema_version', '44')`,
+    /* The migration chain's own bookkeeping writes to app_meta are not
+       changes to sync: migration 040 installs the change-log triggers, and
+       every later migration that stamps app_meta would otherwise ship as a
+       phantom peer change (and echo between devices). Clear them once, at the
+       end of the chain, after the last app_meta write above. */
+    `DELETE FROM __sync_log`,
   ],
 };
 
@@ -2461,6 +2473,10 @@ export const MIGRATIONS: Migration[] = [  MIGRATION_001_INITIAL_SCHEMA,
   MIGRATION_038_EXPENSE_PAID_TO,
   MIGRATION_039_CHILD_INDEXES,
   MIGRATION_040_SYNC_FOUNDATION,
+  MIGRATION_041_PAYOUT_PARTNER_RESTRICT,
+  MIGRATION_042_MONTH_CLOSES_FOLLOW_CLINIC,
+  MIGRATION_043_NORMALIZE_TIMESTAMPS,
+  MIGRATION_044_AUDIT_APPEND_ONLY,
 ];
 
 /**

@@ -10,6 +10,7 @@ import {
   serializeBackup,
   validateBackup,
 } from '../../src/services/backupService';
+import { gunzipBytes } from '../../src/utils/compress';
 
 /**
  * AUTH-11 = DATA-20: nothing readable leaves through a backup.
@@ -97,7 +98,9 @@ describe('AUTH-11/DATA-20: backups carry no plaintext secrets', () => {
     expect(text).not.toContain('SQLite format 3');
     expect(text).not.toContain('CREATE TABLE');
 
-    const payload = Uint8Array.from(atob(pkg.database_b64), (c) => c.charCodeAt(0));
+    const rawPayload = Uint8Array.from(atob(pkg.database_b64), (c) => c.charCodeAt(0));
+    // Upstream gzips the sealed payload; unwrap it before inspecting the magic.
+    const payload = await gunzipBytes(rawPayload, pkg.manifest?.compression === 'gzip');
     expect(new TextDecoder().decode(payload.slice(0, AT_REST_MAGIC.length))).toBe(AT_REST_MAGIC);
 
     const verdict = await validateBackup(pkg);

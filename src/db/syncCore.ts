@@ -2,7 +2,7 @@ import { getDatabase, isDatabaseReady } from './core';
 import { getFailureSummary, recordFailure, recordSuccess } from './failureLog';
 import { encodeAuditState } from './auditState';
 import { toStoredNeedsTeeth } from '../utils/catalogToothRequirement';
-import { nextFreeNumber, realignSequences, SEQ_KEYS } from './sequences';
+import { nextFreeNumber, realignSequences, SEQ_KEYS, storedDocumentNumber } from './sequences';
 import { normalizeTimestamp } from '../utils/dateUtils';
 import { IncrementalTx } from './incrementalTx';
 
@@ -330,6 +330,11 @@ function syncNow(c: SyncCollections, prev?: SyncCollections | null): void {
       rowId: string,
     ): string => {
       if (!used.has(value)) { used.add(value); return value; }
+      /* A previous sync may already have healed this row. Keep that number:
+         the incoming mirror still carries the duplicate, so re-allocating
+         would rename the document on every autosave. */
+      const stored = storedDocumentNumber(tx, key, rowId);
+      if (stored && stored !== value && !used.has(stored)) { used.add(stored); return stored; }
       const healed = nextFreeNumber(tx, key, prefix, used);
       used.add(healed);
       documentCollisions.push({ series, row_id: rowId, original: value, healed });

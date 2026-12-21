@@ -3,6 +3,7 @@ import initSqlJs from 'sql.js';
 import { SqliteEngine } from '../../src/db/engine';
 import { b64decodeForTest } from './helpers';
 import { decryptSnapshot, generateDek } from '../../src/db/atRest';
+import { setAtRestEnabled } from '../../src/db/atRestPolicy';
 
 /* Snapshot writes are sealed with the session key; this suite unlocks a
    throwaway one, like persistenceDesktop.test.ts. */
@@ -16,6 +17,8 @@ let SQL: any;
 beforeAll(async () => {
   SQL = await initSqlJs();
   atRestKey.dek = await generateDek();
+  // This suite pins the SEALED mode; sealing is opt-in now (atRestPolicy).
+  setAtRestEnabled(true);
 });
 
 /**
@@ -27,25 +30,27 @@ beforeAll(async () => {
 describe('an abandoned IPC save never overwrites a newer snapshot', () => {
   it('rewrites the newest state when a timed-out save lands later', async () => {
     (globalThis as any).window = { __TAURI_INTERNALS__: {} };
-    const disk = { content: '' };
+    const disk = { bytes: new Uint8Array() };
     let call = 0;
     let releaseFirst!: () => void;
     (invoke as unknown as { mockImplementation: (fn: (cmd: string, args?: any) => unknown) => void })
       .mockImplementation((cmd: string, args: any) => {
         if (cmd !== 'db_save_bytes') return Promise.resolve(null);
         const n = ++call;
-        const bytes = args.bytesB64 as string;
+        // Raw IPC body is a Uint8Array; the JSON fallback carries bytesB64.
+        const bytes: Uint8Array =
+          args instanceof Uint8Array ? args : b64decodeForTest(String(args?.bytesB64 ?? ''));
         if (n === 1) {
           // The first write hangs; the timeout abandons it, but it will still
           // hit the disk when this deferred resolves below.
           return new Promise((resolve) => {
             releaseFirst = () => {
-              disk.content = bytes;
+              disk.bytes = bytes;
               resolve({ path: 'C:/data/db.sqlite', bytes: 0 });
             };
           });
         }
-        disk.content = bytes;
+        disk.bytes = bytes;
         return Promise.resolve({ path: 'C:/data/db.sqlite', bytes: 0 });
       });
 
@@ -81,7 +86,7 @@ describe('an abandoned IPC save never overwrites a newer snapshot', () => {
       for (let i = 0; i < 100 && call < 3; i++) await vi.advanceTimersByTimeAsync(100);
 
       expect(call).toBe(3);
-      expect(await decryptSnapshot(b64decodeForTest(disk.content), atRestKey.dek!)).toEqual(engine.export());
+      expect(await decryptSnapshot(disk.bytes, atRestKey.dek!)).toEqual(engine.export());
     } finally {
       vi.useRealTimers();
       delete (globalThis as any).window;
