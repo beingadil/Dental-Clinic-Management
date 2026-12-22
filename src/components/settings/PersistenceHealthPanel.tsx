@@ -10,7 +10,7 @@ import {
   type FailureSummary,
 } from '../../db/failureLog';
 import { getDesktopDatabasePath, getLastSaveAt, getLastSaveBackend, getLastSnapshotBytes } from '../../db/persistence';
-import { getLastSyncSuccessAt } from '../../db/syncCore';
+
 import { DataTable } from '../common/ui';
 import { runIntegrityCheckSafe } from '../../db/integrityCheck';
 
@@ -236,7 +236,7 @@ export function PersistenceHealthPanel() {
         </span>
         <span>last snapshot {kb(getLastSnapshotBytes())}</span>
         <span>last save OK {lastOk(summary.save.lastSuccessAt, getLastSaveAt())}</span>
-        <span>last sync OK {lastOk(summary.sync.lastSuccessAt, getLastSyncSuccessAt())}</span>
+        <span>last sync OK {lastOk(summary.sync.lastSuccessAt, null)}</span>
       </div>
 
       {/* Referential + orphan-row verdict from integrityCheck.ts — surfaced here so
@@ -271,7 +271,7 @@ export function PersistenceHealthPanel() {
                 </span>
                 <span className="block text-slate-500">
                   last {relative(summary[kind].lastFailureAt)}, succeeded{' '}
-                  {lastOk(summary[kind].lastSuccessAt, kind === 'sync' ? getLastSyncSuccessAt() : getLastSaveAt())}
+                  {lastOk(summary[kind].lastSuccessAt, kind === 'sync' ? null : getLastSaveAt())}
                 </span>
               </div>
             ))}

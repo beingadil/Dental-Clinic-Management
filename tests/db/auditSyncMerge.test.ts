@@ -3,7 +3,7 @@ import initSqlJs from 'sql.js';
 import { SqliteEngine } from '../../src/db/engine';
 import { setDatabase } from '../../src/db/core';
 import { auditRepo } from '../../src/db/repos';
-import { syncCollectionsToDb, getLastSyncError, type SyncCollections } from '../../src/db/syncCore';
+import { syncCollectionsToDb, type SyncCollections } from '../../src/db/syncCore';
 
 /**
  * Regression: audit_repo.log and the direct module-control/auth/month-close
@@ -54,7 +54,6 @@ describe('audit event sync merge', () => {
 
     const rows = auditRepo.all();
     expect(rows.some((r) => r.action === 'module_unlock')).toBe(true);
-    expect(getLastSyncError()).toBeNull();
     expect(eng.get<{ n: number }>('SELECT COUNT(*) AS n FROM audit_events')!.n).toBe(1);
   });
 

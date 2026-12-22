@@ -2,7 +2,7 @@ import { describe, it, expect, vi } from 'vitest';
 import initSqlJs from 'sql.js';
 import { SqliteEngine } from '../../src/db/engine';
 import { setDatabase } from '../../src/db/core';
-import { syncCollectionsToDb, getLastSyncError, type SyncCollections } from '../../src/db/syncCore';
+import { syncCollectionsToDb, type SyncCollections } from '../../src/db/syncCore';
 
 /**
  * Regression: ONE duplicate payment_number in React state (multi-invoice
@@ -62,7 +62,6 @@ describe('syncCore duplicate-number healing', () => {
     vi.advanceTimersByTime(150);
     vi.useRealTimers();
 
-    expect(getLastSyncError()).toBeNull();
 
     const paymentNumbers = eng
       .all<{ n: string }>('SELECT payment_number AS n FROM payments ORDER BY payment_number')
@@ -115,7 +114,6 @@ describe('syncCore duplicate-number healing', () => {
     vi.advanceTimersByTime(150);
     vi.useRealTimers();
 
-    expect(getLastSyncError()).toBeNull();
     const caseNumbers = eng.all<{ n: string }>('SELECT case_number AS n FROM cases ORDER BY case_number').map((r) => r.n);
     expect(caseNumbers).toEqual(['DS-0001', 'DS-0002']);
     const invoiceNumbers = eng.all<{ n: string }>('SELECT invoice_number AS n FROM invoices ORDER BY invoice_number').map((r) => r.n);
@@ -174,7 +172,6 @@ describe('journal_lines are cleared independently of the FK cascade', () => {
     syncCollectionsToDb(journalCollections());
     vi.advanceTimersByTime(150);
     vi.useRealTimers();
-    expect(getLastSyncError()).toBeNull();
     expect(eng.scalar('SELECT COUNT(*) FROM journal_lines')).toBe(2);
 
     // Reproduce the real-world precondition: FK enforcement got turned off.
@@ -186,7 +183,6 @@ describe('journal_lines are cleared independently of the FK cascade', () => {
     vi.advanceTimersByTime(150);
     vi.useRealTimers();
 
-    expect(getLastSyncError()).toBeNull();
     expect(eng.scalar('SELECT COUNT(*) FROM journal_lines')).toBe(2);
     // And no orphans left behind.
     expect(

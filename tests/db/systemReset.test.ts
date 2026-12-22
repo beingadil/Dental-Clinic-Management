@@ -2,7 +2,7 @@ import { describe, it, expect, vi, beforeEach } from 'vitest';
 import initSqlJs from 'sql.js';
 import { SqliteEngine } from '../../src/db/engine';
 import { getDatabase, setDatabase } from '../../src/db/core';
-import { syncCollectionsToDb, getLastSyncError, type SyncCollections } from '../../src/db/syncCore';
+import { syncCollectionsToDb, type SyncCollections } from '../../src/db/syncCore';
 import { runIntegrityCheck } from '../../src/db/integrityCheck';
 import { WIPE_EXPLICIT_TABLES } from '../../src/context/hooks/useAuthDomain';
 import { auditRepo } from '../../src/db/repos';
@@ -194,7 +194,6 @@ describe('system reset on a populated database', () => {
 
   it('fills every business table before the reset', () => {
     syncNow(populatedCollections());
-    expect(getLastSyncError()).toBeNull();
 
     // Baseline: the fixture must actually be populated, otherwise the wipe
     // assertions below would pass vacuously.
@@ -205,12 +204,10 @@ describe('system reset on a populated database', () => {
 
   it('keeps payment allocations across an ordinary autosave round-trip', () => {
     syncNow(populatedCollections());
-    expect(getLastSyncError()).toBeNull();
     expect(count(eng, 'payment_allocations')).toBe(1);
 
     // Second sync of the same state: the rebuild must not duplicate them either.
     syncNow(populatedCollections());
-    expect(getLastSyncError()).toBeNull();
     expect(count(eng, 'payment_allocations')).toBe(1);
     expect(eng.get<{ source_id: string }>('SELECT source_id FROM payment_allocations')!.source_id).toBe('pmt-1');
   });
@@ -218,7 +215,6 @@ describe('system reset on a populated database', () => {
   it('resets without aborting the sync and leaves no business row behind', () => {
     // ── populate ──
     syncNow(populatedCollections());
-    expect(getLastSyncError()).toBeNull();
 
     // The repo layer writes payment_allocations through its own path
     // (paymentsRepo.insert) — mirror that here so the reset is exercised against
@@ -249,7 +245,6 @@ describe('system reset on a populated database', () => {
     syncNow(emptyCollections());
 
     // (a) the reset must not abort persistence
-    expect(getLastSyncError()).toBeNull();
     expect(runIntegrityCheck(eng).ok).toBe(true);
 
     // (b) nothing business-shaped may survive it

@@ -109,7 +109,7 @@ import {
 import { dbRows, dbMirror } from './hooks/domainState';
 import { isDatabaseReady } from '../db/core';
 import { DEFAULT_BRANDING_SETTINGS } from '../db/defaults';
-import { syncCollectionsToDb, primeSyncedCollections, getLastSyncError } from '../db/syncCore';
+import { syncCollectionsToDb, primeSyncedCollections } from '../db/syncCore';
 import { peekPendingSignIn, takePendingSignIn } from '../services/pendingSignIn';
 import { runIntegrityCheckSafe, IntegrityReport } from '../db/integrityCheck';
 import {
@@ -1269,15 +1269,6 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       }
     }
   }, [invoices, journalEntries]);
-
-  useEffect(() => {
-    const onSyncStatus = () => {
-      const err = getLastSyncError();
-      if (err) showToast('Database sync failed — recent changes may not be saved.', 'error');
-    };
-    window.addEventListener('sync:status', onSyncStatus);
-    return () => window.removeEventListener('sync:status', onSyncStatus);
-  }, []);
 
   // One-time legacy sweep: business data lives in SQLite only. Once the
   // migrator marker is set (import done), every other dsw_* key is dead

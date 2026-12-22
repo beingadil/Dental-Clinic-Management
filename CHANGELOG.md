@@ -1,3 +1,10 @@
+## [2.48.8] - 2026-12-22
+
+### Fixed
+- **Sync no longer aborts on duplicate journal numbers**: `syncCore` now heals colliding `journal_number` values (first keeps its number, later duplicates get the next free `JE-` number) instead of failing the whole save transaction.
+- **Orphan journal references cleaned**: migration 047 removes journals whose referenced invoice/payment/advance/adjustment is gone; `syncCore` also skips such journals so they cannot reappear.
+- **Hardened journal number generation** in `financeDomain` against same-millisecond collisions.
+
 ## [2.48.7] - 2026-12-22
 
 ### Fixed

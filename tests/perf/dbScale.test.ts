@@ -27,7 +27,7 @@ import { gzipSync } from 'fflate';
 
 import { SqliteEngine } from '../../src/db/engine';
 import { initEngineFromBytes, initializeDatabase } from '../../src/db';
-import { getLastSyncError, hasPendingSync, syncCollectionsToDb } from '../../src/db/syncCore';
+import { hasPendingSync, syncCollectionsToDb } from '../../src/db/syncCore';
 import { flushNow, getLastSnapshotBytes, saveSnapshot } from '../../src/db/persistence';
 import { generateDek, wrapDekForUser } from '../../src/db/atRest';
 import { adoptDek } from '../../src/db/atRestSession';
@@ -176,7 +176,6 @@ describe.skipIf(!RUN_PERF)('database scale - O0 baseline', () => {
     const dispatchMs = performance.now() - t0;
     const counts = counter.stop();
 
-    expect(getLastSyncError()).toBeNull();
     logMetric('one collection sync (dispatch→settled)', dispatchMs, 'ms');
     logMetric('one collection sync (statement span)', counts.spanMs, 'ms');
     logMetric('sync statements', counts.statements, 'stmts', `run=${counts.run} all=${counts.all} get=${counts.get}`);

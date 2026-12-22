@@ -365,7 +365,7 @@ export const buildInvoiceJournal = (
 
   return {
     id: generateId('jrn'),
-    journal_number: `JRN-INV-${invoice.invoice_number.replace(/[^0-9]/g, '') || Date.now()}`,
+    journal_number: `JRN-INV-${invoice.invoice_number.replace(/[^0-9]/g, '') || `${Date.now()}-${Math.random().toString(36).slice(2, 6)}`}`,
     date: invoice.created_at || getTodayStr(),
     event_type: 'invoice_issued',
     reference_type: 'invoice',
@@ -442,7 +442,7 @@ export const buildPaymentJournal = (
 
   return {
     id: generateId('jrn'),
-    journal_number: `JRN-PAY-${payment.payment_number?.replace(/[^0-9]/g, '') || Date.now()}`,
+    journal_number: `JRN-PAY-${payment.payment_number?.replace(/[^0-9]/g, '') || `${Date.now()}-${Math.random().toString(36).slice(2, 6)}`}`,
     date: payment.payment_date || getTodayStr(),
     event_type: 'payment_received',
     reference_type: 'payment',
@@ -490,7 +490,7 @@ export const buildAdvanceDepositJournal = (
 
   return {
     id: generateId('jrn'),
-    journal_number: `JRN-ADV-${advance.payment_number.replace(/[^0-9]/g, '') || Date.now()}`,
+    journal_number: `JRN-ADV-${advance.payment_number.replace(/[^0-9]/g, '') || `${Date.now()}-${Math.random().toString(36).slice(2, 6)}`}`,
     date: advance.payment_date || getTodayStr(),
     event_type: 'advance_deposited',
     reference_type: 'advance_payment',
@@ -538,7 +538,7 @@ export const buildApplyAdvanceJournal = (
 
   return {
     id: generateId('jrn'),
-    journal_number: `JRN-ALLOC-${Date.now().toString(36).toUpperCase()}`,
+    journal_number: `JRN-ALLOC-${Date.now().toString(36).toUpperCase()}-${Math.random().toString(36).slice(2, 6).toUpperCase()}`,
     date: getTodayStr(),
     event_type: 'advance_applied',
     reference_type: 'advance_allocation',
@@ -632,7 +632,7 @@ export const buildAdjustmentJournal = (
 
   return {
     id: generateId('jrn'),
-    journal_number: `JRN-ADJ-${adj.adjustment_number.replace(/[^0-9]/g, '') || Date.now()}`,
+    journal_number: `JRN-ADJ-${adj.adjustment_number.replace(/[^0-9]/g, '') || `${Date.now()}-${Math.random().toString(36).slice(2, 6)}`}`,
     date: adj.date || getTodayStr(),
     event_type: adj.type,
     reference_type: 'adjustment',

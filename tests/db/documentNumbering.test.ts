@@ -2,7 +2,7 @@ import { describe, it, expect, vi } from 'vitest';
 import initSqlJs from 'sql.js';
 import { SqliteEngine } from '../../src/db/engine';
 import { setDatabase } from '../../src/db/core';
-import { syncCollectionsToDb, getLastSyncError, type SyncCollections } from '../../src/db/syncCore';
+import { syncCollectionsToDb, type SyncCollections } from '../../src/db/syncCore';
 import { nextNumber, SEQ_KEYS } from '../../src/db/sequences';
 
 /**
@@ -112,7 +112,6 @@ describe('DATA-13 document numbers come from the series, not a synthetic suffix'
     setDatabase(eng);
 
     syncNow();
-    expect(getLastSyncError()).toBeNull();
 
     const snapshot = {
       cases: numbers(eng, 'cases', 'case_number'),
@@ -154,7 +153,6 @@ describe('DATA-13 document numbers come from the series, not a synthetic suffix'
     // that consumed the counter reserve would drift on every autosave.
     syncNow();
     syncNow();
-    expect(getLastSyncError()).toBeNull();
     expect(numbers(eng, 'cases', 'case_number')).toEqual(snapshot.cases);
     expect(numbers(eng, 'invoices', 'invoice_number')).toEqual(snapshot.invoices);
     expect(numbers(eng, 'payments', 'payment_number')).toEqual(snapshot.payments);

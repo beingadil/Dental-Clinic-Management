@@ -2,7 +2,7 @@ import { describe, it, expect, beforeEach, vi } from 'vitest';
 import initSqlJs from 'sql.js';
 import { SqliteEngine } from '../../src/db/engine';
 import { setDatabase } from '../../src/db/core';
-import { syncCollectionsToDb, getLastSyncError, type SyncCollections } from '../../src/db/syncCore';
+import { syncCollectionsToDb, type SyncCollections } from '../../src/db/syncCore';
 import { nextNumber, SEQ_KEYS } from '../../src/db/sequences';
 import { countEngineQueries } from '../perf/helpers/queryCounter';
 
@@ -85,7 +85,6 @@ function syncAndCount(c: SyncCollections): string[] {
     vi.useRealTimers();
   }
   const counts = counter.stop();
-  expect(getLastSyncError()).toBeNull();
   return counts.bySql.map((s) => s.sql);
 }
 

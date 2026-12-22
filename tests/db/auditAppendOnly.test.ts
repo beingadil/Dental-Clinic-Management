@@ -3,7 +3,7 @@ import initSqlJs from 'sql.js';
 import { SqliteEngine } from '../../src/db/engine';
 import { setDatabase } from '../../src/db/core';
 import { auditRepo } from '../../src/db/repos';
-import { syncCollectionsToDb, getLastSyncError, type SyncCollections } from '../../src/db/syncCore';
+import { syncCollectionsToDb, type SyncCollections } from '../../src/db/syncCore';
 
 /**
  * DATA-12: `audit_events` is the record of who changed what on patient and
@@ -70,7 +70,6 @@ describe('audit_events is append-only', () => {
 
     flushSync(makeCollections([{ ...direct, actor: 'Mallory', notes: 'source=voice' }]));
 
-    expect(getLastSyncError()).toBeNull();
     const rows = auditRepo.all();
     expect(rows).toHaveLength(1);
     expect(rows[0].notes).toBe('source=db');

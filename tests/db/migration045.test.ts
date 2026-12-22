@@ -88,7 +88,7 @@ describe('migration 045 — sync bookkeeping is bounded', () => {
     const e = await v44Engine();
     e.migrate();
     const row = e.get<{ value: string }>("SELECT value FROM app_meta WHERE key = 'schema_version'");
-    expect(row?.value).toBe('46');
+    expect(row?.value).toBe('47');
   });
 });
 

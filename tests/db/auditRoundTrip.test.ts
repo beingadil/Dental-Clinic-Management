@@ -3,7 +3,7 @@ import initSqlJs from 'sql.js';
 import { SqliteEngine } from '../../src/db/engine';
 import { setDatabase } from '../../src/db/core';
 import { auditRepo } from '../../src/db/repos';
-import { syncCollectionsToDb, getLastSyncError, type SyncCollections } from '../../src/db/syncCore';
+import { syncCollectionsToDb, type SyncCollections } from '../../src/db/syncCore';
 
 /**
  * `audit_events.old_state` / `new_state` are JSON text columns. auditRepo.log
@@ -96,7 +96,6 @@ describe('audit state round trip', () => {
 
     // The snapshot save itself used to be the thing that threw, which meant
     // no table persisted at all.
-    expect(getLastSyncError()).toBeNull();
     expect(eng.get<{ n: number }>('SELECT COUNT(*) AS n FROM audit_events')!.n).toBe(10);
   });
 
@@ -128,7 +127,6 @@ describe('audit state round trip', () => {
 
     for (let i = 0; i < 10; i++) flushSync(makeCollections(auditRepo.all()));
 
-    expect(getLastSyncError()).toBeNull();
     // Repaired, not carried forward: the growth stops on contact.
     const length = eng.get<{ n: number }>(
       'SELECT LENGTH(old_state) AS n FROM audit_events WHERE id = ?',

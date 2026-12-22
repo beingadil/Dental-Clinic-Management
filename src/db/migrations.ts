@@ -2483,6 +2483,16 @@ export const MIGRATION_046_DROP_SYNC_TRIGGERS: Migration = {
   ],
 };
 
+export const MIGRATION_047_CLEAN_ORPHAN_JOURNALS: Migration = {
+  version: 47,
+  name: 'clean_orphan_journals',
+  statements: [
+    `DELETE FROM journal_lines WHERE journal_id IN (SELECT id FROM journal_entries WHERE reference_id IS NOT NULL AND ((reference_type = 'invoice' AND reference_id NOT IN (SELECT id FROM invoices)) OR (reference_type = 'payment' AND reference_id NOT IN (SELECT id FROM payments)) OR (reference_type = 'advance_payment' AND reference_id NOT IN (SELECT id FROM advance_payments)) OR (reference_type = 'advance_allocation' AND reference_id NOT IN (SELECT id FROM invoices)) OR (reference_type = 'adjustment' AND reference_id NOT IN (SELECT id FROM account_adjustments))))`,
+    `DELETE FROM journal_entries WHERE reference_id IS NOT NULL AND ((reference_type = 'invoice' AND reference_id NOT IN (SELECT id FROM invoices)) OR (reference_type = 'payment' AND reference_id NOT IN (SELECT id FROM payments)) OR (reference_type = 'advance_payment' AND reference_id NOT IN (SELECT id FROM advance_payments)) OR (reference_type = 'advance_allocation' AND reference_id NOT IN (SELECT id FROM invoices)) OR (reference_type = 'adjustment' AND reference_id NOT IN (SELECT id FROM account_adjustments)))`,
+    `INSERT OR REPLACE INTO app_meta (key, value) VALUES ('schema_version', '47')`,
+  ],
+};
+
 export const MIGRATIONS: Migration[] = [  MIGRATION_001_INITIAL_SCHEMA,
   MIGRATION_002_PRAGMAS_AND_FTS,
   MIGRATION_003_DEMO_FIXTURES,
@@ -2529,6 +2539,7 @@ export const MIGRATIONS: Migration[] = [  MIGRATION_001_INITIAL_SCHEMA,
   MIGRATION_044_AUDIT_APPEND_ONLY,
   MIGRATION_045_SYNC_BOOKKEEPING_CAP,
   MIGRATION_046_DROP_SYNC_TRIGGERS,
+  MIGRATION_047_CLEAN_ORPHAN_JOURNALS,
 ];
 
 /**

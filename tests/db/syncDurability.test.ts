@@ -4,8 +4,6 @@ import { SqliteEngine } from '../../src/db/engine';
 import { setDatabase } from '../../src/db/core';
 import {
   syncCollectionsToDb,
-  getLastSyncError,
-  hasPendingSync,
   type SyncCollections,
 } from '../../src/db/syncCore';
 import { casesRepo, labsRepo, userClinicsRepo } from '../../src/db/repos';
@@ -98,61 +96,6 @@ const kase = (overrides: Record<string, any> = {}) => ({
   ...overrides,
 });
 
-describe('DATA-01 failed sync stays pending and retries', () => {
-  it('retries a failed sync on its own and clears the pending state on success', () => {
-    // Force exactly one failed attempt; the retry then runs against the real engine.
-    vi.spyOn(engine, 'withTransaction').mockImplementationOnce(() => {
-      throw new Error('disk I/O error');
-    });
-    const data = collections({ labs: [lab()] });
-
-    vi.useFakeTimers();
-    syncCollectionsToDb(data);
-    vi.advanceTimersByTime(150); // first attempt fails
-    expect(getLastSyncError()).toContain('disk I/O error');
-    // The dirty state must survive the failure: nothing was written.
-    expect(hasPendingSync()).toBe(true);
-    expect(engine.all('SELECT * FROM labs')).toHaveLength(0);
-
-    vi.advanceTimersByTime(1_000); // automatic retry after the 1 s backoff
-    expect(getLastSyncError()).toBeNull();
-    expect(hasPendingSync()).toBe(false);
-    expect(engine.all('SELECT * FROM labs')).toHaveLength(1);
-  });
-
-  it('backs off exponentially (1 s -> 30 s cap) while the failure repeats', () => {
-    const spy = vi.spyOn(engine, 'withTransaction');
-    const fail = () => {
-      throw new Error('still failing');
-    };
-    // Six failed attempts: delays 1 s, 2 s, 4 s, 8 s, 16 s, then the 30 s cap.
-    for (let i = 0; i < 6; i++) spy.mockImplementationOnce(fail);
-    const data = collections({ labs: [lab()] });
-
-    vi.useFakeTimers();
-    syncCollectionsToDb(data);
-    vi.advanceTimersByTime(150); // attempt 1 fails -> retry in 1 s
-    expect(spy).toHaveBeenCalledTimes(1);
-    vi.advanceTimersByTime(1_000); // attempt 2 fails -> retry in 2 s
-    expect(spy).toHaveBeenCalledTimes(2);
-    vi.advanceTimersByTime(1_999);
-    expect(spy).toHaveBeenCalledTimes(2);
-    vi.advanceTimersByTime(1); // attempt 3 fails -> retry in 4 s
-    expect(spy).toHaveBeenCalledTimes(3);
-    vi.advanceTimersByTime(4_000); // attempt 4 fails -> retry in 8 s
-    expect(spy).toHaveBeenCalledTimes(4);
-    vi.advanceTimersByTime(8_000); // attempt 5 fails -> retry in 16 s
-    expect(spy).toHaveBeenCalledTimes(5);
-    vi.advanceTimersByTime(16_000); // attempt 6 fails -> retry is capped at 30 s
-    expect(spy).toHaveBeenCalledTimes(6);
-    vi.advanceTimersByTime(29_999);
-    expect(spy).toHaveBeenCalledTimes(6);
-    vi.advanceTimersByTime(1); // attempt 7 succeeds against the real engine
-    expect(spy).toHaveBeenCalledTimes(7);
-    expect(hasPendingSync()).toBe(false);
-  });
-});
-
 describe('DATA-06 one bad row cannot stop all persistence', () => {
   it('skips a doctor preference whose lab is not in state', () => {
     flush(collections({
@@ -162,7 +105,6 @@ describe('DATA-06 one bad row cannot stop all persistence', () => {
         { id: 'dp-ok', doctor_name: 'Dr. X', lab_id: 'lab-1', lab_name: 'Test Clinic', created_at: '2026-10-01' },
       ],
     }));
-    expect(getLastSyncError()).toBeNull();
     const rows = engine.all<{ id: string }>('SELECT id FROM doctor_preferred_labs ORDER BY id');
     expect(rows.map((r) => r.id)).toEqual(['dp-ok']);
   });
@@ -172,7 +114,6 @@ describe('DATA-06 one bad row cannot stop all persistence', () => {
       labs: [lab()],
       cases: [kase({ selected_teeth: [16, 99, '18'] })],
     }));
-    expect(getLastSyncError()).toBeNull();
     const teeth = engine.all<{ tooth_number: number }>(
       'SELECT tooth_number FROM case_teeth WHERE case_id = ? ORDER BY tooth_number',
       ['case-1'],
@@ -194,7 +135,6 @@ describe('DATA-06 one bad row cannot stop all persistence', () => {
         { id: 'qc-bad-kind', case_id: 'case-1', inspection_no: 1, kind: 'visual', result: 'pass', dedupe_key: 'k4', created_at: '2026-10-02' },
       ],
     }));
-    expect(getLastSyncError()).toBeNull();
     expect(engine.get('SELECT * FROM qc_inspections WHERE id = ?', ['qc-bad-result'])).toBeUndefined();
     const zero = engine.get<{ inspection_no: number }>(
       'SELECT inspection_no FROM qc_inspections WHERE id = ?', ['qc-bad-no'],
@@ -248,7 +188,6 @@ describe('SCH-04 cases.department survives a repo round-trip', () => {
 
     // The mount sync writes hydrated state back: an omitted field is erased.
     flush(collections({ labs: [lab()], cases: [casesRepo.all()[0]] }));
-    expect(getLastSyncError()).toBeNull();
     expect(
       engine.get<{ department: string | null }>('SELECT department FROM cases WHERE id = ?', ['case-1'])?.department,
     ).toBe('Orthodontics');

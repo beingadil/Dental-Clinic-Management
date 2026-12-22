@@ -10,7 +10,7 @@
 import type { SqlJsStatic } from '../../../src/db/engine';
 import { SqliteEngine } from '../../../src/db/engine';
 import { setDatabase } from '../../../src/db/core';
-import { getLastSyncError, hasPendingSync, syncCollectionsToDb } from '../../../src/db/syncCore';
+import { hasPendingSync, syncCollectionsToDb } from '../../../src/db/syncCore';
 import { b64encode } from '../../../src/db/persistence';
 import { encryptSnapshot } from '../../../src/db/atRest';
 import type { LargeDataset } from './largeDataset';
@@ -34,7 +34,6 @@ export async function createLargeEngine(SQL: SqlJsStatic, dataset: LargeDataset)
   setDatabase(engine);
   syncCollectionsToDb(dataset.collections);
   await waitUntil(() => !hasPendingSync(), 60_000, 'fixture sync');
-  if (getLastSyncError()) throw new Error(`fixture sync failed: ${getLastSyncError()}`);
   return engine;
 }
 

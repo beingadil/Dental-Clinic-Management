@@ -19,8 +19,8 @@
 
 - `src/db/migrations.ts` — ordered, append-only; each runs inside a transaction.
 - Applied versions recorded in `schema_migrations`; re-runs skip applied versions (idempotent).
-- Current: 46 applied migrations, `001_initial_schema` through
-  `046_drop_sync_triggers` (for example `002_pragmas_and_fts`,
+- Current: 47 applied migrations, `001_initial_schema` through
+  `047_clean_orphan_journals` (for example `002_pragmas_and_fts`,
   `003_demo_fixtures` (reserved), `006_qc_inspections` (append-only quality
   stream), `018_doc_sequences`, `023_catalog_categories`, `024_remove_reversal`).
   See `src/db/migrations.ts` for the full numbered list; it changes with every
@@ -39,7 +39,7 @@
   `PRAGMA foreign_key_check` is structurally blind to a dangling category, so
   `integrityCheck.ts` carries a targeted query for it.
 
-## Schema (v46)
+## Schema (v47)
 
 ```
 users ─┬─< sessions

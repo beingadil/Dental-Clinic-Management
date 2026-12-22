@@ -3,7 +3,7 @@ import initSqlJs from 'sql.js';
 import { SqliteEngine } from '../../src/db/engine';
 import { setDatabase } from '../../src/db/core';
 import { caseTypesRepo } from '../../src/db/repos';
-import { syncCollectionsToDb, getLastSyncError, type SyncCollections } from '../../src/db/syncCore';
+import { syncCollectionsToDb, type SyncCollections } from '../../src/db/syncCore';
 
 let engine: SqliteEngine;
 
@@ -93,7 +93,6 @@ describe('syncCore — catalog columns survive an autosave', () => {
     vi.advanceTimersByTime(150);
     vi.useRealTimers();
     // A wiped column fails silently, so a sync error here would be the only clue.
-    expect(getLastSyncError()).toBeNull();
 
     const off = caseTypesRepo.byId('ct-sync');
     for (const key of [

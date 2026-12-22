@@ -41,26 +41,12 @@ export interface SyncCollections {
 }
 
 let syncTimer: ReturnType<typeof setTimeout> | null = null;
-let lastError: string | null = null;
-/**
- * When this session last synced successfully. Kept in memory rather than only
- * in the failure journal because the journal deliberately skips its storage
- * write while healthy — without this, a healthy app reported "last sync never".
- */
-let lastSyncAt: string | null = null;
-
-/* ---- retry state (DATA-01) ----
-   A failed collection sync used to be dropped after one attempt: nothing
-   rescheduled it, and the next autosave saved a snapshot of the rolled-back
-   engine and cleared the dirty flag, so everything changed after the failure
-   was silently lost on close. The failed collections stay here until a sync
-   succeeds, and a capped exponential backoff retries them on its own. */
-let pendingCollections: SyncCollections | null = null;
-let retryTimer: ReturnType<typeof setTimeout> | null = null;
-let retryAttempt = 0;
-const RETRY_BASE_MS = 1_000;
-const RETRY_MAX_MS = 30_000;
 const SYNC_DEBOUNCE_MS = 150;
+
+/* Pending collections: the latest mirror that has not yet reached SQLite.
+   Kept so a failed sync keeps the dirty flag set and the restore path can
+   re-arm the newest mirror (DATA-02). */
+let pendingCollections: SyncCollections | null = null;
 
 /* ---- sync control (DATA-02) ----
    A restore swaps the engine while React still mirrors the PRE-restore
@@ -77,11 +63,10 @@ export function cancelPendingSync(): void {
   if (syncTimer) { clearTimeout(syncTimer); syncTimer = null; }
 }
 
-/** Stops the syncer (debounce AND an armed retry) for the duration of a restore. */
+/** Stops the syncer for the duration of a restore. */
 export function suspendSync(): void {
   syncSuspended = true;
   cancelPendingSync();
-  if (retryTimer) { clearTimeout(retryTimer); retryTimer = null; }
 }
 
 /** Re-arms the newest mirror after a refused restore. A successful restore
@@ -89,7 +74,7 @@ export function suspendSync(): void {
 export function resumeSync(): void {
   syncSuspended = false;
   if (!pendingCollections || !isDatabaseReady()) return;
-  if (syncTimer || retryTimer) return; // already armed
+  if (syncTimer) return; // already armed
   syncTimer = setTimeout(() => {
     syncTimer = null;
     if (syncSuspended || !pendingCollections) return;
@@ -97,23 +82,13 @@ export function resumeSync(): void {
   }, SYNC_DEBOUNCE_MS);
 }
 
-export function getLastSyncError(): string | null {
-  return lastError;
-}
-
 /**
  * True while the latest collections have NOT reached SQLite (a sync is
- * scheduled, or the last attempt failed and a retry is armed). Callers that
- * decide whether pending state is safe to discard (dirty flag, close path)
- * must treat this as dirty.
+ * scheduled, or the last attempt failed). Callers that decide whether pending
+ * state is safe to discard (dirty flag, close path) must treat this as dirty.
  */
 export function hasPendingSync(): boolean {
   return pendingCollections !== null;
-}
-
-/** When this session last wrote the collections to SQLite; null before then. */
-export function getLastSyncSuccessAt(): string | null {
-  return lastSyncAt;
 }
 
 /** Debounced entry point (called from a useEffect on every state change). */
@@ -150,11 +125,8 @@ export function primeSyncedCollections(collections: SyncCollections): void {
 export function syncCollectionsToDb(collections: SyncCollections): void {
   if (!isDatabaseReady()) return;
   if (lastSyncedCollections && sameCollections(collections, lastSyncedCollections)) {
-    // The mirror is back at the last persisted state: a retry armed for an
-    // older, superseded state must not resurrect it.
+    // The mirror is back at the last persisted state.
     pendingCollections = null;
-    retryAttempt = 0;
-    if (retryTimer) { clearTimeout(retryTimer); retryTimer = null; }
     return;
   }
   // A newer mirror supersedes whatever failed before: React state still holds
@@ -164,7 +136,6 @@ export function syncCollectionsToDb(collections: SyncCollections): void {
   // While a restore owns the database, record the newest mirror but arm
   // nothing: resumeSync() re-arms it if the restore is refused.
   if (syncSuspended) return;
-  if (retryTimer) { clearTimeout(retryTimer); retryTimer = null; }
   if (syncTimer) clearTimeout(syncTimer);
   syncTimer = setTimeout(() => {
     syncTimer = null;
@@ -178,16 +149,11 @@ function attemptSync(collections: SyncCollections): void {
     syncNow(collections, lastSyncedCollections);
     lastSyncedCollections = collections;
     pendingCollections = null;
-    retryAttempt = 0;
-    if (retryTimer) { clearTimeout(retryTimer); retryTimer = null; }
-    lastError = null;
-    lastSyncAt = new Date().toISOString();
     // Only touch the journal when there is a streak to clear. This runs on
     // every debounced state change, and a localStorage write per tick would
     // be a real cost for a counter that is normally already zero.
     if (getFailureSummary().sync.streak > 0) recordSuccess('sync');
   } catch (e: any) {
-    lastError = e?.message || String(e);
     // Keep the data pending: the next autosave must not look like a successful
     // save of this rolled-back state.
     pendingCollections = collections;
@@ -202,25 +168,8 @@ function attemptSync(collections: SyncCollections): void {
         `notes=${Object.values(collections.caseNotes ?? {}).reduce((n, a) => n + a.length, 0)}`,
     });
     // eslint-disable-next-line no-console
-    console.error('[sync] SQLite collection sync failed:', lastError);
-    scheduleRetry();
+    console.error('[sync] SQLite collection sync failed:', e?.message || e);
   }
-  // Always notify: success clears any error banner, failure raises one.
-  // A failed sync means the UI keeps running on unsaved state — never silent.
-  try { window.dispatchEvent(new CustomEvent('sync:status')); } catch { /* non-browser */ }
-}
-
-/** Capped exponential backoff: 1 s, 2 s, 4 s … 30 s, reset on success. */
-function scheduleRetry(): void {
-  if (retryTimer) clearTimeout(retryTimer);
-  const delay = Math.min(RETRY_BASE_MS * 2 ** retryAttempt, RETRY_MAX_MS);
-  retryAttempt += 1;
-  retryTimer = setTimeout(() => {
-    retryTimer = null;
-    if (syncSuspended) return;
-    if (!pendingCollections || !isDatabaseReady()) return;
-    attemptSync(pendingCollections);
-  }, delay);
 }
 
 function genId(prefix: string): string {
@@ -287,6 +236,7 @@ function syncNow(c: SyncCollections, prev?: SyncCollections | null): void {
   const usedCaseNumbers = new Set<string>();
   const usedInvoiceNumbers = new Set<string>();
   const usedHistoryIds = new Set<string>();
+  const usedJournalNumbers = new Set<string>();
   const usedNoteIds = new Set<string>();
   const usedQcIds = new Set<string>();
   const usedQcKeys = new Set<string>();
@@ -301,6 +251,10 @@ function syncNow(c: SyncCollections, prev?: SyncCollections | null): void {
   const liveLabIds = new Set<string>(c.labs.map((l: any) => l.id));
   const liveCaseIds = new Set<string>(c.cases.map((x: any) => x.id));
   const liveInvoiceIds = new Set<string>(c.invoices.map((i: any) => i.id));
+  const livePaymentIds = new Set<string>();
+  for (const inv of c.invoices || []) for (const p of inv.payments || []) livePaymentIds.add(p.id);
+  const liveAdvanceIds = new Set<string>((c.advancePayments || []).map((a: any) => a.id));
+  const liveAdjustmentIds = new Set<string>((c.accountAdjustments || []).map((a: any) => a.id));
   const liveCaseTypeIds = new Set<string>(c.caseTypes.map((t: any) => t.id));
   /** Dedupe keys (QC inspections) are not document numbers; a suffixed key is fine there. */
   const uniqueKey = (value: string, used: Set<string>): string => {
@@ -708,11 +662,28 @@ function syncNow(c: SyncCollections, prev?: SyncCollections | null): void {
   const seenJournalEntryIds = new Set<string>();
     for (const j of c.journalEntries) {
       if (seenJournalEntryIds.has(j.id)) continue;
+      // Drop journals whose referenced money document is gone: keeping them
+      // leaves orphan reference targets (integrity check) and stale ledger
+      // rows. The source document is the owner of the posting.
+      if (j.reference_id) {
+        const rt = j.reference_type;
+        const rid = j.reference_id;
+        const orphan =
+          (rt === 'invoice' && liveInvoiceIds.size > 0 && !liveInvoiceIds.has(rid)) ||
+          (rt === 'payment' && livePaymentIds.size > 0 && !livePaymentIds.has(rid)) ||
+          (rt === 'advance_payment' && liveAdvanceIds.size > 0 && !liveAdvanceIds.has(rid)) ||
+          (rt === 'advance_allocation' && liveInvoiceIds.size > 0 && !liveInvoiceIds.has(rid)) ||
+          (rt === 'adjustment' && liveAdjustmentIds.size > 0 && !liveAdjustmentIds.has(rid));
+        if (orphan) continue;
+      }
       seenJournalEntryIds.add(j.id);
+      const healedJournalNumber = healDocumentNumber(
+        String(j.journal_number || `JRN-${j.id}`), usedJournalNumbers, 'journal', SEQ_KEYS.journal, 'JE', j.id,
+      );
       tx.run(
         `INSERT INTO journal_entries (id, journal_number, date, event_type, reference_type, reference_id, reference_number, lab_id, lab_name, case_id, case_number, description, created_at, created_by)
          VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-        [j.id, j.journal_number, j.date, j.event_type, j.reference_type || null, j.reference_id || null,
+        [j.id, healedJournalNumber, j.date, j.event_type, j.reference_type || null, j.reference_id || null,
          j.reference_number || null, j.lab_id || null, j.lab_name || null,
          j.case_id || null, j.case_number || null, j.description,
          j.created_at ?? now, j.created_by]

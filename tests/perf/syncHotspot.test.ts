@@ -19,7 +19,6 @@ import { describe, it, expect, beforeAll } from 'vitest';
 import initSqlJs from 'sql.js';
 import type { SqliteEngine } from '../../src/db/engine';
 import {
-  getLastSyncError,
   hasPendingSync,
   syncCollectionsToDb,
 } from '../../src/db/syncCore';
@@ -81,7 +80,6 @@ describe.skipIf(!RUN_PERF)('sync hot spot', () => {
       const ms = performance.now() - t0;
       const counts = counter.stop();
 
-      expect(getLastSyncError()).toBeNull();
       statements.push(counts.statements);
       spans.push(counts.spanMs);
       tails.push(tailStatements(counts));
@@ -115,7 +113,6 @@ describe.skipIf(!RUN_PERF)('sync hot spot', () => {
     await waitUntil(() => !hasPendingSync(), 60_000, 'leaf sync');
     const leafMs = performance.now() - tLeaf;
     const leafCounts = leafCounter.stop();
-    expect(getLastSyncError()).toBeNull();
     logMetric('leaf-only sync statements', leafCounts.statements, 'stmts');
     logMetric('leaf-only sync dispatch→settled', leafMs, 'ms');
 

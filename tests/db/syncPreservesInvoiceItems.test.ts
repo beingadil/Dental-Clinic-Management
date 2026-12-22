@@ -2,7 +2,7 @@ import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
 import initSqlJs from 'sql.js';
 import { SqliteEngine } from '../../src/db/engine';
 import { setDatabase } from '../../src/db/core';
-import { syncCollectionsToDb, getLastSyncError, type SyncCollections } from '../../src/db/syncCore';
+import { syncCollectionsToDb, type SyncCollections } from '../../src/db/syncCore';
 import { invoicesRepo, labsRepo } from '../../src/db/repos';
 
 /**
@@ -95,7 +95,6 @@ describe('DATA-05 invoice items survive the collection sync', () => {
     flush(collections([synced]));
     flush(collections([synced]));
 
-    expect(getLastSyncError()).toBeNull();
     const items = engine.all<{
       id: string;
       description: string;

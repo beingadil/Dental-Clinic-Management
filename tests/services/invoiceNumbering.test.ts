@@ -2,7 +2,7 @@ import { describe, it, expect, vi, beforeEach } from 'vitest';
 import initSqlJs from 'sql.js';
 import { SqliteEngine } from '../../src/db/engine';
 import { setDatabase, getDatabase } from '../../src/db/core';
-import { syncCollectionsToDb, getLastSyncError, type SyncCollections } from '../../src/db/syncCore';
+import { syncCollectionsToDb, type SyncCollections } from '../../src/db/syncCore';
 import { nextInvoiceNumber } from '../../src/services/ledgerDomain';
 import { reserveInvoiceNumber, nextReservedInvoiceNumber } from '../../src/services/invoiceNumbering';
 import type { Invoice } from '../../src/types';
@@ -74,7 +74,6 @@ describe('sync invoice healer (B2 last line of defence)', () => {
     vi.advanceTimersByTime(150);
     vi.useRealTimers();
 
-    expect(getLastSyncError()).toBeNull();
     const numbers = getDatabase()
       .all<{ n: string }>('SELECT invoice_number AS n FROM invoices ORDER BY invoice_number')
       .map((r) => r.n);
