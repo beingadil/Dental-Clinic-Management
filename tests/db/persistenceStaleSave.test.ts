@@ -64,9 +64,12 @@ describe('an abandoned IPC save never overwrites a newer snapshot', () => {
     vi.useFakeTimers();
     try {
       const first = persistence.saveSnapshot(engine);
-      // Let sealing finish and the IPC call start.
-      for (let i = 0; i < 50 && call === 0; i++) await vi.advanceTimersByTimeAsync(0);
-      expect(call).toBe(1);
+      // Sealing is real WebCrypto, which resolves on the real event loop, not on
+      // fake timers. vi.waitFor polls with real timers, so it lets the seal
+      // finish and the IPC call start even when the machine is under load.
+      // Each poll advances fake time by 25 ms, so the 30 s IPC timeout cannot
+      // fire while we wait.
+      await vi.waitFor(() => expect(call).toBe(1), { timeout: 15_000, interval: 25 });
 
       // The IPC timeout fires: the save reports failure, the write is still out.
       await vi.advanceTimersByTimeAsync(30_000);
@@ -74,18 +77,16 @@ describe('an abandoned IPC save never overwrites a newer snapshot', () => {
 
       engine.run("INSERT INTO labs (id, name, created_at) VALUES ('l2', 'Two', '2026-01-01')");
       const second = persistence.saveSnapshot(engine);
-      for (let i = 0; i < 50 && call === 1; i++) await vi.advanceTimersByTimeAsync(0);
+      await vi.waitFor(() => expect(call).toBe(2), { timeout: 15_000, interval: 25 });
       await expect(second).resolves.toBe(true);
-      expect(call).toBe(2);
 
       // The abandoned first write completes NOW - after the newer one.
       releaseFirst();
-      for (let i = 0; i < 10; i++) await vi.advanceTimersByTimeAsync(0);
       // The generation guard notices the stale landing and rewrites the
-      // current state; the debounce is 400 ms.
-      for (let i = 0; i < 100 && call < 3; i++) await vi.advanceTimersByTimeAsync(100);
+      // current state after the 400 ms debounce. waitFor advances the fake
+      // debounce and yields to the real event loop for the seal.
+      await vi.waitFor(() => expect(call).toBe(3), { timeout: 15_000, interval: 100 });
 
-      expect(call).toBe(3);
       expect(await decryptSnapshot(disk.bytes, atRestKey.dek!)).toEqual(engine.export());
     } finally {
       vi.useRealTimers();
