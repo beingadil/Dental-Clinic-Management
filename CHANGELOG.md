@@ -1,3 +1,8 @@
+## [2.48.4] - 2026-12-22
+
+### Fixed
+- **Flaky stale-save timing test**: `tests/db/persistenceStaleSave.test.ts` now waits with `vi.waitFor` instead of a fixed loop of `advanceTimersByTimeAsync(0)`. Sealing uses real WebCrypto, so the fixed loop could give up before the IPC save started under CI load.
+
 ## [2.48.3] - 2026-12-22
 
 ### Fixed
