@@ -166,24 +166,10 @@ export function useTransactionCommands(deps: {
       paymentId,
     });
 
-    // 1. Update Invoices
-    setInvoices((prev) =>
-      prev.map((inv) => {
-        const slice = prepared.invoiceSlices.find((s) => s.invoiceId === inv.id);
-        if (!slice) return inv;
-        const newPaid = (inv.amount_paid || 0) + slice.amount;
-        return applyPaymentToInvoice(inv, { ...slice.payment, invoice_id: inv.id }, newPaid);
-      }),
-    );
-
-    // 2. Unapplied cash becomes clinic credit ONLY when explicitly requested.
-    if (prepared.remainderAdvance) {
-      advancePaymentsRef.current = [prepared.remainderAdvance, ...advancePaymentsRef.current];
-      setAdvancePayments((prev) => [prepared.remainderAdvance!, ...prev]);
-    }
-
-    // 3. Balanced journal entry — case context from the first allocated invoice
+    // 1. Balanced journal entry — case context from the first allocated invoice
     // (relational; a multi-invoice payment keeps its primary case reference).
+    // Built BEFORE the invoice update: React may run a setState updater eagerly
+    // on dispatch, and the invoice copy must already carry the journal id.
     const journalCaseRef = prepared.allocations[0]
       ? (() => { const inv = invoices.find((i) => i.id === prepared.allocations[0].invoice_id); return inv ? { case_id: inv.case_id, case_number: inv.case_number } : undefined; })()
       : undefined;
@@ -198,6 +184,23 @@ export function useTransactionCommands(deps: {
     // SyncCore stores one payments row per invoice-nested slice: stamp the
     // journal on every slice so drawer/reversal lookups resolve them (F7).
     prepared.invoiceSlices.forEach((s) => { s.payment.journal_id = journal.id; });
+
+    // 2. Update Invoices
+    setInvoices((prev) =>
+      prev.map((inv) => {
+        const slice = prepared.invoiceSlices.find((s) => s.invoiceId === inv.id);
+        if (!slice) return inv;
+        const newPaid = (inv.amount_paid || 0) + slice.amount;
+        return applyPaymentToInvoice(inv, { ...slice.payment, invoice_id: inv.id }, newPaid);
+      }),
+    );
+
+    // 3. Unapplied cash becomes clinic credit ONLY when explicitly requested.
+    if (prepared.remainderAdvance) {
+      advancePaymentsRef.current = [prepared.remainderAdvance, ...advancePaymentsRef.current];
+      setAdvancePayments((prev) => [prepared.remainderAdvance!, ...prev]);
+    }
+
     setJournalEntries((prev) => [journal, ...prev]);
 
     // 4. Audit event
