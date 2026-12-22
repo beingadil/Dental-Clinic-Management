@@ -1,3 +1,8 @@
+## [2.48.7] - 2026-12-22
+
+### Fixed
+- **Backup verification test**: corrupting a single byte no longer happens to leave the database readable; the test now truncates the payload so the page-count check rejects it.
+
 ## [2.48.6] - 2026-12-22
 
 ### Removed

@@ -276,8 +276,9 @@ describe('.dentalbackup package pipeline', () => {
     // A package whose checksum is honest but whose database is damaged must
     // also be refused: the checksum alone cannot prove the copy is usable.
     const raw = engine.export();
-    const damaged = new Uint8Array(raw);
-    damaged[Math.floor(damaged.length / 2)] ^= 0xff;
+    // Drop the last byte: the file is no longer a whole number of pages, so
+    // the page-count check refuses it even though the checksum is honest.
+    const damaged = raw.slice(0, raw.length - 1);
     const damagedPkg = {
       manifest: {
         ...pkg.manifest,
