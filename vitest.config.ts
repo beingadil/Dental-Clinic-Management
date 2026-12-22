@@ -28,6 +28,9 @@ export default defineConfig(async (env) => {
   return mergeConfig(base, {
     test: {
       include: ['tests/**/*.test.{ts,tsx}'],
+      // jsdom 29 makes localStorage/sessionStorage getter-only; this restores
+      // writable globals so the db/backup suites can install storage shims.
+      setupFiles: ['tests/setup/jsdomStorage.ts'],
       // The wall-clock budget suite (syncScale / autosaveScale /
       // syncScale100k) has been removed, so there is no second config to
       // exclude from any more: `npm test` is this one run.
