@@ -1,3 +1,11 @@
+## [2.48.2] - 2026-12-22
+
+### Fixed
+- **Receipt journal missing on invoice slices**: payment slices are now stamped with their journal ID before the invoice state update, so moving a clinic or reassigning lab records keeps receipt journals.
+
+### Changed
+- Updated `jsdom` dev dependency to 29.1.1 to clear the `parse5` security advisory.
+
 ## [2.48.1] - 2026-12-22
 
 ### Fixed
