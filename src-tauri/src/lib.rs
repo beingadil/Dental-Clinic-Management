@@ -39,6 +39,10 @@ struct DbState {
 struct DbLoadResult {
     path: String,
     existed: bool,
+    /// True when the on-disk file is the sealed-at-rest envelope (DENTALDB1).
+    /// The frontend uses this to show the unlock screen WITHOUT loading the
+    /// whole file into the WebView2 JS heap first (a large DB would OOM/crash).
+    sealed: bool,
 }
 
 #[derive(Serialize)]
@@ -366,7 +370,9 @@ fn db_load(app: AppHandle, state: State<DbState>) -> Result<DbLoadResult, String
     let db_path = resolve_db_path(&app)?;
     recover_interrupted_save(&db_path)?;
     let existed = db_path.exists();
-    match db_load_plan(&db_path)? {
+    let plan = db_load_plan(&db_path)?;
+    let sealed = matches!(plan, DbLoadPlan::Sealed);
+    match plan {
         // Sealed at rest: decryption and authentication belong to the
         // webview. SQLite must never touch these bytes - a header rewrite or
         // a journal rollback would destroy the only copy. An empty leftover
@@ -389,6 +395,7 @@ fn db_load(app: AppHandle, state: State<DbState>) -> Result<DbLoadResult, String
     Ok(DbLoadResult {
         path: db_path.to_string_lossy().to_string(),
         existed,
+        sealed,
     })
 }
 

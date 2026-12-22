@@ -195,7 +195,7 @@ async function desktopDb(): Promise<{
 // CREATES a missing file, that was an arbitrary-file-write primitive handed to
 // the webview. Nothing in src/ ever passed one (restore goes through
 // db_save_bytes), so the parameter was removed rather than validated.
-  db_load: () => Promise<{ path: string; existed: boolean }>;
+  db_load: () => Promise<{ path: string; existed: boolean; sealed: boolean }>;
   /* Raw binary over IPC: the Rust side answers with the file bytes as an
      ArrayBuffer (mocked bridges in tests may still answer base64 text, which
      the caller accepts) and takes the bytes as the raw request body. */
@@ -486,6 +486,13 @@ async function readStoredSnapshot(): Promise<StoredSnapshot | null> {
       const cached = reuseLockedBytes ? lockedBootBytes : null;
       lockedBootBytes = null;
       if (cached) return { bytes: cached, existed: info.existed };
+      // Sealed DB, no key in memory: don't pull the whole file into the
+      // WebView2 heap (large DBs crash the renderer before the lock screen).
+      // The unlock reads it after setting the DEK.
+      if (info.sealed && !currentDek()) {
+        lastSnapshotWasEncrypted = true;
+        throw new AtRestLockedError();
+      }
       const raw = await tauri.db_read_bytes();
       /* An EMPTY file holds nothing to protect. SQLite leaves the file at 0
          bytes after db_load creates it until the first write, so a first boot
@@ -496,6 +503,7 @@ async function readStoredSnapshot(): Promise<StoredSnapshot | null> {
       const bytes = typeof raw === 'string' ? b64decode(raw) : new Uint8Array(raw);
       return { bytes, existed: info.existed };
     } catch (err) {
+      if (err instanceof AtRestLockedError) throw err;
       if (!info.existed) return null;
       throw new Error(
         `The database at ${info.path} exists but could not be read. The app stopped ` +
@@ -572,9 +580,11 @@ async function loadSnapshotInner(): Promise<Uint8Array | null> {
   try {
     opened = await openSnapshotBytes(stored.bytes);
   } catch (err) {
-    /* Sealed and no key yet: the unlock boots again in this same process, so
-       keep the bytes instead of reading them over IPC a second time. */
-    if (err instanceof AtRestLockedError) lockedBootBytes = stored.bytes;
+    /* Sealed and no key yet. Don't hold the bytes in the JS heap while the
+       lock screen is shown - a large DB would sit in memory for the whole
+       password prompt (and on very large DBs that crashes WebView2). The
+       unlock reads the file again; the extra IPC read is cheap vs an OOM. */
+    if (err instanceof AtRestLockedError) lockedBootBytes = null;
     throw err;
   }
   const bytes = asSqliteBytes(opened);
