@@ -1,3 +1,8 @@
+## [2.48.3] - 2026-12-22
+
+### Fixed
+- **jsdom 29 storage shims in tests**: `window.localStorage` and `sessionStorage` are getter-only in jsdom 29, so test files that install a storage shim threw `TypeError` in CI. A Vitest setup file now makes those globals writable again, so the db and backup suites pass.
+
 ## [2.48.2] - 2026-12-22
 
 ### Fixed
