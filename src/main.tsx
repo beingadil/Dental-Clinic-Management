@@ -382,15 +382,17 @@ const Boot: React.FC = () => {
         setStatus('locked');
         return 'wrong-password';
       }
-      /* At-rest sealing is off, and this file was opened from its sealed
-         form: rewrite it as plaintext NOW, so this password prompt is the
-         last one. Without it the file would stay sealed until the next data
-         change and the operator would be asked again at the next start. */
-      if (!isAtRestEnabled() && wasLastSnapshotEncrypted()) {
-        try { await persistEngineNow(outcome.engine!); } catch { /* next save converts it */ }
-      }
       afterBoot();
       setStatus('ready');
+      /* At-rest sealing is off, and this file was opened from its sealed
+         form: rewrite it as plaintext so this password prompt is the last one.
+         Deferred: exporting + saving a large DB right after decrypt/migrate
+         spikes memory and can crash the WebView2 renderer (STATUS_BREAKPOINT).
+         The next normal autosave/close flush also writes plaintext because
+         sealing is off, so this is a best-effort eager conversion only. */
+      if (!isAtRestEnabled() && wasLastSnapshotEncrypted()) {
+        setTimeout(() => { void persistEngineNow(outcome.engine!).catch(() => { /* next save converts it */ }); }, 8000);
+      }
       return 'ok';
     } catch (err) {
       // eslint-disable-next-line no-console

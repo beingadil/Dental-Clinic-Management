@@ -1,3 +1,8 @@
+## [2.48.1] - 2026-12-22
+
+### Fixed
+- **Large sealed DB crash on unlock (STATUS_BREAKPOINT / "page having a problem")**: after unlocking an existing sealed-at-rest database, the app immediately re-exported and rewrote it as plaintext while the boot screen was still showing. On large databases that memory spike crashed WebView2. The plaintext conversion is now deferred (and the normal autosave/close flush also converts it because sealing is off), so the UI comes up first.
+
 ## [2.48.0] - 2026-12-21
 
 ### Added
