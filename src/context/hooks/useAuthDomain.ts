@@ -21,7 +21,7 @@ import { migrateToEncryptedAtRest } from '../../db/atRestMigration';
 import { loadAuthIndex } from '../../db/authIndexStore';
 import { nextAuditId } from '../../services/transactionDomain';
 import { isAtRestEnabled } from '../../db/atRestPolicy';
-import { loadSyncConfig } from '../../services/syncSettings';
+
 import { clearSafetySnapshot } from '../../services/safetySnapshotStore';
 
 /**
@@ -403,7 +403,7 @@ export function useAuthDomain(deps: {
              sync is configured (it seals its packages with the same key):
              unwrapping runs PBKDF2 at 600k iterations and would make every
              login pay for a lock the operator turned off. */
-          const needDataKey = isAtRestEnabled() || loadSyncConfig().enabled;
+          const needDataKey = isAtRestEnabled();
           if (needDataKey) {
             const atRest = await unlockAtRest(row.username, passwordAttempt);
             if (atRest === 'wrong-password') return false;

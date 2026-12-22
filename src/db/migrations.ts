@@ -2467,6 +2467,22 @@ export const MIGRATION_045_SYNC_BOOKKEEPING_CAP: Migration = {
   ],
 };
 
+/** 046 - two-way sync is removed; drop the change-log triggers so writes stop
+   being recorded. The tables stay for back-compat with older databases. */
+export const MIGRATION_046_DROP_SYNC_TRIGGERS: Migration = {
+  version: 46,
+  name: 'drop_sync_triggers',
+  statements: [
+    ...SYNCED_TABLES.flatMap(({ table }) =>
+      (['insert', 'update', 'delete'] as const).map(
+        (event) => `DROP TRIGGER IF EXISTS trg_sync_${table}_${event}`,
+      ),
+    ),
+    `INSERT OR REPLACE INTO app_meta (key, value) VALUES ('schema_version', '46')`,
+    `DELETE FROM __sync_log WHERE table_name = 'app_meta' AND row_id = '[\"schema_version\"]'`,
+  ],
+};
+
 export const MIGRATIONS: Migration[] = [  MIGRATION_001_INITIAL_SCHEMA,
   MIGRATION_002_PRAGMAS_AND_FTS,
   MIGRATION_003_DEMO_FIXTURES,
@@ -2512,6 +2528,7 @@ export const MIGRATIONS: Migration[] = [  MIGRATION_001_INITIAL_SCHEMA,
   MIGRATION_043_NORMALIZE_TIMESTAMPS,
   MIGRATION_044_AUDIT_APPEND_ONLY,
   MIGRATION_045_SYNC_BOOKKEEPING_CAP,
+  MIGRATION_046_DROP_SYNC_TRIGGERS,
 ];
 
 /**

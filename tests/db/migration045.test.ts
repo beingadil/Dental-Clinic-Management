@@ -2,7 +2,6 @@ import { describe, it, expect, beforeAll } from 'vitest';
 import initSqlJs from 'sql.js';
 import { SqliteEngine } from '../../src/db/engine';
 import { MIGRATIONS, SYNC_ARCHIVE_CAP } from '../../src/db/migrations';
-import { compactSyncBookkeeping } from '../../src/services/syncService';
 
 /**
  * 045: the sync change log and the Conflict Log grew without bound, and the
@@ -89,36 +88,7 @@ describe('migration 045 — sync bookkeeping is bounded', () => {
     const e = await v44Engine();
     e.migrate();
     const row = e.get<{ value: string }>("SELECT value FROM app_meta WHERE key = 'schema_version'");
-    expect(row?.value).toBe('45');
+    expect(row?.value).toBe('46');
   });
 });
 
-describe('compactSyncBookkeeping', () => {
-  it('drops older repeats but keeps the rows pending export and the LWW stamp', async () => {
-    const e = await SqliteEngine.create(SQL, null);
-    e.migrate();
-    insertLab(e, 'lab-1', 'A');
-    e.run(`UPDATE labs SET name = 'B' WHERE id = 'lab-1'`);
-    e.run(`UPDATE labs SET name = 'C' WHERE id = 'lab-1'`);
-    insertLab(e, 'lab-2', 'Gone');
-    e.run(`DELETE FROM labs WHERE id = 'lab-2'`);
-    addArchiveRows(e, SYNC_ARCHIVE_CAP + 5);
-
-    const stamp = e.scalar(
-      `SELECT changed_at FROM __sync_log WHERE seq = (SELECT MAX(seq) FROM __sync_log WHERE table_name = 'labs' AND row_id = '["lab-1"]')`,
-    );
-    const result = compactSyncBookkeeping(e);
-
-    expect(result.logRows).toBe(3); // 3 changes of lab-1 + 2 of lab-2 -> 2 kept
-    expect(result.archiveRows).toBe(5);
-    expect(e.rowCount('__sync_log')).toBe(2);
-    expect(e.rowCount('sync_archive')).toBe(SYNC_ARCHIVE_CAP);
-    const kept = e.get<{ seq: number; changed_at: string }>(
-      `SELECT seq, changed_at FROM __sync_log WHERE table_name = 'labs' AND row_id = '["lab-1"]'`,
-    );
-    expect(kept?.changed_at).toBe(stamp);
-    expect(
-      e.scalar(`SELECT op FROM __sync_log WHERE table_name = 'labs' AND row_id = '["lab-2"]'`),
-    ).toBe('delete');
-  });
-});

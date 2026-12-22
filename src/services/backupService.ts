@@ -17,7 +17,6 @@ import { flushNow, installAutoPersistence, persistEngineNow, rearmAutoPersistenc
 import * as syncCore from '../db/syncCore';
 import { saveSafetySnapshot } from './safetySnapshotStore';
 import { canManageSystem } from './permissions';
-import { resetSyncIdentity } from './syncService';
 import { gzipBytes, gunzipBytes } from '../utils/compress';
 import { isAtRestEnabled } from '../db/atRestPolicy';
 
@@ -740,11 +739,6 @@ async function applyRestoredBytesNow(
   try { engine.run('DELETE FROM sessions'); } catch { /* table absent in old payload */ }
   try { localStorage.removeItem('dsw_session_token'); } catch { /* storage unavailable */ }
   try { sessionStorage.removeItem('dsw_session_token'); } catch { /* storage unavailable */ }
-
-  /* Same reasoning for the sync identity: it belongs to the machine the
-     backup came from. Re-derive it BEFORE the persist below, so the restored
-     file on disk already carries this install's identity. */
-  try { resetSyncIdentity(engine); } catch { /* table absent in old payload */ }
 
   const persisted = await persistEngineNow(engine);
   if (!persisted) {

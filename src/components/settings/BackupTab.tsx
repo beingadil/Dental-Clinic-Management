@@ -37,23 +37,10 @@ import {
   type CloudBackupObject,
   type CloudConnectPrompt,
 } from '../../services/cloudBackup';
-import {
-  createGdriveSyncTransport,
-  isDriveSyncAvailable,
-} from '../../services/gdriveSyncTransport';
-import {
-  pendingSyncChanges,
-  runSyncCycle,
-  startAutoSync,
-  type AutoSyncStatus,
-} from '../../services/syncService';
-import { loadSyncConfig, saveSyncConfig } from '../../services/syncSettings';
-import { currentDek } from '../../db/atRestSession';
 import { CLOUD_CLIENT_CONFIGURED } from '../../config/cloud';
 
 import { PersistenceHealthPanel } from './PersistenceHealthPanel';
 import { AtRestSecurityCard } from './AtRestSecurityCard';
-import { SyncConflictLog } from './SyncConflictLog';
 import { initEngineFromBytes, getDatabase } from '../../db';
 import { getDesktopDatabasePath, getLastSaveError } from '../../db/persistence';
 import {
@@ -69,8 +56,6 @@ import {
   Check,
   ChevronDown,
   Cloud,
-  ArrowLeftRight,
-  RefreshCw,
 } from 'lucide-react';
 
 /** `<device>_<stamp>.dentalbackup` -> `<device>`. */
@@ -207,115 +192,6 @@ export const BackupTab: React.FC<{
     }, 5000);
     return () => clearInterval(timer);
   }, [connectPrompt]);
-
-  // ---- Two-way sync ----
-  // The Drive commands only exist in the desktop shell; in a browser tab the
-  // card is not rendered at all.
-  const syncAvailable = isDriveSyncAvailable();
-  const [syncConfig, setSyncConfig] = useState(() => loadSyncConfig());
-  const [autoStatus, setAutoStatus] = useState<AutoSyncStatus | null>(null);
-  const [syncNowBusy, setSyncNowBusy] = useState(false);
-  const stopAutoSyncRef = React.useRef<null | (() => void)>(null);
-
-  const stopSyncCadence = () => {
-    stopAutoSyncRef.current?.();
-    stopAutoSyncRef.current = null;
-  };
-
-  /** Starts the cadence; the data key is the session's, never re-derived here. */
-  const startSyncCadence = () => {
-    stopSyncCadence();
-    const dek = currentDek();
-    if (!dek) {
-      setAutoStatus({ state: 'error', at: null, result: null, error: 'Sign in to sync.' });
-      return;
-    }
-    stopAutoSyncRef.current = startAutoSync({
-      run: () => runSyncCycle(getDatabase(), createGdriveSyncTransport(), dek),
-      onStatus: setAutoStatus,
-    });
-  };
-
-  // Resume a saved "on" when the tab opens, and always stop the timer when it
-  // closes: the cadence lives exactly as long as this surface. Mount/unmount
-  // only - the saved config is read once, the switch owns later changes.
-  React.useEffect(() => {
-    if (syncAvailable && loadSyncConfig().enabled) startSyncCadence();
-    return stopSyncCadence;
-  }, []);
-
-  const handleToggleTwoWaySync = () => {
-    const enabled = !syncConfig.enabled;
-    try {
-      setSyncConfig(saveSyncConfig({ enabled }));
-    } catch (err) {
-      setBackupMessage({ type: 'error', text: `Could not save the sync setting: ${cloudErrorText(err)}` });
-      return;
-    }
-    if (enabled) {
-      startSyncCadence();
-    } else {
-      stopSyncCadence();
-      setAutoStatus(null);
-    }
-  };
-
-  const handleSyncNow = async () => {
-    const dek = currentDek();
-    if (!dek) {
-      setAutoStatus({ state: 'error', at: null, result: null, error: 'Sign in to sync.' });
-      return;
-    }
-    setSyncNowBusy(true);
-    setAutoStatus((prev) => ({
-      state: 'running',
-      at: prev?.at ?? null,
-      result: prev?.result ?? null,
-      error: null,
-    }));
-    try {
-      const result = await runSyncCycle(getDatabase(), createGdriveSyncTransport(), dek);
-      setAutoStatus({ state: 'ok', at: new Date().toISOString(), result, error: null });
-    } catch (err) {
-      setAutoStatus((prev) => ({
-        state: 'error',
-        at: new Date().toISOString(),
-        result: prev?.result ?? null,
-        error: cloudErrorText(err),
-      }));
-    } finally {
-      setSyncNowBusy(false);
-    }
-  };
-
-  // Pending changes are a local count; recomputed whenever a run reports back.
-  const pendingChanges = useMemo(() => {
-    if (!syncAvailable) return 0;
-    try {
-      return pendingSyncChanges(getDatabase());
-    } catch {
-      return 0;
-    }
-  }, [syncAvailable, autoStatus, syncConfig]);
-
-  const syncStatusLine = (() => {
-    if (!syncConfig.enabled && !autoStatus) {
-      return pendingChanges > 0
-        ? `${pendingChanges} change(s) waiting to sync`
-        : 'Off - turn it on to exchange changes with the other laptop.';
-    }
-    if (autoStatus?.state === 'running') return 'Syncing…';
-    if (autoStatus?.state === 'error') return `Sync failed: ${autoStatus.error}`;
-    if (autoStatus?.state === 'ok' && autoStatus.at) {
-      return [
-        `Last sync ${new Date(autoStatus.at).toLocaleTimeString()}`,
-        autoStatus.result?.sent ? 'sent a package' : 'nothing to send',
-        `${autoStatus.result?.applied ?? 0} applied`,
-        `${pendingChanges} pending`,
-      ].join(' · ');
-    }
-    return pendingChanges > 0 ? `${pendingChanges} change(s) waiting to sync` : 'No changes waiting.';
-  })();
 
   // Database status — the facts a backup decision depends on: where the data
   // lives, which schema it is on, and whether the last snapshot save reached
@@ -1141,78 +1017,6 @@ export const BackupTab: React.FC<{
         </div>
         </div>
       </div>
-
-      {/* TWO-WAY SYNC - sealed change packages exchanged through the SAME
-          Drive folder as the backups. Desktop only: the Drive commands live
-          in the desktop shell. */}
-      {syncAvailable && (
-        <div className="space-y-3 border-t border-ds-line pt-5" aria-labelledby="two-way-sync-heading">
-          <div className="flex flex-wrap items-center justify-between gap-2">
-            <div className="flex items-center gap-2">
-              <ArrowLeftRight className="w-4 h-4 text-indigo-600" />
-              <h3 id="two-way-sync-heading" className="text-xl font-black tracking-tight text-ds-ink">
-                Two-way sync
-              </h3>
-            </div>
-            <span
-              className={`text-[10px] font-bold px-2 py-0.5 rounded-md border ${
-                syncConfig.enabled
-                  ? 'bg-emerald-50 text-emerald-700 border-emerald-100'
-                  : 'bg-slate-100 text-slate-600 border-slate-200'
-              }`}
-            >
-              {syncConfig.enabled ? 'On' : 'Off'}
-            </span>
-          </div>
-          <p
-            className="text-xs text-slate-600"
-            title="Sealed change packages are exchanged with the other laptop through the same Google Drive folder as the backups. The Google credential stays sealed in the desktop backend."
-          >
-            Exchanges sealed change packages with the other laptop through the same Google Drive folder as the backups.
-          </p>
-          <div className="flex flex-wrap items-center justify-between gap-3">
-            <div className="flex items-center gap-2.5">
-              <button
-                type="button"
-                role="switch"
-                aria-checked={syncConfig.enabled}
-                aria-label="Enable two-way sync"
-                onClick={handleToggleTwoWaySync}
-                className={`relative inline-flex h-5 w-9 items-center rounded-full transition-colors cursor-pointer ${
-                  syncConfig.enabled ? 'bg-fill-success' : 'bg-slate-300'
-                }`}
-              >
-                <span
-                  className={`inline-block h-3.5 w-3.5 transform rounded-full bg-white shadow transition-transform ${
-                    syncConfig.enabled ? 'translate-x-[18px]' : 'translate-x-[3px]'
-                  }`}
-                />
-              </button>
-              <span className="text-xs font-semibold text-slate-700">Sync automatically</span>
-            </div>
-            <button
-              onClick={() => void handleSyncNow()}
-              disabled={syncNowBusy || autoStatus?.state === 'running'}
-              className="px-3 py-2 bg-fill-success hover:bg-emerald-700 disabled:opacity-50 text-white font-bold rounded-xl text-xs transition-all flex items-center justify-center gap-1.5 shadow-xs cursor-pointer"
-            >
-              <RefreshCw className={`w-4 h-4 ${syncNowBusy ? 'animate-spin' : ''}`} />
-              <span>{syncNowBusy ? 'Syncing…' : 'Sync now'}</span>
-            </button>
-          </div>
-          <p
-            role="status"
-            className={`text-[11px] ${
-              autoStatus?.state === 'error' ? 'font-semibold text-rose-700' : 'text-slate-500'
-            }`}
-          >
-            {syncStatusLine}
-          </p>
-        </div>
-      )}
-
-      {/* The sync archive: read-only conflict history with a per-row restore.
-          Lives here because it is a database-safety surface, not a setting. */}
-      <SyncConflictLog />
 
       </div>
 

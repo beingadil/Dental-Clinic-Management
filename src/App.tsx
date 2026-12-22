@@ -2,7 +2,6 @@ import React, { Suspense, lazy, useState } from 'react';
 import { AppProvider, useApp } from './context/AppContext';
 import { Header } from './components/common/Header';
 import { AutoUpdatePanel } from './components/common/AutoUpdatePanel';
-import { SyncStatusBanner } from './components/common/SyncStatusBanner';
 import { SaveFailureBanner } from './components/common/SaveFailureBanner';
 import { Sidebar } from './components/common/Sidebar';
 import { LockScreen } from './components/common/LockScreen';
@@ -270,9 +269,6 @@ const MainAppContent: React.FC = () => {
           fully interactive and tracks its width whether expanded or collapsed,
           with no breakpoint arithmetic. */}
       <div className="relative flex-1 flex flex-col min-w-0 h-screen overflow-hidden">
-        {/* Shown whenever the last SQLite collection sync failed — never silent */}
-        <SyncStatusBanner />
-
         {/* Shown whenever the database could not be WRITTEN to storage — the
             difference between "your changes are in memory only" and losing
             them at close. Cleared by the next successful save. */}

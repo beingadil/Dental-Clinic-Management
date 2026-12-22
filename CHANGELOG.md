@@ -1,3 +1,11 @@
+## [2.48.6] - 2026-12-22
+
+### Removed
+- **Two-way sync**: removed the Drive change-package exchange, sync settings, conflict log and sync status banner. The local database save (collection mirror) remains, so the app still persists normally. Migration 046 drops the sync change-log triggers, so writes are no longer recorded and the database stops growing.
+
+### Fixed
+- **Doc drift**: DATABASE.md now states 46 applied migrations.
+
 ## [2.48.5] - 2026-12-22
 
 ### Fixed
