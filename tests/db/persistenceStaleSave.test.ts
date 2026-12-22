@@ -2,13 +2,32 @@ import { describe, it, expect, beforeAll, vi } from 'vitest';
 import initSqlJs from 'sql.js';
 import { SqliteEngine } from '../../src/db/engine';
 import { b64decodeForTest } from './helpers';
-import { decryptSnapshot, generateDek } from '../../src/db/atRest';
+import { decryptSnapshot } from '../../src/db/atRest';
 import { setAtRestEnabled } from '../../src/db/atRestPolicy';
 
 /* Snapshot writes are sealed with the session key; this suite unlocks a
-   throwaway one, like persistenceDesktop.test.ts. */
+   throwaway one, like persistenceDesktop.test.ts. The seal and open are
+   replaced with a reversible stub: this test pins save ordering, not the
+   AES-GCM envelope, and the real WebCrypto seal resolves on the real event
+   loop, which fake timers cannot advance. */
 const atRestKey = vi.hoisted(() => ({ dek: null as CryptoKey | null }));
 vi.mock('../../src/db/atRestSession', () => ({ currentDek: () => atRestKey.dek }));
+vi.mock('../../src/db/atRest', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('../../src/db/atRest')>();
+  const magic = new TextEncoder().encode(actual.AT_REST_MAGIC);
+  return {
+    ...actual,
+    encryptSnapshot: vi.fn(async (bytes: Uint8Array) => {
+      const out = new Uint8Array(magic.length + bytes.length);
+      out.set(magic);
+      out.set(bytes, magic.length);
+      return out;
+    }),
+    decryptSnapshot: vi.fn(async (file: Uint8Array) =>
+      actual.isEncryptedSnapshot(file) ? file.slice(magic.length) : null,
+    ),
+  };
+});
 
 vi.mock('@tauri-apps/api/core', () => ({ invoke: vi.fn() }));
 import { invoke } from '@tauri-apps/api/core';
@@ -16,10 +35,15 @@ import { invoke } from '@tauri-apps/api/core';
 let SQL: any;
 beforeAll(async () => {
   SQL = await initSqlJs();
-  atRestKey.dek = await generateDek();
+  atRestKey.dek = {} as CryptoKey;
   // This suite pins the SEALED mode; sealing is opt-in now (atRestPolicy).
   setAtRestEnabled(true);
 });
+
+/** Let every queued microtask run under fake timers. */
+async function flushMicrotasks(): Promise<void> {
+  await vi.advanceTimersByTimeAsync(0);
+}
 
 /**
  * DATA-19: the 30 s IPC timeout unblocks the save chain but cannot cancel the
@@ -64,12 +88,10 @@ describe('an abandoned IPC save never overwrites a newer snapshot', () => {
     vi.useFakeTimers();
     try {
       const first = persistence.saveSnapshot(engine);
-      // Sealing is real WebCrypto, which resolves on the real event loop, not on
-      // fake timers. vi.waitFor polls with real timers, so it lets the seal
-      // finish and the IPC call start even when the machine is under load.
-      // Each poll advances fake time by 25 ms, so the 30 s IPC timeout cannot
-      // fire while we wait.
-      await vi.waitFor(() => expect(call).toBe(1), { timeout: 15_000, interval: 25 });
+      // The seal is a microtask stub, so a zero-time advance is enough to let
+      // the save reach the IPC call.
+      for (let i = 0; i < 10 && call === 0; i++) await flushMicrotasks();
+      expect(call).toBe(1);
 
       // The IPC timeout fires: the save reports failure, the write is still out.
       await vi.advanceTimersByTimeAsync(30_000);
@@ -77,15 +99,18 @@ describe('an abandoned IPC save never overwrites a newer snapshot', () => {
 
       engine.run("INSERT INTO labs (id, name, created_at) VALUES ('l2', 'Two', '2026-01-01')");
       const second = persistence.saveSnapshot(engine);
-      await vi.waitFor(() => expect(call).toBe(2), { timeout: 15_000, interval: 25 });
+      for (let i = 0; i < 10 && call < 2; i++) await flushMicrotasks();
       await expect(second).resolves.toBe(true);
+      expect(call).toBe(2);
 
       // The abandoned first write completes NOW - after the newer one.
       releaseFirst();
+      for (let i = 0; i < 10 && call < 3; i++) await flushMicrotasks();
       // The generation guard notices the stale landing and rewrites the
-      // current state after the 400 ms debounce. waitFor advances the fake
-      // debounce and yields to the real event loop for the seal.
-      await vi.waitFor(() => expect(call).toBe(3), { timeout: 15_000, interval: 100 });
+      // current state after the 1200 ms debounce.
+      await vi.advanceTimersByTimeAsync(1200);
+      for (let i = 0; i < 10 && call < 3; i++) await flushMicrotasks();
+      expect(call).toBe(3);
 
       expect(await decryptSnapshot(disk.bytes, atRestKey.dek!)).toEqual(engine.export());
     } finally {
