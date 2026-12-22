@@ -1,5 +1,6 @@
 import { SqliteEngine, type SqlValue, type TransactionApi } from '../db/engine';
 import { decryptSnapshot, encryptSnapshot } from '../db/atRest';
+import { SYNC_ARCHIVE_CAP_SQL, SYNC_LOG_COMPACT_SQL } from '../db/migrations';
 
 /**
  * Two-way sync between clinic laptops - PHASES A/B: inserts and updates.
@@ -741,7 +742,27 @@ export async function runSyncCycle(
   const sent = await exportSyncPackage(engine, transport, dek, peer);
   await publishSyncManifest(transport, engine);
   const pruned = await pruneSyncPackages(transport, engine);
+  compactSyncBookkeeping(engine);
   return { sent: sent?.name ?? null, applied, pruned };
+}
+
+/**
+ * Bounds the sync bookkeeping after a cycle: the change log keeps one entry
+ * per row and the Conflict Log keeps the newest SYNC_ARCHIVE_CAP entries.
+ *
+ * Runs after export, so every pending change is already out; the surviving
+ * newest entry per row still carries the LWW stamp, a pending change, or the
+ * tombstone a delete needs. Returns how many rows were removed from each.
+ */
+export function compactSyncBookkeeping(engine: SqliteEngine): { logRows: number; archiveRows: number } {
+  const logBefore = engine.rowCount('__sync_log');
+  const archiveBefore = engine.rowCount('sync_archive');
+  engine.run(SYNC_LOG_COMPACT_SQL);
+  engine.run(SYNC_ARCHIVE_CAP_SQL);
+  return {
+    logRows: logBefore - engine.rowCount('__sync_log'),
+    archiveRows: archiveBefore - engine.rowCount('sync_archive'),
+  };
 }
 
 /** Local changes recorded but not exported yet - the card's "pending" count. */

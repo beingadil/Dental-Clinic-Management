@@ -1,3 +1,9 @@
+## [2.48.5] - 2026-12-22
+
+### Fixed
+- **Database file grows without limit under two-way sync**: the `__sync_log` change log and the `sync_archive` Conflict Log were append-only, and the collection mirror rewrites rows on every save, so the database passed 100 MB in days. Migration 045 keeps one log entry per row (the newest stamp or the delete tombstone), caps the Conflict Log at 500 newest entries, and the post-migration VACUUM returns freed pages to the file. Each sync cycle now runs the same trim after export.
+- **Stale-save test**: `tests/db/persistenceStaleSave.test.ts` now stubs seal and decrypt instead of polling with `vi.waitFor`.
+
 ## [2.48.4] - 2026-12-22
 
 ### Fixed

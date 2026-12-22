@@ -2433,6 +2433,40 @@ export const MIGRATION_044_AUDIT_APPEND_ONLY: Migration = {
   ],
 };
 
+/**
+ * The sync change log keeps only the newest entry per row.
+ *
+ * Trigger rows are append-only by design, and the whole collection mirror
+ * rewrites rows on every save, so the log grew without bound and pushed the
+ * database past 100 MB in days. Only the newest entry per (table, row) is
+ * needed: export reads the live row, LWW compares the newest changed_at, and
+ * a deleted row's newest entry is its tombstone. Older entries carry nothing
+ * a reader uses.
+ */
+export const SYNC_LOG_COMPACT_SQL =
+  'DELETE FROM __sync_log WHERE seq NOT IN (SELECT MAX(seq) FROM __sync_log GROUP BY table_name, row_id)';
+
+/** The Conflict Log keeps this many newest entries; older ones are pruned. */
+export const SYNC_ARCHIVE_CAP = 500;
+
+export const SYNC_ARCHIVE_CAP_SQL =
+  `DELETE FROM sync_archive WHERE rowid NOT IN ` +
+  `(SELECT rowid FROM sync_archive ORDER BY rowid DESC LIMIT ${SYNC_ARCHIVE_CAP})`;
+
+/** 045 - bound the sync bookkeeping so the database stops growing forever. */
+export const MIGRATION_045_SYNC_BOOKKEEPING_CAP: Migration = {
+  version: 45,
+  name: 'sync_bookkeeping_cap',
+  statements: [
+    SYNC_LOG_COMPACT_SQL,
+    SYNC_ARCHIVE_CAP_SQL,
+    `INSERT OR REPLACE INTO app_meta (key, value) VALUES ('schema_version', '45')`,
+    /* Migration 040's triggers log this app_meta write too; drop that one row
+       so the migration does not ship as a phantom peer change. */
+    `DELETE FROM __sync_log WHERE table_name = 'app_meta' AND row_id = '[\"schema_version\"]'`,
+  ],
+};
+
 export const MIGRATIONS: Migration[] = [  MIGRATION_001_INITIAL_SCHEMA,
   MIGRATION_002_PRAGMAS_AND_FTS,
   MIGRATION_003_DEMO_FIXTURES,
@@ -2477,6 +2511,7 @@ export const MIGRATIONS: Migration[] = [  MIGRATION_001_INITIAL_SCHEMA,
   MIGRATION_042_MONTH_CLOSES_FOLLOW_CLINIC,
   MIGRATION_043_NORMALIZE_TIMESTAMPS,
   MIGRATION_044_AUDIT_APPEND_ONLY,
+  MIGRATION_045_SYNC_BOOKKEEPING_CAP,
 ];
 
 /**
