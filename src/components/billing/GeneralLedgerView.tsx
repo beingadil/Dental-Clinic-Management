@@ -8,7 +8,7 @@ import {
   type SettlementPill,
 } from '../../services/financeDomain';
 import { useApp } from '../../context/AppContext';
-import { can, canPost } from '../../services/permissions';
+import { can, canPost, deniedTooltip } from '../../services/permissions';
 import { DatePickerRange, todayISO } from '../common/DatePickerRange';
 import { formatDoctorName } from '../../utils/doctorName';
 import { formatDate } from '../../utils/dateUtils';
@@ -677,10 +677,20 @@ export const GeneralLedgerView: React.FC<GeneralLedgerViewProps> = ({ lockedClin
     return { fileName: `${ledgerFileBase(meta.clinicLabel)}.pdf`, pdf: result.pdf };
   };
 
+  const canExport = can(user, 'reports:export');
+  /* The export control stays clickable: a disabled button cannot explain
+     itself. Clicking without the permission says why and exports nothing. */
+  const requireExport = (): boolean => {
+    if (canExport) return true;
+    setExportNotice({ kind: 'error', text: deniedTooltip });
+    return false;
+  };
+
   /* Renders the statement and puts it wherever the operator chooses.
      `label` only shapes the file-type description in the chooser, so the
      window reads correctly. */
   const saveStatement = async (label: string) => {
+    if (!requireExport()) return;
     /* Used to be a bare `return`. With the button also `disabled`, pressing
        Export PDF with no clinic chosen produced no file, no message and no
        visible change at all — indistinguishable from a broken export. */
@@ -743,6 +753,7 @@ export const GeneralLedgerView: React.FC<GeneralLedgerViewProps> = ({ lockedClin
   };
 
   const handleExportCSV = async () => {
+    if (!requireExport()) return;
     if (!selectedClinic) {
       setExportNotice(NEEDS_CLINIC);
       return;
@@ -769,6 +780,7 @@ export const GeneralLedgerView: React.FC<GeneralLedgerViewProps> = ({ lockedClin
   };
 
   const handleExportXlsx = async () => {
+    if (!requireExport()) return;
     if (!selectedClinic) {
       setExportNotice(NEEDS_CLINIC);
       return;
@@ -925,7 +937,7 @@ export const GeneralLedgerView: React.FC<GeneralLedgerViewProps> = ({ lockedClin
           <button
             type="button"
             onClick={handleExportPDF}
-            title="Download ledger statement as PDF (selectable text, real pages)"
+            title={canExport ? 'Download ledger statement as PDF (selectable text, real pages)' : deniedTooltip}
             aria-label="Download ledger statement as PDF"
             aria-busy={isExportingPdf}
             className="shrink-0 py-2.5 px-4 ds-glass-pill font-bold text-xs flex items-center justify-center gap-2 transition-all cursor-pointer"
@@ -937,7 +949,7 @@ export const GeneralLedgerView: React.FC<GeneralLedgerViewProps> = ({ lockedClin
           <button
             type="button"
             onClick={handleExportCSV}
-            title="Download the same ledger rows as an Excel-ready CSV"
+            title={canExport ? 'Download the same ledger rows as an Excel-ready CSV' : deniedTooltip}
             aria-label="Download ledger as CSV for Excel"
             aria-busy={isExportingCsv}
             className="shrink-0 py-2.5 px-4 ds-glass-pill font-bold text-xs flex items-center justify-center gap-2 transition-all cursor-pointer"
@@ -949,7 +961,7 @@ export const GeneralLedgerView: React.FC<GeneralLedgerViewProps> = ({ lockedClin
           <button
             type="button"
             onClick={handleExportXlsx}
-            title="Download a formatted Excel workbook with Ledger and Summary sheets"
+            title={canExport ? 'Download a formatted Excel workbook with Ledger and Summary sheets' : deniedTooltip}
             aria-label="Download ledger as an Excel workbook"
             aria-busy={isExportingXlsx}
             className="shrink-0 py-2.5 px-4 ds-glass-pill font-bold text-xs flex items-center justify-center gap-2 transition-all cursor-pointer"

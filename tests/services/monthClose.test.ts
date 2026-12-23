@@ -26,6 +26,14 @@ async function freshDb() {
   const SQL = await initSqlJs();
   const eng = await SqliteEngine.create(SQL, null);
   eng.migrate();
+  // month_closes carries a real FK to labs (migration 041), so the clinics
+  // these figures belong to must exist, exactly as they do in production.
+  eng.run(
+    `INSERT INTO labs (id, name, created_at) VALUES
+       ('lab-1', 'Al-Noor Clinic', '2025-01-01'),
+       ('lab-2', 'Silent Clinic', '2025-01-01'),
+       ('lab-3', 'Old Practice', '2025-01-01')`,
+  );
   setDatabase(eng);
   return eng;
 }

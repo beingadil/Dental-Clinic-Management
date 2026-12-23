@@ -24,6 +24,47 @@ export const SLIP_PRINT_ROOT_CLASS = 'job-slip-printing';
 export const PRINT_CONTAINER_SELECTOR = '.space-y-8';
 
 /**
+ * Put the slip-print isolation classes on <body> and the modal root, and take
+ * the generic `.print-area` rules off the root. Returns the restore function.
+ *
+ * ONE owner for every slip output path (Print and Save PDF): jobSlipPrint.css
+ * keys on these classes to strip the screen-fit scale/clip from A4 sheets, so
+ * a capture taken without them saves the scaled preview instead of the paper.
+ */
+export function enterSlipPrintMode(root: HTMLElement | null): () => void {
+  if (!root) return () => {};
+  const body = document.body;
+  body.classList.add(SLIP_PRINT_BODY_CLASS);
+  root.classList.add(SLIP_PRINT_ROOT_CLASS);
+  root.classList.remove('print-area', 'printable-area');
+  return () => {
+    body.classList.remove(SLIP_PRINT_BODY_CLASS);
+    root.classList.remove(SLIP_PRINT_ROOT_CLASS);
+    root.classList.add('print-area', 'printable-area');
+  };
+}
+
+/**
+ * Run `fn` inside slip-print mode, restoring afterwards even when it throws.
+ * `holdMs` keeps the mode on after `fn` resolves: Print hands the layout to
+ * the browser dialog, which consumes it after the call returns.
+ */
+export async function withSlipPrintMode<T>(
+  root: HTMLElement | null,
+  fn: () => T | Promise<T>,
+  opts?: { holdMs?: number },
+): Promise<T> {
+  const restore = enterSlipPrintMode(root);
+  try {
+    const result = await fn();
+    if (opts?.holdMs) await new Promise((resolve) => setTimeout(resolve, opts.holdMs));
+    return result;
+  } finally {
+    restore();
+  }
+}
+
+/**
  * Isolation + page CSS for the batch standalone file. Contract with
  * jobSlipPrint.css: visibility-isolation reveals ONLY .job-slip-print-root
  * subtrees (the compact slip cards); lab cards carry no such node, so

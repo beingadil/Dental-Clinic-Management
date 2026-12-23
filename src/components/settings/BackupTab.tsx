@@ -1,6 +1,7 @@
 import React, { useState, useMemo } from 'react';
 import { TransientBanner } from '../common/useTransient';
 import { getTodayStr } from '../../utils/dateUtils';
+import { sha256Hex } from '../../db/crypto';
 import { saveFile } from '../../lib/saveFile';
 import { useApp } from '../../context/AppContext';
 import { canManageSystem, deniedTooltip } from '../../services/permissions';
@@ -36,23 +37,10 @@ import {
   type CloudBackupObject,
   type CloudConnectPrompt,
 } from '../../services/cloudBackup';
-import {
-  createGdriveSyncTransport,
-  isDriveSyncAvailable,
-} from '../../services/gdriveSyncTransport';
-import {
-  pendingSyncChanges,
-  runSyncCycle,
-  startAutoSync,
-  type AutoSyncStatus,
-} from '../../services/syncService';
-import { loadSyncConfig, saveSyncConfig } from '../../services/syncSettings';
-import { currentDek } from '../../db/atRestSession';
 import { CLOUD_CLIENT_CONFIGURED } from '../../config/cloud';
 
 import { PersistenceHealthPanel } from './PersistenceHealthPanel';
 import { AtRestSecurityCard } from './AtRestSecurityCard';
-import { SyncConflictLog } from './SyncConflictLog';
 import { initEngineFromBytes, getDatabase } from '../../db';
 import { getDesktopDatabasePath, getLastSaveError } from '../../db/persistence';
 import {
@@ -68,8 +56,6 @@ import {
   Check,
   ChevronDown,
   Cloud,
-  ArrowLeftRight,
-  RefreshCw,
 } from 'lucide-react';
 
 /** `<device>_<stamp>.dentalbackup` -> `<device>`. */
@@ -140,6 +126,9 @@ export const BackupTab: React.FC<{
   const [busy, setBusy] = useState<null | 'backup' | 'restore'>(null);
   const [pendingRestore, setPendingRestore] = useState<{
     pkg: ReturnType<typeof parseBackupFile>;
+    /** The file this pending object came from. Rendered from here - never
+     *  from separate state - so the panel and the armed file cannot disagree. */
+    fileName: string;
     errors: string[];
     warnings: string[];
     created_at?: string;
@@ -203,115 +192,6 @@ export const BackupTab: React.FC<{
     }, 5000);
     return () => clearInterval(timer);
   }, [connectPrompt]);
-
-  // ---- Two-way sync ----
-  // The Drive commands only exist in the desktop shell; in a browser tab the
-  // card is not rendered at all.
-  const syncAvailable = isDriveSyncAvailable();
-  const [syncConfig, setSyncConfig] = useState(() => loadSyncConfig());
-  const [autoStatus, setAutoStatus] = useState<AutoSyncStatus | null>(null);
-  const [syncNowBusy, setSyncNowBusy] = useState(false);
-  const stopAutoSyncRef = React.useRef<null | (() => void)>(null);
-
-  const stopSyncCadence = () => {
-    stopAutoSyncRef.current?.();
-    stopAutoSyncRef.current = null;
-  };
-
-  /** Starts the cadence; the data key is the session's, never re-derived here. */
-  const startSyncCadence = () => {
-    stopSyncCadence();
-    const dek = currentDek();
-    if (!dek) {
-      setAutoStatus({ state: 'error', at: null, result: null, error: 'Sign in to sync.' });
-      return;
-    }
-    stopAutoSyncRef.current = startAutoSync({
-      run: () => runSyncCycle(getDatabase(), createGdriveSyncTransport(), dek),
-      onStatus: setAutoStatus,
-    });
-  };
-
-  // Resume a saved "on" when the tab opens, and always stop the timer when it
-  // closes: the cadence lives exactly as long as this surface. Mount/unmount
-  // only - the saved config is read once, the switch owns later changes.
-  React.useEffect(() => {
-    if (syncAvailable && loadSyncConfig().enabled) startSyncCadence();
-    return stopSyncCadence;
-  }, []);
-
-  const handleToggleTwoWaySync = () => {
-    const enabled = !syncConfig.enabled;
-    try {
-      setSyncConfig(saveSyncConfig({ enabled }));
-    } catch (err) {
-      setBackupMessage({ type: 'error', text: `Could not save the sync setting: ${cloudErrorText(err)}` });
-      return;
-    }
-    if (enabled) {
-      startSyncCadence();
-    } else {
-      stopSyncCadence();
-      setAutoStatus(null);
-    }
-  };
-
-  const handleSyncNow = async () => {
-    const dek = currentDek();
-    if (!dek) {
-      setAutoStatus({ state: 'error', at: null, result: null, error: 'Sign in to sync.' });
-      return;
-    }
-    setSyncNowBusy(true);
-    setAutoStatus((prev) => ({
-      state: 'running',
-      at: prev?.at ?? null,
-      result: prev?.result ?? null,
-      error: null,
-    }));
-    try {
-      const result = await runSyncCycle(getDatabase(), createGdriveSyncTransport(), dek);
-      setAutoStatus({ state: 'ok', at: new Date().toISOString(), result, error: null });
-    } catch (err) {
-      setAutoStatus((prev) => ({
-        state: 'error',
-        at: new Date().toISOString(),
-        result: prev?.result ?? null,
-        error: cloudErrorText(err),
-      }));
-    } finally {
-      setSyncNowBusy(false);
-    }
-  };
-
-  // Pending changes are a local count; recomputed whenever a run reports back.
-  const pendingChanges = useMemo(() => {
-    if (!syncAvailable) return 0;
-    try {
-      return pendingSyncChanges(getDatabase());
-    } catch {
-      return 0;
-    }
-  }, [syncAvailable, autoStatus, syncConfig]);
-
-  const syncStatusLine = (() => {
-    if (!syncConfig.enabled && !autoStatus) {
-      return pendingChanges > 0
-        ? `${pendingChanges} change(s) waiting to sync`
-        : 'Off - turn it on to exchange changes with the other laptop.';
-    }
-    if (autoStatus?.state === 'running') return 'Syncing…';
-    if (autoStatus?.state === 'error') return `Sync failed: ${autoStatus.error}`;
-    if (autoStatus?.state === 'ok' && autoStatus.at) {
-      return [
-        `Last sync ${new Date(autoStatus.at).toLocaleTimeString()}`,
-        autoStatus.result?.sent ? 'sent a package' : 'nothing to send',
-        `${autoStatus.result?.applied ?? 0} applied`,
-        `${pendingChanges} pending`,
-      ].join(' · ');
-    }
-    return pendingChanges > 0 ? `${pendingChanges} change(s) waiting to sync` : 'No changes waiting.';
-  })();
 
   // Database status — the facts a backup decision depends on: where the data
   // lives, which schema it is on, and whether the last snapshot save reached
@@ -394,6 +274,11 @@ export const BackupTab: React.FC<{
 
   // ---- Phase 8: restore pipeline (validate → confirm → safety snapshot → swap engine) ----
   const handleSelectRestoreFile = async (file: File) => {
+    // Disarm whatever the previous selection left behind BEFORE touching the
+    // new file. If this one cannot be read, the old panel must not stay armed:
+    // the operator would confirm a restore of a file they did not just pick.
+    setPendingRestore(null);
+    setRestorePassword('');
     setBusy('restore');
     try {
       const text = await file.text();
@@ -402,6 +287,7 @@ export const BackupTab: React.FC<{
       const usernames = verdict.manifest?.auth_index?.entries.map((e) => e.username) ?? [];
       setPendingRestore({
         pkg,
+        fileName: file.name,
         errors: verdict.errors,
         warnings: verdict.warnings,
         created_at: verdict.manifest?.created_at,
@@ -581,7 +467,11 @@ export const BackupTab: React.FC<{
           `Restored ${outcome.rowsRestored.toLocaleString()} rows from the backup (schema v${outcome.schemaVersion})` +
           `${outcome.crossVersion ? ', upgraded from an older app version' : ''}. Reloading…`,
       });
-      setTimeout(() => window.location.reload(), 1200);
+      // Reload at once, with no dwell. Until the page is gone, React still
+      // holds the collections from BEFORE the restore; any state change in a
+      // 1.2 s window re-ran the collection sync and wrote them back over the
+      // restored database. Nothing here may keep running after this line.
+      window.location.reload();
     } catch (err: any) {
       setBackupMessage({
         type: 'error',
@@ -602,15 +492,10 @@ export const BackupTab: React.FC<{
         setBackupMessage({ type: 'error', text: 'No pre-restore copy is available to recover.' });
         return;
       }
-      try {
-        await saveSafetySnapshot(getDatabase().export(), {
-          takenAt: new Date().toISOString(),
-          schemaVersion: Number(getDatabase().scalar('SELECT MAX(version) FROM schema_migrations') ?? 0),
-        });
-      } catch {
-        /* best effort — the restore below still has its own copy available */
-      }
-      await applyRestoredBytes(
+      /* No pre-undo snapshot: writing the CURRENT state back over the stored
+         pre-restore copy destroys the very thing being recovered if the undo
+         then fails. The restored backup file is still on disk if needed. */
+      const outcome = await applyRestoredBytes(
         {
           manifest: {
             magic: 'DENTALBACKUP',
@@ -619,18 +504,38 @@ export const BackupTab: React.FC<{
             schema_version: snap.meta.schemaVersion,
             created_at: snap.meta.takenAt,
             table_counts: snap.meta.tableCounts ?? {},
-            db_checksum: '',
+            // The manifest is validated like any backup: an empty checksum is
+            // now refused, and ignoring that refusal lost the outgoing data.
+            db_checksum: 'sha256:' + (await sha256Hex(snap.data)),
             db_size_bytes: snap.data.length,
           },
           database_b64: bytesToBase64(snap.data),
         },
         (bytes) => initEngineFromBytes(bytes),
+        undefined,
+        /* This database was running here moments ago: whatever referential
+           state it has is pre-existing, and refusing to put it back would
+           strand the operator on the restore they are undoing. */
+        { allowForeignKeyViolations: true },
       );
+      if (!outcome.ok) {
+        // eslint-disable-next-line no-console
+        console.error('[undo] refused', JSON.stringify(outcome));
+        setBackupMessage({
+          type: 'error',
+          text: `Could not recover the previous data (${outcome.reason ?? 'restore refused'}). The pre-restore copy is still available.`,
+        });
+        return;
+      }
       setUndoMeta(null);
       await clearSafetySnapshot();
       setBackupMessage({ type: 'success', text: 'Previous data recovered. Reloading…' });
-      setTimeout(() => window.location.reload(), 1200);
+      // Same no-dwell rule as the restore itself: the React mirror is stale
+      // until the reload and must not get a chance to sync over the recovery.
+      window.location.reload();
     } catch (err: any) {
+      // eslint-disable-next-line no-console
+      console.error('[undo] failed', err?.message || String(err));
       setBackupMessage({ type: 'error', text: `Could not recover the previous data: ${err?.message || 'unknown error'}` });
     } finally {
       setUndoBusy(false);
@@ -842,6 +747,7 @@ export const BackupTab: React.FC<{
                   ? 'Validation failed — restore blocked.'
                   : 'Backup valid — ready to restore.'}
               </p>
+              <p className="font-mono break-all">{pendingRestore.fileName}</p>
               {pendingRestore.created_at && (
                 <p>Created: {new Date(pendingRestore.created_at).toLocaleString()} · App v{pendingRestore.app_version} · Schema v{pendingRestore.schema_version}</p>
               )}
@@ -1111,78 +1017,6 @@ export const BackupTab: React.FC<{
         </div>
         </div>
       </div>
-
-      {/* TWO-WAY SYNC - sealed change packages exchanged through the SAME
-          Drive folder as the backups. Desktop only: the Drive commands live
-          in the desktop shell. */}
-      {syncAvailable && (
-        <div className="space-y-3 border-t border-ds-line pt-5" aria-labelledby="two-way-sync-heading">
-          <div className="flex flex-wrap items-center justify-between gap-2">
-            <div className="flex items-center gap-2">
-              <ArrowLeftRight className="w-4 h-4 text-indigo-600" />
-              <h3 id="two-way-sync-heading" className="text-xl font-black tracking-tight text-ds-ink">
-                Two-way sync
-              </h3>
-            </div>
-            <span
-              className={`text-[10px] font-bold px-2 py-0.5 rounded-md border ${
-                syncConfig.enabled
-                  ? 'bg-emerald-50 text-emerald-700 border-emerald-100'
-                  : 'bg-slate-100 text-slate-600 border-slate-200'
-              }`}
-            >
-              {syncConfig.enabled ? 'On' : 'Off'}
-            </span>
-          </div>
-          <p
-            className="text-xs text-slate-600"
-            title="Sealed change packages are exchanged with the other laptop through the same Google Drive folder as the backups. The Google credential stays sealed in the desktop backend."
-          >
-            Exchanges sealed change packages with the other laptop through the same Google Drive folder as the backups.
-          </p>
-          <div className="flex flex-wrap items-center justify-between gap-3">
-            <div className="flex items-center gap-2.5">
-              <button
-                type="button"
-                role="switch"
-                aria-checked={syncConfig.enabled}
-                aria-label="Enable two-way sync"
-                onClick={handleToggleTwoWaySync}
-                className={`relative inline-flex h-5 w-9 items-center rounded-full transition-colors cursor-pointer ${
-                  syncConfig.enabled ? 'bg-fill-success' : 'bg-slate-300'
-                }`}
-              >
-                <span
-                  className={`inline-block h-3.5 w-3.5 transform rounded-full bg-white shadow transition-transform ${
-                    syncConfig.enabled ? 'translate-x-[18px]' : 'translate-x-[3px]'
-                  }`}
-                />
-              </button>
-              <span className="text-xs font-semibold text-slate-700">Sync automatically</span>
-            </div>
-            <button
-              onClick={() => void handleSyncNow()}
-              disabled={syncNowBusy || autoStatus?.state === 'running'}
-              className="px-3 py-2 bg-fill-success hover:bg-emerald-700 disabled:opacity-50 text-white font-bold rounded-xl text-xs transition-all flex items-center justify-center gap-1.5 shadow-xs cursor-pointer"
-            >
-              <RefreshCw className={`w-4 h-4 ${syncNowBusy ? 'animate-spin' : ''}`} />
-              <span>{syncNowBusy ? 'Syncing…' : 'Sync now'}</span>
-            </button>
-          </div>
-          <p
-            role="status"
-            className={`text-[11px] ${
-              autoStatus?.state === 'error' ? 'font-semibold text-rose-700' : 'text-slate-500'
-            }`}
-          >
-            {syncStatusLine}
-          </p>
-        </div>
-      )}
-
-      {/* The sync archive: read-only conflict history with a per-row restore.
-          Lives here because it is a database-safety surface, not a setting. */}
-      <SyncConflictLog />
 
       </div>
 

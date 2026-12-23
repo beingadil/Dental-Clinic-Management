@@ -12,6 +12,7 @@ import { isAdvanceAppliedPayment } from '../../services/monthlyStatement';
 import { printCurrentDocument } from '../../utils/printDocument';
 import { loadPrintSettings } from '../../services/printSettings';
 import { PRINT_MARGIN_MM } from '../../services/statementPagination';
+import { can } from '../../services/permissions';
 
 interface ClinicStatementModalProps {
   isOpen: boolean;
@@ -32,6 +33,8 @@ export const ClinicStatementModal: React.FC<ClinicStatementModalProps> = ({
     cases,
     invoices,
     advancePayments,
+    user,
+    showToast,
   } = useApp();
 
   const [from, setFrom] = useState<string>('');
@@ -47,10 +50,16 @@ export const ClinicStatementModal: React.FC<ClinicStatementModalProps> = ({
     return getLabFinancialSummary(clinic.id);
   }, [clinic, getLabFinancialSummary]);
 
+  /* The statement is the general ledger, printed: running balances, opening
+     balances, refunds and write-offs. `billing:view` (which reaches Billing)
+     is not `ledger:view`, so the modal refuses on its own even if a caller
+     forgets the button gate (BILL-17). Nothing is read for a denied user. */
+  const mayViewLedger = can(user, 'ledger:view');
+
   const rawLedger = useMemo(() => {
-    if (!clinic) return [];
+    if (!clinic || !mayViewLedger) return [];
     return getLedgerEntries(clinic.id);
-  }, [clinic, getLedgerEntries]);
+  }, [clinic, getLedgerEntries, mayViewLedger]);
 
   /* The selected Period as an inclusive [start, end] window, or null for
      "All Time". Both ends are built from the LOCAL day (a bare `new Date(iso)`
@@ -163,7 +172,7 @@ export const ClinicStatementModal: React.FC<ClinicStatementModalProps> = ({
 
   const remainingDue = Math.max(0, closingBalance);
 
-  if (!isOpen || !clinic) return null;
+  if (!isOpen || !clinic || !mayViewLedger) return null;
 
   const handlePrint = () => {
     /* Same page box as the @page rule the statement emits: on desktop this
@@ -192,7 +201,9 @@ export const ClinicStatementModal: React.FC<ClinicStatementModalProps> = ({
         e.running_balance
       ];
     });
-    downloadCSV(`Statement_${clinic.name.replace(/\s+/g, '_')}_${getTodayStr()}`, [headers, ...rows]);
+    void downloadCSV(`Statement_${clinic.name.replace(/\s+/g, '_')}_${getTodayStr()}`, [headers, ...rows]).then((outcome) => {
+      if (outcome.status === 'error') showToast(`Could not save the CSV: ${outcome.message}`, 'error');
+    });
   };
 
   return (

@@ -19,11 +19,12 @@
 
 - `src/db/migrations.ts` — ordered, append-only; each runs inside a transaction.
 - Applied versions recorded in `schema_migrations`; re-runs skip applied versions (idempotent).
-- Current: 23 applied migrations — `001_initial_schema`, `002_pragmas_and_fts` (ledger table),
-  `003_demo_fixtures` (reserved), `004_app_version`, `005_print_templates`,
-  `006_qc_inspections` (append-only quality stream), … `021_catalog_needs_teeth`,
-  `022_drop_ledger_entries`, `023_catalog_categories`. See `src/db/migrations.ts` for the full
-  numbered list.
+- Current: 47 applied migrations, `001_initial_schema` through
+  `047_clean_orphan_journals` (for example `002_pragmas_and_fts`,
+  `003_demo_fixtures` (reserved), `006_qc_inspections` (append-only quality
+  stream), `018_doc_sequences`, `023_catalog_categories`, `024_remove_reversal`).
+  See `src/db/migrations.ts` for the full numbered list; it changes with every
+  release, so that source is the authority.
 - **Never edit an applied migration.** Add a new numbered one.
 - `PRAGMA foreign_keys = ON` is set on every connection open.
 - **023 rebuilds `case_types`** to drop the five-value `CHECK` on `category`. A migration that
@@ -38,7 +39,7 @@
   `PRAGMA foreign_key_check` is structurally blind to a dangling category, so
   `integrityCheck.ts` carries a targeted query for it.
 
-## Schema (v23)
+## Schema (v47)
 
 ```
 users ─┬─< sessions

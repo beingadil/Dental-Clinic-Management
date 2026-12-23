@@ -30,6 +30,7 @@ import {
   type AiProviderId, type AiChatResult,
 } from '../../services/voiceAiRouter';
 import { hasJarvisKey, loadJarvisKeyPresence, subscribeJarvisAi } from '../../services/jarvisAi';
+import { canManageSystem, deniedTooltip } from '../../services/permissions';
 import {
   listApprovals, requestConfirmation, useApprovalsVersion, type QueuedApproval,
 } from '../../services/voiceApprovals';
@@ -397,6 +398,11 @@ const VoiceSettings: React.FC = () => {
 };
 
 export const JarvisAiTab: React.FC = () => {
+  const { user } = useApp();
+  /* Provider keys and the endpoint are machine-wide, not preferences:
+     `ai:configure` is Super Admin only. This is defence in depth - the
+     Settings tab is hidden without it - but a direct mount must stay inert. */
+  const mayConfigure = canManageSystem(user, 'ai:configure');
   const [providers, setProviders] = useState(() => getProviders());
   const [drafts, setDrafts] = useState<Record<string, string>>({});
   const [reveal, setReveal] = useState<Record<string, boolean>>({});
@@ -408,6 +414,9 @@ export const JarvisAiTab: React.FC = () => {
   const [modelNotes, setModelNotes] = useState<Partial<Record<AiProviderId, { ok: boolean; text: string }>>>({});
   const [refreshing, setRefreshing] = useState<AiProviderId | null>(null);
   const [results, setResults] = useState<Partial<Record<AiProviderId, { ok: boolean; error: AiChatResult['error'] }>>>({});
+  /* Why the last save for a provider was refused (e.g. a non-https Base URL),
+     so the operator is told instead of the key silently not saving. */
+  const [keyErrors, setKeyErrors] = useState<Partial<Record<AiProviderId, string>>>({});
 
   const active = useMemo(
     () => providers.filter((p) => p.enabled && p.hasKey).sort((a, b) => a.priority - b.priority),
@@ -461,13 +470,20 @@ export const JarvisAiTab: React.FC = () => {
   };
 
   const saveKey = async (id: AiProviderId) => {
+    if (!mayConfigure) return;
     const key = (drafts[id] ?? '').trim();
-    await setProviderKey(id, key);
-    setDrafts((d) => ({ ...d, [id]: '' }));
-    refresh();
+    try {
+      await setProviderKey(id, key);
+      setDrafts((d) => ({ ...d, [id]: '' }));
+      setKeyErrors((e) => ({ ...e, [id]: undefined }));
+      refresh();
+    } catch (err) {
+      setKeyErrors((e) => ({ ...e, [id]: err instanceof Error ? err.message : String(err) }));
+    }
   };
 
   const clearKey = async (id: AiProviderId) => {
+    if (!mayConfigure) return;
     await setProviderKey(id, '');
     refresh();
   };
@@ -529,6 +545,16 @@ export const JarvisAiTab: React.FC = () => {
           </div>
         </header>
 
+        {!mayConfigure && (
+          <div
+            role="status"
+            className="mt-4 flex items-start gap-2 rounded-xl border border-amber-200 bg-amber-50 p-3 text-[11px] font-semibold text-amber-800"
+          >
+            <ShieldCheck className="w-4 h-4 shrink-0" />
+            <span>Only a Super Admin can change AI provider keys or endpoints. The current configuration is shown read-only.</span>
+          </div>
+        )}
+
         <div className="mt-4 grid grid-cols-1 sm:grid-cols-3 gap-3 text-[11px]">
           <div className="set-inset flex items-start gap-2">
             <ShieldCheck className="w-4 h-4 text-emerald-600 shrink-0" />
@@ -577,7 +603,9 @@ export const JarvisAiTab: React.FC = () => {
                       <input
                         type="checkbox"
                         checked={p.enabled}
-                        onChange={(e) => { setProviderEnabled(p.id, e.target.checked); refresh(); }}
+                        onChange={(e) => { if (!mayConfigure) return; setProviderEnabled(p.id, e.target.checked); refresh(); }}
+                        disabled={!mayConfigure}
+                        title={!mayConfigure ? deniedTooltip : undefined}
                         className="w-4 h-4 rounded border-slate-300 text-indigo-600 focus:ring-indigo-500"
                       />
                       Enabled
@@ -602,13 +630,17 @@ export const JarvisAiTab: React.FC = () => {
                           placeholder={configured ? 'A key is saved on this device — enter a new one to replace it' : 'Paste the provider API key'}
                           autoComplete="off"
                           spellCheck={false}
-                          className="w-full h-10 pl-9 pr-10 rounded-xl border border-slate-300 bg-white text-xs text-slate-900 placeholder:text-slate-400 focus:outline-none focus:ring-2 focus:ring-indigo-500/30 focus:border-indigo-400"
+                          disabled={!mayConfigure}
+                          title={!mayConfigure ? deniedTooltip : undefined}
+                          className="w-full h-10 pl-9 pr-10 rounded-xl border border-slate-300 bg-white text-xs text-slate-900 placeholder:text-slate-400 focus:outline-none focus:ring-2 focus:ring-indigo-500/30 focus:border-indigo-400 disabled:opacity-50 disabled:cursor-not-allowed"
                         />
                         <button
                           type="button"
                           onClick={() => setReveal((r) => ({ ...r, [p.id]: !r[p.id] }))}
                           aria-label={reveal[p.id] ? 'Hide key' : 'Show key'}
-                          className="absolute right-2 top-1/2 -translate-y-1/2 p-1.5 rounded-lg text-slate-400 hover:text-slate-700 hover:bg-slate-100 cursor-pointer"
+                          disabled={!mayConfigure}
+                          title={!mayConfigure ? deniedTooltip : undefined}
+                          className="absolute right-2 top-1/2 -translate-y-1/2 p-1.5 rounded-lg text-slate-400 hover:text-slate-700 hover:bg-slate-100 cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed"
                         >
                           {reveal[p.id] ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
                         </button>
@@ -616,7 +648,8 @@ export const JarvisAiTab: React.FC = () => {
                       <button
                         type="button"
                         onClick={() => void saveKey(p.id)}
-                        disabled={!(drafts[p.id] ?? '').trim()}
+                        disabled={!mayConfigure || !(drafts[p.id] ?? '').trim()}
+                        title={!mayConfigure ? deniedTooltip : undefined}
                         className="h-10 px-4 rounded-xl bg-slate-900 text-white text-xs font-bold hover:bg-slate-800 disabled:opacity-40 disabled:cursor-not-allowed cursor-pointer inline-flex items-center justify-center gap-1.5"
                       >
                         <CheckCircle2 className="w-4 h-4" /> Save key
@@ -625,12 +658,19 @@ export const JarvisAiTab: React.FC = () => {
                         <button
                           type="button"
                           onClick={() => void clearKey(p.id)}
-                          className="h-10 px-3 rounded-xl border border-slate-300 text-slate-600 text-xs font-semibold hover:bg-slate-50 cursor-pointer"
+                          disabled={!mayConfigure}
+                          title={!mayConfigure ? deniedTooltip : undefined}
+                          className="h-10 px-3 rounded-xl border border-slate-300 text-slate-600 text-xs font-semibold hover:bg-slate-50 cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed"
                         >
                           Clear
                         </button>
                       )}
                     </div>
+                    {keyErrors[p.id] && (
+                      <p role="alert" className="mt-1.5 text-[10.5px] font-semibold text-red-700">
+                        {keyErrors[p.id]}
+                      </p>
+                    )}
                   </div>
 
                   {/* Model + base URL */}
@@ -686,10 +726,12 @@ export const JarvisAiTab: React.FC = () => {
                           id={`url-${p.id}`}
                           type="url"
                           value={p.baseUrl}
-                          onChange={(e) => { setProviderBaseUrl(p.id, e.target.value); refresh(); }}
+                          onChange={(e) => { if (!mayConfigure) return; setProviderBaseUrl(p.id, e.target.value); refresh(); }}
                           placeholder="https://host/v1"
                           spellCheck={false}
-                          className="w-full h-10 px-3 rounded-xl border border-slate-300 bg-white text-xs font-mono text-slate-900 placeholder:text-slate-400 focus:outline-none focus:ring-2 focus:ring-indigo-500/30 focus:border-indigo-400"
+                          disabled={!mayConfigure}
+                          title={!mayConfigure ? deniedTooltip : undefined}
+                          className="w-full h-10 px-3 rounded-xl border border-slate-300 bg-white text-xs font-mono text-slate-900 placeholder:text-slate-400 focus:outline-none focus:ring-2 focus:ring-indigo-500/30 focus:border-indigo-400 disabled:opacity-50 disabled:cursor-not-allowed"
                         />
                       </div>
                     )}

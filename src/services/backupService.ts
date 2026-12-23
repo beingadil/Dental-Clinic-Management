@@ -1,5 +1,5 @@
 import { exportDatabaseBytes, getDatabase, isDatabaseReady, setDatabase } from '../db/core';
-import { createScratchEngine } from '../db';
+import { createScratchEngine, createTransientEngine } from '../db';
 import { SqliteEngine } from '../db/engine';
 import { MIGRATIONS } from '../db/migrations';
 import { sha256Hex } from '../db/crypto';
@@ -14,9 +14,9 @@ import {
 import { adoptDek, currentDek } from '../db/atRestSession';
 import { loadAuthIndex, saveAuthIndex } from '../db/authIndexStore';
 import { flushNow, installAutoPersistence, persistEngineNow, rearmAutoPersistence } from '../db/persistence';
+import * as syncCore from '../db/syncCore';
 import { saveSafetySnapshot } from './safetySnapshotStore';
 import { canManageSystem } from './permissions';
-import { resetSyncIdentity } from './syncService';
 import { gzipBytes, gunzipBytes } from '../utils/compress';
 import { isAtRestEnabled } from '../db/atRestPolicy';
 
@@ -29,7 +29,7 @@ import { isAtRestEnabled } from '../db/atRestPolicy';
  * reopen engine from restored bytes → reinstall persistence hooks.
  */
 
-export const BACKUP_FORMAT_VERSION = 1;
+export const BACKUP_FORMAT_VERSION = 2;
 export const BACKUP_MAGIC = 'DENTALBACKUP';
 /**
  * Highest schema this build can read. A backup migrated further than this
@@ -66,6 +66,23 @@ export interface BackupManifest {
    * checksum and db_size_bytes still describe the UNcompressed sealed bytes.
    */
   compression?: 'gzip';
+  /**
+   * 'gzip' = the plaintext database was gzipped BEFORE sealing, so the
+   * incompressible AES-GCM envelope hides a compressed payload. Only the
+   * sealed bytes are stored, checksummed and size-counted; restore decrypts
+   * first and then gunzips. Absent on packages written before format v2.
+   */
+  plain_compression?: 'gzip';
+  /**
+   * SHA-256 (hex) of the database CONTENT, hashed before sealing.
+   *
+   * `db_checksum` cannot serve as an identity: the at-rest envelope uses a
+   * random IV, so two backups of the same database have different sealed
+   * bytes - and different checksums - every time. This hash is stable, which
+   * is what lets the scheduler and the cloud skip writing/uploading an
+   * identical copy. Absent on packages written before this field existed.
+   */
+  content_hash?: string;
   note?: string;
 }
 
@@ -162,14 +179,35 @@ export async function createBackup(note?: string): Promise<BackupPackage> {
   } catch { /* compaction is an optimisation, never a reason to fail a backup */ }
   // Sessions are stripped while the bytes are still a database the scratch
   // engine can open; nothing readable leaves this function afterwards.
-  const plain = await withoutSessions(exportDatabaseBytes());
+  const raw = exportDatabaseBytes();
+  /* Content identity, hashed on the raw export: `withoutSessions` opens a
+     scratch copy, and the identity must describe the same bytes the desktop
+     file backup copies. Sealing is random-IV, so this is the only stable
+     identity a package can carry. */
+  const contentHash = await sha256Hex(raw);
+  const plain = await withoutSessions(raw);
   // Sealed only when at-rest is on; otherwise the package carries the plain
   // database (restore already accepts plaintext payloads).
-  const bytes = dek ? await encryptSnapshot(plain, dek) : plain;
-  /* gzip before base64: base64 alone inflates by a third, and the sealed
-     SQLite pages compress heavily. Checksum and size still describe the
-     UNcompressed sealed bytes so the integrity contract is unchanged. */
-  const packed = await gzipBytes(bytes);
+  /* gzip only what can compress. A SEALED payload must be compressed BEFORE
+     encryption: AES-GCM ciphertext is incompressible (measured 99.98% of its
+     size after 3.5 s of gzip on 50 MB), while the plain SQLite pages compress
+     well and base64 alone inflates by a third. Checksum and size describe the
+     sealed bytes that are actually stored; the plaintext compression is
+     recorded so restore knows to gunzip after decrypt. Old gzip-sealed
+     packages still restore through `compression: 'gzip'`. */
+  let bytes: Uint8Array;
+  let packed: { bytes: Uint8Array; compressed: boolean };
+  let plainCompression: 'gzip' | undefined;
+  if (dek) {
+    const gz = await gzipBytes(plain);
+    plainCompression = gz.compressed && gz.bytes.length < plain.length ? 'gzip' : undefined;
+    bytes = await encryptSnapshot(plainCompression === 'gzip' ? gz.bytes : plain, dek);
+    packed = { bytes, compressed: false };
+  } else {
+    const gz = await gzipBytes(plain);
+    packed = gz.compressed && gz.bytes.length < plain.length ? gz : { bytes: plain, compressed: false };
+    bytes = packed.bytes;
+  }
   const b64 = bytesToB64(packed.bytes);
   const counts: Record<string, number> = {};
   for (const t of MANIFEST_TABLES) {
@@ -188,15 +226,102 @@ export async function createBackup(note?: string): Promise<BackupPackage> {
     db_size_bytes: bytes.length,
     auth_index: dek ? (await loadAuthIndex()) ?? { version: 1, entries: [] } : undefined,
     ...(packed.compressed ? { compression: 'gzip' as const } : {}),
+    ...(plainCompression ? { plain_compression: plainCompression } : {}),
+    content_hash: contentHash,
     note,
   };
   return { manifest, database_b64: b64 };
+}
+
+/**
+ * Content identity of the LIVE database - the same hash `createBackup` puts in
+ * its manifest, without building a package.
+ *
+ * The scheduler uses it to answer "is there anything new to back up?" for the
+ * desktop file copy, which is made by Rust from the file on disk and carries no
+ * manifest of its own.
+ */
+export async function liveContentHash(): Promise<string> {
+  return sha256Hex(exportDatabaseBytes());
+}
+
+export interface BackupVerification {
+  ok: boolean;
+  detail: string;
+}
+
+/**
+ * Opens a package READ-ONLY and proves the copy is usable before anything is
+ * pruned in its favour (O3 item 3): payload decodes, checksum matches,
+ * `quick_check` is ok and the page count matches the payload size.
+ *
+ * Page count, not per-table row counts: counting every table walks the whole
+ * file again (seconds on a real database with attachments), while the page
+ * math already proves the file is complete and internally consistent.
+ *
+ * Never writes: a scratch engine on a copy of the bytes, no live engine, no
+ * storage. A package that fails here must not replace an older good copy.
+ */
+export async function verifyBackupReadOnly(pkg: BackupPackage): Promise<BackupVerification> {
+  const fail = (detail: string): BackupVerification => ({ ok: false, detail });
+  if (!pkg?.manifest || !pkg.database_b64) return fail('the package has no manifest or payload');
+
+  let bytes: Uint8Array;
+  try {
+    bytes = await payloadBytes(pkg);
+  } catch (err: any) {
+    return fail(`the payload could not be decoded (${err?.message || 'corrupt'})`);
+  }
+  const expected = 'sha256:' + (await sha256Hex(bytes));
+  if (typeof pkg.manifest.db_checksum !== 'string' || pkg.manifest.db_checksum.toLowerCase() !== expected) {
+    return fail('the payload checksum does not match the manifest');
+  }
+
+  /* A sealed payload is only openable with the session key - and a backup is
+     only ever verified right after being written in that same session. */
+  let plain = bytes;
+  if (isEncryptedSnapshot(bytes)) {
+    const dek = currentDek();
+    if (!dek) return fail('the backup is sealed and no key is available to verify it');
+    const opened = await decryptSnapshot(bytes, dek);
+    if (!opened) return fail('the backup could not be decrypted with the session key');
+    try {
+      plain = await decompressPlain(opened, pkg.manifest.plain_compression);
+    } catch (err: any) {
+      return fail(`the payload could not be decompressed (${err?.message || 'corrupt'})`);
+    }
+  }
+  if (!looksLikeSqlite(plain)) return fail('the payload is not a SQLite database');
+
+  let scratch: SqliteEngine;
+  try {
+    scratch = await createScratchEngine(plain);
+  } catch (err: any) {
+    return fail(`the database could not be opened (${err?.message || 'corrupt'})`);
+  }
+  try {
+    const quick = String(scratch.scalar('PRAGMA quick_check') ?? '');
+    if (quick !== 'ok') return fail(`quick_check reported: ${quick}`);
+    const pageSize = Number(scratch.scalar('PRAGMA page_size') ?? 0);
+    const pages = Number(scratch.scalar('PRAGMA page_count') ?? 0);
+    if (!(pageSize > 0) || pages * pageSize !== plain.length) {
+      return fail(`page count ${pages} x ${pageSize} does not match the ${plain.length}-byte payload`);
+    }
+    return { ok: true, detail: `${pages} pages, quick_check ok` };
+  } finally {
+    closeQuietly(scratch);
+  }
 }
 
 /** Decode a package payload back to the sealed database bytes. */
 async function payloadBytes(pkg: BackupPackage): Promise<Uint8Array> {
   const raw = b64ToBytes(pkg.database_b64);
   return gunzipBytes(raw, pkg.manifest?.compression === 'gzip');
+}
+
+/** Undo the plaintext gzip that sits INSIDE a sealed payload (format v2). */
+export async function decompressPlain(bytes: Uint8Array, flag?: string): Promise<Uint8Array> {
+  return flag === 'gzip' ? gunzipBytes(bytes, true) : bytes;
 }
 
 export function serializeBackup(pkg: BackupPackage): string {
@@ -232,7 +357,15 @@ export async function validateBackup(pkg: BackupPackage): Promise<RestoreValidat
   if (m.format_version < BACKUP_FORMAT_VERSION) {
     warnings.push(`Backup uses older format v${m.format_version}; it will be upgraded automatically.`);
   }
-  if (typeof m.schema_version === 'number' && m.schema_version > LATEST_SCHEMA_VERSION) {
+  if (typeof m.schema_version !== 'number' || !Number.isFinite(m.schema_version) || m.schema_version < 0) {
+    /*
+     * The manifest is a plain JSON field the user can edit, but the version it
+     * claims is the only thing the UI can check before the payload is opened.
+     * Treating "absent" as "old enough" let a hand-edited manifest smuggle a
+     * newer database in (DATA-11).
+     */
+    errors.push('Backup manifest has no valid schema version - it cannot be checked against this app. Restore is blocked.');
+  } else if (m.schema_version > LATEST_SCHEMA_VERSION) {
     errors.push(
       `This backup was created with a newer version of Dental Management ` +
       `(database schema v${m.schema_version}, this app supports v${LATEST_SCHEMA_VERSION}). ` +
@@ -247,7 +380,12 @@ export async function validateBackup(pkg: BackupPackage): Promise<RestoreValidat
   try {
     payload = await payloadBytes(pkg);
     const expected = 'sha256:' + (await sha256Hex(payload));
-    if (m.db_checksum && m.db_checksum !== expected) {
+    if (typeof m.db_checksum !== 'string' || !/^sha256:[0-9a-f]{64}$/i.test(m.db_checksum)) {
+      // Same reasoning as the schema version: an absent checksum used to skip
+      // the comparison entirely, so any file that omitted it was accepted as
+      // intact without ever being hashed (DATA-11).
+      errors.push('Backup manifest has no valid SHA-256 checksum - corruption cannot be ruled out. Restore is blocked.');
+    } else if (m.db_checksum.toLowerCase() !== expected) {
       errors.push('Integrity checksum mismatch — the backup is corrupt or was modified.');
     }
     if (m.db_size_bytes && m.db_size_bytes !== payload.length) {
@@ -338,6 +476,117 @@ const restoreFailed = (reason: RestoreFailureReason): RestoreOutcome => ({
 });
 
 /**
+ * Every table a freshly migrated database has, computed once per session.
+ *
+ * Derived from the real migration set instead of a hand-kept list so it can
+ * never drift from the schema: a payload migrated by this build must contain
+ * every one of them. Missing tables are the signature of a truncated or
+ * hand-made file whose migration ledger still looks complete.
+ */
+let requiredTablesCache: string[] | null = null;
+async function requiredTables(): Promise<string[]> {
+  if (requiredTablesCache) return requiredTablesCache;
+  const reference = await createTransientEngine();
+  try {
+    requiredTablesCache = reference
+      .all<{ name: string }>("SELECT name FROM sqlite_master WHERE type = 'table' AND name NOT LIKE 'sqlite_%'")
+      .map((row) => row.name);
+  } finally {
+    closeQuietly(reference);
+  }
+  return requiredTablesCache;
+}
+
+/**
+ * Structural gate on the restored payload - the migration ledger and
+ * `integrity_check` alone accept a file that is missing most of its tables
+ * (a damaged ledger is not) or one whose child rows point nowhere (DATA-10).
+ *
+ * Foreign-key violations block the restore by default: the payload is an
+ * untrusted file, and orphaned children can silently drop rows through later
+ * cascades. `allowForeignKeyViolations` exists for the Undo path, which puts
+ * back a database that was already running on this machine.
+ */
+async function assertRestorableStructure(engine: SqliteEngine, allowForeignKeyViolations: boolean): Promise<void> {
+  const required = await requiredTables();
+  const present = new Set(
+    engine.all<{ name: string }>('SELECT name FROM sqlite_master').map((row) => row.name),
+  );
+  const missing = required.filter((table) => !present.has(table));
+  if (missing.length > 0) {
+    const shown = missing.slice(0, 8).join(', ');
+    throw new Error(
+      `backup database is missing ${missing.length} table(s) this app requires (${shown}${missing.length > 8 ? ', …' : ''}) - ` +
+      'the file is truncated or was not produced by this application',
+    );
+  }
+
+  const dangling = engine.foreignKeyCheck();
+  if (dangling.length > 0 && !allowForeignKeyViolations) {
+    const tables = [...new Set(dangling.map((row) => row.table))].slice(0, 8).join(', ');
+    throw new Error(
+      `backup database has ${dangling.length} dangling foreign-key reference(s) in: ${tables}. ` +
+      'The backup is internally inconsistent, so it was not restored over the live data.',
+    );
+  }
+}
+
+/**
+ * Sync control exposed by the collection syncer.
+ *
+ * Structural and optional on purpose: restore only needs to stop the syncer,
+ * and it must keep working (and stay testable) independently of how the sync
+ * layer is implemented. When the syncer exposes these, a restore can never be
+ * overwritten by a debounced sync that was scheduled before it.
+ */
+interface SyncControl {
+  cancelPendingSync?: () => void;
+  suspendSync?: () => void;
+  resumeSync?: () => void;
+}
+
+const syncControl = syncCore as unknown as SyncControl;
+
+function suspendCollectionSync(): void {
+  syncControl.cancelPendingSync?.();
+  syncControl.suspendSync?.();
+}
+
+function resumeCollectionSync(): void {
+  syncControl.resumeSync?.();
+}
+
+/**
+ * Restore entry point. Suspends the collection syncer around the swap
+ * (DATA-02), then delegates.
+ *
+ * React still holds the collections from BEFORE the restore while this runs.
+ * A debounced sync that fires between the engine swap and the reload deletes
+ * the restored rows and re-inserts the old ones, and autosave persists them -
+ * the restore reports success while the clinic is back on the old database.
+ *
+ * A failed restore resumes the syncer, because the previous database is live
+ * again. A successful one stays suspended until the page reloads: the React
+ * mirror is stale until then, and not syncing is the safe direction.
+ */
+export async function applyRestoredBytes(
+  pkg: BackupPackage,
+  engineFactory: (bytes: Uint8Array) => Promise<SqliteEngine>,
+  credentials?: RestoreCredentials,
+  options: { allowForeignKeyViolations?: boolean } = {},
+): Promise<RestoreOutcome> {
+  suspendCollectionSync();
+  try {
+    const outcome = await applyRestoredBytesNow(pkg, engineFactory, credentials, options);
+    if (!outcome.ok) resumeCollectionSync();
+    return outcome;
+  } catch (err) {
+    resumeCollectionSync();
+    throw err;
+  }
+}
+
+/**
  * Swaps the live engine to the restored bytes, verifies the result is a real,
  * readable database, and — the part that used to be missing — writes it through
  * to persistent storage BEFORE returning.
@@ -358,10 +607,11 @@ const restoreFailed = (reason: RestoreFailureReason): RestoreOutcome => ({
  * and key back and throw, so a failed restore leaves the clinic's data
  * untouched. The pre-restore copy is never deleted here: it is the way back.
  */
-export async function applyRestoredBytes(
+async function applyRestoredBytesNow(
   pkg: BackupPackage,
   engineFactory: (bytes: Uint8Array) => Promise<SqliteEngine>,
   credentials?: RestoreCredentials,
+  options: { allowForeignKeyViolations?: boolean } = {},
 ): Promise<RestoreOutcome> {
   const payload = await payloadBytes(pkg);
   // No registered user means no authority to destroy data (tests and the
@@ -395,7 +645,7 @@ export async function applyRestoredBytes(
     // The key opened its index entry but not the payload: the package is
     // inconsistent, not the password - so this is an error, not a refusal.
     if (!opened) throw new Error('The backup key does not open its database payload - the file is corrupt.');
-    bytes = opened;
+    bytes = await decompressPlain(opened, pkg.manifest.plain_compression);
   }
 
   if (!looksLikeSqlite(bytes)) {
@@ -421,15 +671,24 @@ export async function applyRestoredBytes(
    * needed. Taken before the swap, so a failure here aborts with nothing
    * replaced.
    */
-  if (previous && restoreDek) {
+  if (previous) {
     try {
+      /* Seal only when the session can recover the key after the reload that
+         follows a restore. With at-rest sealing OFF the login deliberately
+         skips unwrapping a key, so a copy sealed with the incoming key would be
+         unreadable exactly when Undo is clicked. In that mode the database
+         itself is plaintext, so the safety copy is stored the same way. */
+      const sealWith = isAtRestEnabled() ? restoreDek ?? currentDek() ?? undefined : null;
+      if (isAtRestEnabled() && !sealWith) {
+        throw new Error('the data key is not available to seal the pre-restore copy');
+      }
       await saveSafetySnapshot(
         previous.export(),
         {
           takenAt: new Date().toISOString(),
           schemaVersion: Number(previous.scalar('SELECT MAX(version) FROM schema_migrations') ?? 0),
         },
-        restoreDek,
+        sealWith,
       );
     } catch (err: any) {
       throw new Error(`the pre-restore safety copy could not be written (${err?.message || 'storage error'})`);
@@ -463,10 +722,23 @@ export async function applyRestoredBytes(
       throw new Error('backup database has no migration ledger (schema_migrations missing)');
     }
     schemaVersion = Number(engine.scalar('SELECT MAX(version) FROM schema_migrations') ?? 0);
+    // The same ceiling the boot path enforces (engine.migrate), re-checked on
+    // the payload itself: a factory that does not migrate must not be able to
+    // load a newer database and have the next sync drop its newer columns.
+    if (schemaVersion > LATEST_SCHEMA_VERSION) {
+      throw new Error(
+        `this backup was created by a newer version of Dental Management ` +
+        `(database schema v${schemaVersion}; this build supports up to v${LATEST_SCHEMA_VERSION}). ` +
+        'Install the newer version to restore it.',
+      );
+    }
     const integrity = String(engine.scalar('PRAGMA integrity_check') ?? '');
     if (integrity !== 'ok') {
       throw new Error(`SQLite integrity_check reported: ${integrity}`);
     }
+    // Last gate before the payload can become the live database: the full
+    // table set and a referential check (DATA-10).
+    await assertRestorableStructure(engine, options.allowForeignKeyViolations === true);
   } catch (err: any) {
     setDatabase(previous);
     // The engine swap reset the autosave state; restore it or the previous
@@ -495,11 +767,6 @@ export async function applyRestoredBytes(
   try { engine.run('DELETE FROM sessions'); } catch { /* table absent in old payload */ }
   try { localStorage.removeItem('dsw_session_token'); } catch { /* storage unavailable */ }
   try { sessionStorage.removeItem('dsw_session_token'); } catch { /* storage unavailable */ }
-
-  /* Same reasoning for the sync identity: it belongs to the machine the
-     backup came from. Re-derive it BEFORE the persist below, so the restored
-     file on disk already carries this install's identity. */
-  try { resetSyncIdentity(engine); } catch { /* table absent in old payload */ }
 
   const persisted = await persistEngineNow(engine);
   if (!persisted) {

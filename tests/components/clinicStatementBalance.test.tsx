@@ -37,6 +37,14 @@ vi.mock('../../src/context/AppContext', () => ({
       brandingSettings: { appName: 'DENTAL SOLUTIONS', tagline: '', phone: '', email: '', address: '' },
       getLabFinancialSummary: () => summary,
       getLedgerEntries: () => ledger,
+      // The statement is the ledger; reading it needs ledger:view (BILL-17).
+      user: {
+        id: 'u-test',
+        name: 'Test Admin',
+        username: 'admin',
+        email: 'admin@lab.local',
+        role: 'Super Admin',
+      },
     };
     if (invoices) ctx.invoices = invoices;
     if (advances) ctx.advancePayments = advances;

@@ -2,7 +2,8 @@ import React, { useState } from 'react';
 import { useTransientMessage, TransientBanner } from '../common/useTransient';
 import { useApp } from '../../context/AppContext';
 import { CaseAttachment } from '../../types';
-import { openFileInBrowser } from '../../utils/fileUtils';
+import { isSafeFileUrl, openFileInBrowser, readFileAsDataUrl } from '../../utils/fileUtils';
+import { CASE_ATTACHMENT_FILE_OPTIONS, validateFileContent } from '../../services/fileValidation';
 import { 
   Upload, 
   Download, 
@@ -66,27 +67,35 @@ export const CaseAttachmentsPanel: React.FC<CaseAttachmentsPanelProps> = ({ case
     };
   };
 
-  const handleFileUpload = (files: FileList | null) => {
+  const handleFileUpload = async (files: FileList | null) => {
     if (!files || files.length === 0) return;
 
-    Array.from(files).forEach((file) => {
-      const reader = new FileReader();
-      reader.onerror = (e) => {
-        console.warn('Error reading attachment:', e);
-      };
-      reader.onload = (e) => {
-        const result = e.target?.result as string;
+    let stored = 0;
+    for (const file of Array.from(files)) {
+      /* CASE-15 / ADV-08: the bytes decide the type, not file.type. Oversized
+         or active-content files are refused before anything is read. */
+      const check = await validateFileContent(file, CASE_ATTACHMENT_FILE_OPTIONS);
+      if (!check.ok) {
+        flashUploadedMsg('error', check.error || 'File not accepted.');
+        continue;
+      }
+      const mime = check.mime || 'application/octet-stream';
+      try {
+        const fileUrl = await readFileAsDataUrl(new Blob([file], { type: mime }));
         addCaseAttachment(caseId, {
           filename: file.name || 'unnamed-file',
-          file_type: file.type || 'application/octet-stream',
-          file_url: result,
+          file_type: mime,
+          file_url: fileUrl,
           uploaded_by: user ? user.name : 'Lab Staff',
           file_size: `${(file.size / (1024 * 1024)).toFixed(2)} MB`
         });
-        flashUploadedMsg('success', `Uploaded ${file.name} successfully!`);
-      };
-      reader.readAsDataURL(file);
-    });
+        stored++;
+      } catch (e) {
+        console.warn('Error reading attachment:', e);
+        flashUploadedMsg('error', `Could not read ${file.name || 'file'}.`);
+      }
+    }
+    if (stored > 0) flashUploadedMsg('success', `Uploaded ${stored} file(s) successfully!`);
   };
 
   const handleDrag = (e: React.DragEvent) => {
@@ -128,7 +137,7 @@ export const CaseAttachmentsPanel: React.FC<CaseAttachmentsPanelProps> = ({ case
         <h4 className="text-xs font-bold text-slate-800">
           Drag & Drop Case Photos, STL Scans, or Documents from Local Storage
         </h4>
-        <p className="text-[11px] text-slate-500 mt-1">Supports JPG, PNG, PDF, STL, PLY, OBJ, DCM, DOCX</p>
+        <p className="text-[11px] text-slate-500 mt-1">Supports JPG, PNG, WEBP, GIF, BMP, PDF, STL, PLY, OBJ and DCM up to 5 MB</p>
 
         <label className="inline-block mt-3 px-4 py-1.5 bg-blue-600 hover:bg-blue-700 text-white font-semibold text-xs rounded-xl cursor-pointer shadow-xs transition-colors">
           Browse Local Files
@@ -213,7 +222,7 @@ export const CaseAttachmentsPanel: React.FC<CaseAttachmentsPanelProps> = ({ case
                       <Eye className="w-4 h-4" />
                     </button>
                     <a
-                      href={att.file_url}
+                      href={isSafeFileUrl(att.file_url) ? att.file_url : undefined}
                       download={att.filename}
                       className="p-1.5 text-ink-body hover:text-ink-success hover:bg-emerald-50 rounded-md transition-colors"
                       title="Download to computer"
@@ -295,7 +304,7 @@ export const CaseAttachmentsPanel: React.FC<CaseAttachmentsPanelProps> = ({ case
                 <ExternalLink className="w-4 h-4" /> Open in Browser
               </button>
               <a
-                href={previewItem.file_url}
+                href={isSafeFileUrl(previewItem.file_url) ? previewItem.file_url : undefined}
                 download={previewItem.filename}
                 className="inline-flex items-center gap-1.5 px-4 py-2 bg-blue-600 hover:bg-blue-700 text-white text-xs font-semibold rounded-xl shadow-xs transition-colors"
               >

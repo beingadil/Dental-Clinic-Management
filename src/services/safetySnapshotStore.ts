@@ -27,6 +27,50 @@ const STORE = 'snapshots';
 const KEY = 'pre_restore';
 /** localStorage fallback key (metadata + base64 payload). */
 const LS_KEY = 'dsw_pre_restore_snapshot';
+/**
+ * Epoch stamp binding the IndexedDB copy to this installation's localStorage.
+ *
+ * A factory reset clears every `dsw_*` localStorage key but cannot reach the
+ * IndexedDB record from its side of the codebase. Without a marker, the copy
+ * of the PREVIOUS clinic's database stays readable - and "Recover previous
+ * data" would put it back over the reset database. The stamp is written with
+ * each snapshot and cleared by the reset with everything else; a stored copy
+ * whose stamp is gone is stale and is discarded on read (DATA-16).
+ */
+const EPOCH_KEY = 'dsw_safety_epoch';
+
+function ls(): Storage | null {
+  try {
+    return (globalThis as { localStorage?: Storage }).localStorage ?? null;
+  } catch {
+    return null;
+  }
+}
+
+/** Records a fresh epoch for a snapshot about to be stored; null when localStorage cannot hold it. */
+function stampEpoch(): string | null {
+  try {
+    const store = ls();
+    if (!store) return null;
+    const value = `${Date.now()}-${Math.random().toString(36).slice(2)}`;
+    store.setItem(EPOCH_KEY, value);
+    return value;
+  } catch {
+    return null;
+  }
+}
+
+/** False only when the snapshot provably belongs to a cleared installation. */
+function epochUsable(recordEpoch: string | undefined): boolean {
+  if (!recordEpoch) return true; // legacy record written before the stamp existed
+  const store = ls();
+  if (!store) return true; // cannot tell - never destroy a copy that may be valid
+  try {
+    return store.getItem(EPOCH_KEY) === recordEpoch;
+  } catch {
+    return true;
+  }
+}
 
 /**
  * Seals the outgoing database before it is stored anywhere.
@@ -36,13 +80,16 @@ const LS_KEY = 'dsw_pre_restore_snapshot';
  * locked session has no key to seal with, and a restore cannot meaningfully
  * run while locked, so that is an error rather than a plaintext fallback.
  */
-async function sealForStorage(bytes: Uint8Array, sealWith?: CryptoKey): Promise<Uint8Array> {
+async function sealForStorage(bytes: Uint8Array, sealWith?: CryptoKey | null): Promise<Uint8Array> {
+  /* `null` means "store in the clear" (sealing is off); `undefined` means
+     "use the session key". They must not collapse into one another. */
+  const dek = sealWith === null ? null : sealWith ?? currentDek();
   /* The policy is authoritative, exactly like the database save path: with
      sealing off, a data key may still be in memory (a restore adopts the
      backup's key) but the safety copy must stay readable after the reload
-     that follows - and that reload has no key to open a sealed copy with. */
+     that follows - and that reload may have no key to open a sealed copy
+     with. With sealing on, a locked session stays an error. */
   if (!isAtRestEnabled()) return bytes;
-  const dek = sealWith ?? currentDek();
   if (!dek) throw new AtRestLockedError();
   return encryptSnapshot(bytes, dek);
 }
@@ -68,6 +115,8 @@ export interface SafetySnapshotMeta {
 export interface SafetySnapshot {
   meta: SafetySnapshotMeta;
   data: Uint8Array;
+  /** Installation epoch the copy belongs to (see EPOCH_KEY). */
+  epoch?: string;
 }
 
 function bytesToB64(bytes: Uint8Array): string {
@@ -160,14 +209,19 @@ export async function saveSafetySnapshot(
    * restore, so it must be sealed with the INCOMING key - the one the session
    * will hold when someone clicks Undo afterwards.
    */
-  sealWith?: CryptoKey,
+  sealWith?: CryptoKey | null,
 ): Promise<'indexeddb' | 'localstorage'> {
   // The sealed buffer is fresh, so sql.js reusing its WASM heap on the next
   // export() cannot mutate what we store.
   const sealed = await sealForStorage(bytes, sealWith);
+  // Stamp BEFORE storing: a record that exists while its stamp does not can
+  // then only mean the reset cleared the stamp (or a failed write left it
+  // unstamped, in which case the record is legacy-readable).
+  const epoch = stampEpoch();
   const record: SafetySnapshot = {
     meta: { ...meta, bytes: bytes.length },
     data: sealed,
+    ...(epoch ? { epoch } : {}),
   };
 
   try {
@@ -190,7 +244,13 @@ export async function loadSafetySnapshot(): Promise<SafetySnapshot | null> {
   let stored: SafetySnapshot | null = null;
   try {
     const record = await idbGet<SafetySnapshot>(KEY);
-    if (record?.data?.length) stored = record;
+    if (record?.data?.length && epochUsable(record.epoch)) {
+      stored = record;
+    } else if (record?.data?.length) {
+      // Belongs to an installation that was reset: drop it rather than keep
+      // offering the previous clinic's database.
+      await idbDelete(KEY).catch(() => undefined);
+    }
   } catch {
     // fall through to localStorage
   }
@@ -211,7 +271,13 @@ export async function loadSafetySnapshot(): Promise<SafetySnapshot | null> {
 export async function readSafetySnapshotMeta(): Promise<SafetySnapshotMeta | null> {
   try {
     const record = await idbGet<SafetySnapshot>(KEY);
-    if (record?.meta) return record.meta;
+    if (record?.meta) {
+      if (!epochUsable(record.epoch)) {
+        await idbDelete(KEY).catch(() => undefined);
+        return null;
+      }
+      return record.meta;
+    }
   } catch {
     // fall through
   }
@@ -231,6 +297,11 @@ export async function clearSafetySnapshot(): Promise<void> {
     /* best effort — localStorage removal below is the important part */
   }
   safeRemoveLocalStorage();
+  try {
+    ls()?.removeItem(EPOCH_KEY);
+  } catch {
+    /* non-fatal */
+  }
 }
 
 function safeRemoveLocalStorage(): void {

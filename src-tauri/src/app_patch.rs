@@ -8,10 +8,11 @@
 //! - `base_version` must equal the running app's identity version — this is the
 //!   contract that says "this patch fits the app running right now".
 //! - Every file is confined to `<app_dir>/dist/` (canonicalized prefix check,
-//!   so `..` traversal and absolute paths cannot escape), written to a temp
-//!   file, renamed, and RE-HASHED after the write — a manifest claiming hash X
-//!   for content that doesn't hash to X fails closed and the file is left
-//!   alone (or refused).
+//!   so `..` traversal and absolute paths cannot escape), checked against the
+//!   manifest hash AND size in memory, written to a sibling temp file,
+//!   re-hashed on disk, and only then renamed over the deployed file. A
+//!   manifest claiming hash X for content that doesn't hash to X fails closed
+//!   with the previous bundle still in place.
 //! - After all files verify, the webview reloads (`location.reload()`) so the
 //!   new bundle loads. The reload itself is best-effort — the files are the
 //!   contract.
@@ -86,6 +87,13 @@ fn validate_sha256(hash: &str) -> Result<(), String> {
     Ok(())
 }
 
+/// Canonical form of a manifest hash for comparison.
+fn normalized_hash(hash: &str) -> String {
+    hash.to_ascii_lowercase()
+        .trim_start_matches("sha256:")
+        .to_ascii_lowercase()
+}
+
 /// Path-normalize a POSIX-relative manifest path and confine it under
 /// `dist_root`. `Component::ParentDir` tries to escape → refuse.
 fn confined_patch_path(dist_root: &Path, rel_path: &str) -> Result<PathBuf, String> {
@@ -135,7 +143,7 @@ fn confined_patch_path(dist_root: &Path, rel_path: &str) -> Result<PathBuf, Stri
 pub fn verify_file_hash(path: &Path, expected_sha256: &str) -> Result<(), String> {
     let buf = std::fs::read(path).map_err(|e| format!("cannot read {}: {e}", path.display()))?;
     let actual = crate::sha256_hex(&buf);
-    let want = expected_sha256.to_ascii_lowercase().trim_start_matches("sha256:").to_ascii_lowercase();
+    let want = normalized_hash(expected_sha256);
     if actual != want {
         return Err(format!(
             "hash mismatch for {}: expected {} got {}",
@@ -145,6 +153,69 @@ pub fn verify_file_hash(path: &Path, expected_sha256: &str) -> Result<(), String
         ));
     }
     Ok(())
+}
+
+/// Writes one patch file only after the downloaded bytes are proven to be the
+/// ones the manifest names.
+///
+/// The target is the bundle the next reload runs, so a failed verification
+/// must never have touched it. The old order - write, then hash the written
+/// file - could only report the tampering after the tampered bytes were
+/// already deployed. Here the hash and size are checked in memory first, the
+/// bytes go to a sibling temp, the temp is re-hashed, and only then is it
+/// renamed over the target. Every failure removes the temp and leaves the
+/// deployed file exactly as it was.
+pub fn write_verified_patch_file(
+    target: &Path,
+    bytes: &[u8],
+    entry: &PatchFileEntry,
+) -> Result<(), String> {
+    let want = normalized_hash(&entry.sha256);
+    let actual = crate::sha256_hex(bytes);
+    if actual != want {
+        return Err(format!(
+            "hash mismatch for {}: expected {} got {}",
+            entry.path,
+            &want[..want.len().min(12)],
+            &actual[..actual.len().min(12)]
+        ));
+    }
+    if bytes.len() as u64 != entry.size {
+        return Err(format!(
+            "size mismatch for {}: expected {} got {}",
+            entry.path,
+            entry.size,
+            bytes.len()
+        ));
+    }
+
+    let name = target.file_name().and_then(|n| n.to_str()).unwrap_or("patch");
+    // Unique per call: two applies (or a leftover from a killed one) must not
+    // share the temp path.
+    let seq = {
+        use std::sync::atomic::{AtomicU64, Ordering};
+        static SEQ: AtomicU64 = AtomicU64::new(0);
+        SEQ.fetch_add(1, Ordering::Relaxed)
+    };
+    let tmp = target.with_file_name(format!(".{name}.{}.{seq}.patch-tmp", std::process::id()));
+    let written = (|| -> Result<(), String> {
+        use std::io::Write as _;
+        let mut file = std::fs::File::create(&tmp)
+            .map_err(|e| format!("cannot write {}: {e}", tmp.display()))?;
+        file.write_all(bytes)
+            .map_err(|e| format!("cannot write {}: {e}", tmp.display()))?;
+        file.sync_all()
+            .map_err(|e| format!("cannot flush {}: {e}", tmp.display()))?;
+        drop(file);
+        // Re-hash what is actually on disk, then swap it in.
+        verify_file_hash(&tmp, &entry.sha256)?;
+        std::fs::rename(&tmp, target)
+            .map_err(|e| format!("cannot replace {}: {e}", target.display()))
+    })();
+    if written.is_err() {
+        let _ = std::fs::remove_file(&tmp);
+    }
+    written
 }
 
 /// Apply a manifest against an on-disk app dir: `base_dir` is the app root
@@ -175,15 +246,9 @@ pub fn apply_manifest(
             std::fs::create_dir_all(parent)
                 .map_err(|e| format!("cannot create {}: {e}", parent.display()))?;
         }
-        std::fs::write(&target, bytes).map_err(|e| format!("cannot write {}: {e}", target.display()))?;
-        verify_file_hash(&target, &entry.sha256)?;
-        let actual_size = std::fs::metadata(&target).map_err(|e| e.to_string())?.len();
-        if actual_size != entry.size {
-            return Err(format!(
-                "size mismatch for {}: expected {} got {actual_size}",
-                entry.path, entry.size
-            ));
-        }
+        // Verify in memory, write a temp, re-verify, rename. A failure here
+        // leaves the deployed file untouched (RB-13).
+        write_verified_patch_file(&target, bytes, entry)?;
         files_applied += 1;
     }
 
@@ -339,6 +404,84 @@ mod tests {
         let report = apply_manifest(&base, &manifest, &[("index.js".to_string(), bytes.to_vec())]).unwrap();
         assert_eq!(report.files_applied, 1);
         assert_eq!(std::fs::read_to_string(base.join("dist/index.js")).unwrap(), "new content");
+        let _ = std::fs::remove_dir_all(&base);
+    }
+
+    /// RB-13: the old apply wrote the downloaded bytes over the deployed file
+    /// FIRST and verified afterwards. A hash failure then left the tampered
+    /// bundle in place - the app reloads into code the manifest never
+    /// vouched for. Verification must happen before the deployed file is
+    /// touched, and a failure must leave no temp behind either.
+    #[test]
+    fn apply_manifest_leaves_the_deployed_file_untouched_on_a_hash_failure() {
+        let base = std::env::temp_dir().join("app-patch-tamper-atomic-test");
+        let _ = std::fs::remove_dir_all(&base);
+        std::fs::create_dir_all(base.join("dist")).unwrap();
+        std::fs::write(base.join("dist/index.js"), "good bundle").unwrap();
+
+        let manifest = AppPatchManifest {
+            magic: "DENTALUPDATE-PATCH".into(),
+            base_version: "9.9.9".into(),
+            display_version: "10.0.0".into(),
+            released_at: "t".into(),
+            notes: "".into(),
+            files: vec![PatchFileEntry {
+                path: "index.js".into(),
+                sha256: format!("sha256:{}", crate::sha256_hex(b"expected content")),
+                size: b"expected content".len() as u64,
+            }],
+            deleted: vec![],
+        };
+        let result = apply_manifest(
+            &base,
+            &manifest,
+            &[("index.js".to_string(), b"tampered".to_vec())],
+        );
+        assert!(result.is_err());
+        assert_eq!(
+            std::fs::read_to_string(base.join("dist/index.js")).unwrap(),
+            "good bundle",
+            "a failed verification must never replace the deployed bundle"
+        );
+        let leftovers: Vec<String> = std::fs::read_dir(base.join("dist"))
+            .unwrap()
+            .flatten()
+            .map(|e| e.file_name().to_string_lossy().to_string())
+            .filter(|name| name != "index.js")
+            .collect();
+        assert!(leftovers.is_empty(), "temp files left behind: {leftovers:?}");
+        let _ = std::fs::remove_dir_all(&base);
+    }
+
+    /// A manifest that lies about the size must be refused before the write
+    /// for the same reason: the size check after a write can only report the
+    /// damage, not prevent it.
+    #[test]
+    fn apply_manifest_refuses_a_size_mismatch_before_writing() {
+        let base = std::env::temp_dir().join("app-patch-size-atomic-test");
+        let _ = std::fs::remove_dir_all(&base);
+        std::fs::create_dir_all(base.join("dist")).unwrap();
+        std::fs::write(base.join("dist/index.js"), "good bundle").unwrap();
+
+        let bytes = b"v2 content";
+        let manifest = AppPatchManifest {
+            magic: "DENTALUPDATE-PATCH".into(),
+            base_version: "9.9.9".into(),
+            display_version: "10.0.0".into(),
+            released_at: "t".into(),
+            notes: "".into(),
+            files: vec![PatchFileEntry {
+                path: "index.js".into(),
+                sha256: format!("sha256:{}", crate::sha256_hex(bytes)),
+                size: bytes.len() as u64 + 1, // the hash is real, the size is not
+            }],
+            deleted: vec![],
+        };
+        assert!(apply_manifest(&base, &manifest, &[("index.js".to_string(), bytes.to_vec())]).is_err());
+        assert_eq!(
+            std::fs::read_to_string(base.join("dist/index.js")).unwrap(),
+            "good bundle"
+        );
         let _ = std::fs::remove_dir_all(&base);
     }
 

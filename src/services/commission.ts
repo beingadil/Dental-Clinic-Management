@@ -260,6 +260,28 @@ export const paymentFactor = (type?: string): number => {
   }
 };
 
+export interface CommissionPreviewRow {
+  /** Money received in the period for this clinic. */
+  collected: number;
+  /** The rate that applies to this clinic (person rate or clinic override). */
+  rate: number;
+}
+
+/**
+ * The commission a statement PREVIEW shows.
+ *
+ * Partners are paid on money COLLECTED, never on what was billed: the payout
+ * statement (`buildCommission`) computes `collected × rate`. The monthly
+ * statement's banner used to multiply the BILLED value, printing a figure
+ * several times what would actually be paid (BILL-11). One helper so the
+ * preview and the payout can only agree.
+ */
+export const commissionPreview = (rows: CommissionPreviewRow[]): number =>
+  rows.reduce(
+    (sum, row) => sum + Math.round(((row.collected || 0) * (row.rate || 0)) / 100),
+    0,
+  );
+
 export const buildCommission = (input: CommissionInput): CommissionPeriodBlock[] => {
   const { invoices, payments, advances, refunds, labs, persons, assignments, payouts, periods } = input;
   const filter = input.personFilter && input.personFilter !== 'all' ? input.personFilter : null;

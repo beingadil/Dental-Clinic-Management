@@ -1,12 +1,15 @@
+import { useRef } from 'react';
 import {
   formatPKR,
   roundMoney,
   invoiceBalanceDue,
+  advanceRemaining,
   deriveInvoiceStatus,
   buildPaymentJournal,
   buildAdvanceDepositJournal,
   buildApplyAdvanceJournal,
   buildAdjustmentJournal,
+  requireMoney,
 } from '../../services/financeDomain';
 import { legacyAttributionRows } from '../../services/adjustmentAttribution';
 import type {
@@ -42,6 +45,7 @@ export interface PaymentPatch {
 }
 import {
   buildAuditEvent,
+  nextAuditId,
   prepareTransaction,
   applyPaymentToInvoice,
   prepareAdvanceDeposit,
@@ -94,6 +98,15 @@ export function useTransactionCommands(deps: {
     saveVoucherToSystem,
   } = deps;
 
+  /* The wallet a command reads must include the commands batched BEFORE it in
+     the same React commit. `advancePayments` is a render snapshot, so two
+     applications in one turn each spent from the same balance and the second
+     write restored what the first had spent (both invoices kept their credit).
+     Every wallet write in this hook advances the ref synchronously; a render
+     re-syncs it to the real state. */
+  const advancePaymentsRef = useRef(advancePayments);
+  advancePaymentsRef.current = advancePayments;
+
   /* Max-scan inputs for document numbering. Row counts were wrong twice over:
      deletePayment lowers allPayments.length, and one multi-invoice payment is
      counted once per slice — both re-issued numbers that already existed and
@@ -139,7 +152,8 @@ export function useTransactionCommands(deps: {
       throw new Error(deniedTooltip);
     }
     const lab = labs.find((l) => l.id === command.clinicId);
-    const labName = lab ? lab.name : 'Dental Clinic';
+    if (!lab) throw new Error('Select a clinic before recording this payment.');
+    const labName = lab.name;
     const nowStr = getNowStamp();
     const paymentId = `pay-${Date.now()}-${Math.random().toString(36).substring(2, 6)}`;
 
@@ -152,23 +166,10 @@ export function useTransactionCommands(deps: {
       paymentId,
     });
 
-    // 1. Update Invoices
-    setInvoices((prev) =>
-      prev.map((inv) => {
-        const slice = prepared.invoiceSlices.find((s) => s.invoiceId === inv.id);
-        if (!slice) return inv;
-        const newPaid = (inv.amount_paid || 0) + slice.amount;
-        return applyPaymentToInvoice(inv, { ...slice.payment, invoice_id: inv.id }, newPaid);
-      }),
-    );
-
-    // 2. Unapplied cash becomes clinic credit ONLY when explicitly requested.
-    if (prepared.remainderAdvance) {
-      setAdvancePayments((prev) => [prepared.remainderAdvance!, ...prev]);
-    }
-
-    // 3. Balanced journal entry — case context from the first allocated invoice
+    // 1. Balanced journal entry — case context from the first allocated invoice
     // (relational; a multi-invoice payment keeps its primary case reference).
+    // Built BEFORE the invoice update: React may run a setState updater eagerly
+    // on dispatch, and the invoice copy must already carry the journal id.
     const journalCaseRef = prepared.allocations[0]
       ? (() => { const inv = invoices.find((i) => i.id === prepared.allocations[0].invoice_id); return inv ? { case_id: inv.case_id, case_number: inv.case_number } : undefined; })()
       : undefined;
@@ -183,6 +184,23 @@ export function useTransactionCommands(deps: {
     // SyncCore stores one payments row per invoice-nested slice: stamp the
     // journal on every slice so drawer/reversal lookups resolve them (F7).
     prepared.invoiceSlices.forEach((s) => { s.payment.journal_id = journal.id; });
+
+    // 2. Update Invoices
+    setInvoices((prev) =>
+      prev.map((inv) => {
+        const slice = prepared.invoiceSlices.find((s) => s.invoiceId === inv.id);
+        if (!slice) return inv;
+        const newPaid = (inv.amount_paid || 0) + slice.amount;
+        return applyPaymentToInvoice(inv, { ...slice.payment, invoice_id: inv.id }, newPaid);
+      }),
+    );
+
+    // 3. Unapplied cash becomes clinic credit ONLY when explicitly requested.
+    if (prepared.remainderAdvance) {
+      advancePaymentsRef.current = [prepared.remainderAdvance, ...advancePaymentsRef.current];
+      setAdvancePayments((prev) => [prepared.remainderAdvance!, ...prev]);
+    }
+
     setJournalEntries((prev) => [journal, ...prev]);
 
     // 4. Audit event
@@ -214,7 +232,7 @@ export function useTransactionCommands(deps: {
         );
         setAuditEvents((prev) => [
           {
-            id: `aud-${Date.now()}`,
+            id: nextAuditId(),
             timestamp: nowStr,
             actor: actorName || 'Staff',
             action: 'RECONCILIATION_VERIFIED',
@@ -277,7 +295,8 @@ export function useTransactionCommands(deps: {
       throw new Error(deniedTooltip);
     }
     const lab = labs.find((l) => l.id === command.clinicId);
-    const labName = lab ? lab.name : 'Dental Clinic';
+    if (!lab) throw new Error('Select a clinic before recording this advance deposit.');
+    const labName = lab.name;
     const nowStr = getNowStamp();
     const advanceId = `adv-${Date.now()}-${Math.random().toString(36).substring(2, 6)}`;
 
@@ -292,6 +311,7 @@ export function useTransactionCommands(deps: {
     const journal = buildAdvanceDepositJournal(prepared.advance, actorName || 'Cashier');
     prepared.advance.journal_id = journal.id;
 
+    advancePaymentsRef.current = [prepared.advance, ...advancePaymentsRef.current];
     setAdvancePayments((prev) => [prepared.advance, ...prev]);
     setJournalEntries((prev) => [journal, ...prev]);
     setAuditEvents((prev) => [prepared.auditEvent, ...prev]);
@@ -309,7 +329,7 @@ export function useTransactionCommands(deps: {
         );
         setAuditEvents((prev) => [
           {
-            id: `aud-${Date.now()}`,
+            id: nextAuditId(),
             timestamp: nowStr,
             actor: actorName || 'Cashier',
             action: 'RECONCILIATION_VERIFIED',
@@ -352,14 +372,22 @@ export function useTransactionCommands(deps: {
       denyPermission('advance:deposit', command.invoiceId);
       return false;
     }
-    if (command.amount <= 0 || isNaN(command.amount)) return false;
+    if (!Number.isFinite(command.amount) || command.amount <= 0) return false;
     const inv = invoices.find((i) => i.id === command.invoiceId);
     if (!inv) return false;
+    /* The wallet belongs to a clinic: paying another clinic's invoice from it
+       would move money between clinics. The credit-note path already checked
+       this; the advance path trusted the caller. */
+    if (inv.lab_id !== command.clinicId) return false;
+    if (inv.status_v2 === 'voided') return false;
 
     const remainingDue = invoiceBalanceDue(inv);
     if (remainingDue <= 0) return false;
 
-    const totalAvailable = availableAdvanceCredit(advancePayments, command.clinicId);
+    /* Read through the ref, never the render snapshot: a second application
+       batched in the same commit must see the first one's deduction. */
+    const wallet = advancePaymentsRef.current;
+    const totalAvailable = availableAdvanceCredit(wallet, command.clinicId);
     if (totalAvailable <= 0) return false;
 
     const toApply = Math.min(command.amount, remainingDue, totalAvailable);
@@ -369,8 +397,7 @@ export function useTransactionCommands(deps: {
     const actor = actorName || 'Staff';
 
     // FIFO deduction across the clinic's available advances.
-    const { advances: allocatedAdvances, usedRefs } = allocateAdvancesFifo(advancePayments, command.clinicId, toApply);
-    setAdvancePayments(allocatedAdvances);
+    const { advances: allocatedAdvances, usedRefs, used } = allocateAdvancesFifo(wallet, command.clinicId, toApply);
 
     // Invoice update
     const slice = buildAdvanceAllocationPayment({
@@ -381,16 +408,63 @@ export function useTransactionCommands(deps: {
       actor,
       nowStr,
     });
-    setInvoices((prev) => prev.map((item) => (item.id === inv.id ? applyAdvanceToInvoice(item, toApply, slice) : item)));
 
     // Double-entry journal
     const journal = buildApplyAdvanceJournal(usedRefs.join(', '), inv, toApply, actor);
+    slice.journal_id = journal.id;
+
+    /* Link both sides of the application: the slice names its journal, and
+       each drained advance carries an allocation record naming the slice.
+       Without that record a later receipt deletion cannot know which credit
+       to give back, and the wallet stays short forever. */
+    const allocationRecord = (advanceId: string, amount: number) => ({
+      id: `alloc-${slice.id}-${advanceId}`,
+      source_type: 'advance' as const,
+      source_id: slice.id,
+      source_ref: slice.payment_number || '',
+      invoice_id: inv.id,
+      invoice_number: inv.invoice_number,
+      amount,
+      allocated_at: nowStr,
+      allocated_by: actor,
+    });
+    const reserve = (prev: AdvancePayment[]): AdvancePayment[] => {
+      if (prev === wallet) {
+        return allocatedAdvances.map((adv) => {
+          const take = used.find((u) => u.id === adv.id)?.amount || 0;
+          if (!take) return adv;
+          return { ...adv, allocations: [...(adv.allocations || []), allocationRecord(adv.id, take)] };
+        });
+      }
+      /* The wallet moved between the read and the write (another command was
+         queued first). Apply this reservation to the freshest list, clamped to
+         what each row still holds - never replace the list with a snapshot. */
+      return prev.map((adv) => {
+        const take = used.find((u) => u.id === adv.id)?.amount || 0;
+        if (!take) return adv;
+        const actual = Math.min(take, advanceRemaining(adv));
+        if (actual <= 0) return adv;
+        const allocated = Number.isFinite(adv.allocated_amount) ? adv.allocated_amount : 0;
+        const remainingAmount = Math.max(0, advanceRemaining(adv) - actual);
+        return {
+          ...adv,
+          allocated_amount: allocated + actual,
+          remaining_amount: remainingAmount,
+          status: (remainingAmount <= 0 ? 'fully_allocated' : 'partially_allocated') as AdvancePayment['status'],
+          allocations: [...(adv.allocations || []), allocationRecord(adv.id, actual)],
+        };
+      });
+    };
+    setAdvancePayments(reserve);
+    advancePaymentsRef.current = allocatedAdvances;
+    setInvoices((prev) => prev.map((item) => (item.id === inv.id ? applyAdvanceToInvoice(item, toApply, slice) : item)));
+
     setJournalEntries((prev) => [journal, ...prev]);
 
     // Audit event
     setAuditEvents((prev) => [
       {
-        id: `aud-${Date.now()}`,
+        id: nextAuditId(),
         timestamp: nowStr,
         actor,
         action: 'ADVANCE_CREDIT_APPLIED',
@@ -503,7 +577,7 @@ export function useTransactionCommands(deps: {
 
     setAuditEvents((prev) => [
       {
-        id: `aud-${Date.now()}`,
+        id: nextAuditId(),
         timestamp: nowStr,
         actor,
         action: 'CREDIT_NOTE_ALLOCATED',
@@ -573,7 +647,7 @@ export function useTransactionCommands(deps: {
 
     setAuditEvents((prev) => [
       {
-        id: `aud-${Date.now()}`,
+        id: nextAuditId(),
         timestamp: getNowStamp(),
         actor: actorName || 'Cashier',
         action: 'ADVANCE_CORRECTED',
@@ -605,6 +679,14 @@ export function useTransactionCommands(deps: {
     attachments?: PaymentAttachment[];
     date?: string;
   }): AccountAdjustment => {
+    /* A credit note takes money off the clinic's account. The voice shell and
+       the UI gate it, but the service is the authority - and it must refuse
+       before writing the adjustment, the invoice credit or the journal. */
+    if (user && !canPost(user, 'credit:issue')) {
+      denyPermission('credit:issue', command.invoiceId);
+      throw new Error(deniedTooltip);
+    }
+    requireMoney(command.amount, 'Credit note amount');
     const lab = labs.find((l) => l.id === command.clinicId);
     const labName = lab ? lab.name : 'Dental Clinic';
     const inv = invoices.find((i) => i.id === command.invoiceId);
@@ -728,6 +810,51 @@ export function useTransactionCommands(deps: {
 
     const actor = actorName || 'Cashier';
 
+    /* Everything this receipt wrote, gathered from the stored rows: the
+       slices themselves, and the journals they posted. */
+    const receiptRows = invoices.flatMap((inv) => (inv.payments || []).filter(isReceiptRow));
+    const receiptRowIds = new Set(receiptRows.map((p) => p.id));
+    const receiptJournalIds = new Set(
+      receiptRows.map((p) => p.journal_id).filter((id): id is string => !!id),
+    );
+    const receiptRef = deleted.receipt_number || receiptNumber;
+
+    /* The wallet is part of the receipt's footprint. Allocation records written
+       when advance credit was applied name the slice they paid for; deleting
+       the slice must give that credit back. Computed BEFORE setState so the
+       updater stays pure (no side effects inside it). */
+    const walletBefore = availableAdvanceCredit(advancePayments, deleted.lab_id || receiptRows[0]?.lab_id || '');
+    const restoredToWallet = advancePayments.reduce((sum, adv) => {
+      const mine = (adv.allocations || []).filter((a) => receiptRowIds.has(a.source_id));
+      return sum + mine.reduce((s, a) => s + (a.amount || 0), 0);
+    }, 0);
+
+    setAdvancePayments((prev) =>
+      prev
+        .map((adv) => {
+          const allocations = adv.allocations || [];
+          const mine = allocations.filter((a) => receiptRowIds.has(a.source_id));
+          if (!mine.length) return adv;
+          const back = mine.reduce((sum, a) => sum + (a.amount || 0), 0);
+          return {
+            ...adv,
+            remaining_amount: advanceRemaining(adv) + back,
+            allocated_amount: Math.max(0, (adv.allocated_amount || 0) - back),
+            status: 'available' as AdvancePayment['status'],
+            allocations: allocations.filter((a) => !receiptRowIds.has(a.source_id)),
+          };
+        })
+        /* The unapplied remainder was its own advance row, linked to the
+           receipt that created it. An untouched one goes with the receipt; a
+           spent one keeps its history. */
+        .filter((adv) => {
+          const isRemainder =
+            !!adv.receipt_number && adv.receipt_number === receiptRef && /remainder/i.test(adv.notes || '');
+          if (!isRemainder) return true;
+          return advanceRemaining(adv) !== (adv.amount || 0);
+        }),
+    );
+
     setInvoices((prev) =>
       prev.map((inv) => {
         const payments = inv.payments || [];
@@ -737,8 +864,17 @@ export function useTransactionCommands(deps: {
     );
 
     // The receipt's journal goes with it: a payment that no longer exists must
-    // not keep debiting cash on the general ledger.
-    setJournalEntries((prev) => prev.filter((j) => j.id !== deleted.journal_id && j.reference_number !== receiptNumber));
+    // not keep debiting cash on the general ledger. An advance-application
+    // journal is numbered by the INVOICE, so it is matched by the id stamped on
+    // the slices as well.
+    setJournalEntries((prev) =>
+      prev.filter(
+        (j) =>
+          j.id !== deleted.journal_id &&
+          !receiptJournalIds.has(j.id) &&
+          j.reference_number !== receiptNumber,
+      ),
+    );
 
     /* A stale bank-reconciliation item would keep asking the operator to match
        cash that was deleted. Matched on the receipt's numbers — a reconciliation
@@ -757,8 +893,9 @@ export function useTransactionCommands(deps: {
         entity_type: 'payment',
         entity_id: deleted.id,
         entity_ref: receiptNumber,
-        old_state: { amount: deleted.amount, method: deleted.payment_method, date: deleted.payment_date },
-        notes: `Deleted payment ${receiptNumber} (${formatPKR(deleted.amount)}) from ${deleted.lab_name || 'clinic'}. Balances were recomputed from the payments that remain.`,
+        old_state: { amount: deleted.amount, method: deleted.payment_method, date: deleted.payment_date, advance_wallet: walletBefore },
+        new_state: { advance_wallet: walletBefore + restoredToWallet },
+        notes: `Deleted payment ${receiptNumber} (${formatPKR(deleted.amount)}) from ${deleted.lab_name || 'clinic'}. Balances were recomputed from the payments that remain.${restoredToWallet > 0 ? ` ${formatPKR(restoredToWallet)} of advance credit was returned to the wallet.` : ''}`,
       }),
       ...prev,
     ]);
@@ -771,6 +908,14 @@ export function useTransactionCommands(deps: {
       denyPermission('payment:edit', paymentId);
       return false;
     }
+    /* The Clinic Credit Wallet is not a cash channel (ML-01 / BILL-01).
+       Re-labelling a receipt as an advance allocation would journal cash that
+       was never received and leave the wallet untouched, so the same credit
+       could be spent twice. Refused before any state is written, for the same
+       reason `prepareTransaction` refuses it on the create path: "Clinic Credit
+       Wallet cannot be recorded as a payment. Apply the credit from the
+       invoice drawer (Apply clinic advance credit)." */
+    if (patch.payment_method === 'advance') return false;
     const next = patch.amount === undefined ? 0 : roundMoney(patch.amount);
     if (patch.amount !== undefined && (!Number.isFinite(next) || next <= 0)) return false;
 
@@ -788,6 +933,32 @@ export function useTransactionCommands(deps: {
 
     const edited = target;
     const invoice = host;
+
+    /* An advance-funded receipt cannot be corrected in place: its journal and
+       the wallet rows were written by the credit application, and rebuilding
+       one from the other strands the credit. Delete it (which reverses the
+       whole footprint) or correct it in the credit workflow. */
+    const advanceReceiptRef = receiptNumberOf(edited.payment_number || edited.id);
+    const isAdvanceFunded =
+      edited.payment_method === 'advance' ||
+      edited.payment_type === 'advance_allocation' ||
+      advancePayments.some(
+        (a) => a.receipt_number === advanceReceiptRef && /remainder/i.test(a.notes || ''),
+      );
+    if (isAdvanceFunded) {
+      setAuditEvents((prev) => [
+        buildAuditEvent({
+          actor: actorName || 'Cashier',
+          action: 'PAYMENT_EDIT_REFUSED',
+          entity_type: 'payment',
+          entity_id: edited.id,
+          entity_ref: edited.payment_number || advanceReceiptRef,
+          notes: 'Advance-funded receipt cannot be edited in place; delete it and re-apply the credit.',
+        }),
+        ...prev,
+      ]);
+      return false;
+    }
 
     /* Only the fields the caller named move. `amountOf` keeps the untouched
        amount so a method-only correction does not accidentally re-validate the
@@ -818,10 +989,19 @@ export function useTransactionCommands(deps: {
       const oldSlices = invoices.flatMap((inv) =>
         (inv.payments || []).filter((p) => receiptNumberOf(p.payment_number) === baseNumber),
       );
+      /* Re-allocation targets are caller input too: an unknown, foreign,
+         voided, duplicated or non-finite row would move money to the wrong
+         clinic or apply once while the receipt says twice. Zero rows are
+         dropped by the filter below, so they are skipped here. */
+      const seenTargets = new Set<string>();
+      const clinicId = edited.lab_id || invoice.lab_id;
       for (const alloc of patch.allocations) {
         if ((alloc.amount || 0) <= 0) continue;
+        if (!Number.isFinite(alloc.amount) || !alloc.invoiceId || seenTargets.has(alloc.invoiceId)) return false;
+        seenTargets.add(alloc.invoiceId);
         const inv = invoices.find((i) => i.id === alloc.invoiceId);
-        if (!inv) return false;
+        if (!inv || inv.status_v2 === 'voided') return false;
+        if (clinicId && inv.lab_id !== clinicId) return false;
         const oldAllocForInv = oldSlices.find((s) => s.invoice_id === inv.id)?.amount || 0;
         const maxAlloc = invoiceBalanceDue(inv) + oldAllocForInv;
         if ((alloc.amount || 0) > maxAlloc + 0.001) return false;
@@ -879,34 +1059,76 @@ export function useTransactionCommands(deps: {
     });
     });
 
+    /* The rows the receipt has after this correction. Built once, outside the
+       journal block, because the reconciliation item and the rebuilt journal
+       must both describe the SAME corrected receipt. */
+    let liveRows: PaymentRecord[];
+    if (patch.allocations !== undefined) {
+      const allocsToApply = patch.allocations.filter((a) => (a.amount || 0) > 0);
+      liveRows = allocsToApply.map((alloc, idx) => {
+        const inv = invoices.find((i) => i.id === alloc.invoiceId);
+        return {
+          ...target,
+          id: `pay-slice-${Date.now()}-${alloc.invoiceId}`,
+          payment_number: allocsToApply.length > 1 ? `${baseNumber}-${idx + 1}` : baseNumber,
+          invoice_id: alloc.invoiceId,
+          invoice_number: inv?.invoice_number || 'INV',
+          amount: alloc.amount,
+          payment_method: applied.payment_method ?? target.payment_method,
+          payment_date: applied.payment_date ?? target.payment_date,
+          reference_number: applied.reference_number ?? target.reference_number,
+          notes: applied.notes ?? target.notes,
+          allocations: undefined,
+        } as PaymentRecord;
+      });
+    } else {
+      liveRows = invoices
+        .flatMap((inv) => inv.payments || [])
+        .filter((p) => receiptNumberOf(p.payment_number) === receiptNumber)
+        .map((p) => (p.id === edited.id ? { ...p, amount: amountOf, payment_method: applied.payment_method ?? p.payment_method, payment_date: applied.payment_date ?? p.payment_date, reference_number: applied.reference_number ?? p.reference_number, notes: applied.notes ?? p.notes } : p));
+    }
+    const correctedTotal = roundMoney(liveRows.reduce((sum, p) => sum + p.amount, 0));
+    const previousTotal = roundMoney(
+      invoices
+        .flatMap((inv) => inv.payments || [])
+        .filter((p) => receiptNumberOf(p.payment_number) === receiptNumber)
+        .reduce((sum, p) => sum + p.amount, 0),
+    );
+
+    /* The bank-reconciliation row is part of the receipt's footprint: it was
+       created from the old amount and date. Left alone it asks the operator to
+       match a deposit that no longer exists (the delete path already removes
+       its row), and a "verified" flag on the old figure is a false match. */
+    const receiptRefs = new Set(
+      [edited.id, edited.payment_number, edited.receipt_number, edited.reference_number, receiptNumber].filter(
+        (ref): ref is string => !!ref,
+      ),
+    );
+    const correctedDate = applied.payment_date ?? edited.payment_date;
+    const amountMoved = correctedTotal !== previousTotal;
+    const dateMoved = correctedDate !== edited.payment_date;
+    if (amountMoved || dateMoved) {
+      setReconciliationItems((prev) =>
+        prev.map((r) => {
+          if (!receiptRefs.has(r.payment_id) && !receiptRefs.has(r.reference_number)) return r;
+          /* A match verified against the old figure cannot survive the
+             correction: the statement line it was checked against is now a
+             different amount or day. It goes back in the queue. */
+          const reopened = r.status === 'verified' || r.status === 'matched';
+          return {
+            ...r,
+            amount: correctedTotal,
+            date: correctedDate || r.date,
+            status: reopened ? 'suggested_match' : r.status,
+            verified_at: reopened ? undefined : r.verified_at,
+            verified_by: reopened ? undefined : r.verified_by,
+          };
+        }),
+      );
+    }
+
     const journal = journalEntries.find((j) => j.id === edited.journal_id);
     if (journal) {
-      let liveRows: PaymentRecord[];
-      if (patch.allocations !== undefined) {
-        const allocsToApply = patch.allocations.filter((a) => (a.amount || 0) > 0);
-        liveRows = allocsToApply.map((alloc, idx) => {
-          const inv = invoices.find((i) => i.id === alloc.invoiceId);
-          return {
-            ...target,
-            id: `pay-slice-${Date.now()}-${alloc.invoiceId}`,
-            payment_number: allocsToApply.length > 1 ? `${baseNumber}-${idx + 1}` : baseNumber,
-            invoice_id: alloc.invoiceId,
-            invoice_number: inv?.invoice_number || 'INV',
-            amount: alloc.amount,
-            payment_method: applied.payment_method ?? target.payment_method,
-            payment_date: applied.payment_date ?? target.payment_date,
-            reference_number: applied.reference_number ?? target.reference_number,
-            notes: applied.notes ?? target.notes,
-            allocations: undefined,
-          } as PaymentRecord;
-        });
-      } else {
-        liveRows = invoices
-          .flatMap((inv) => inv.payments || [])
-          .filter((p) => receiptNumberOf(p.payment_number) === receiptNumber)
-          .map((p) => (p.id === edited.id ? { ...p, amount: amountOf, payment_method: applied.payment_method ?? p.payment_method, payment_date: applied.payment_date ?? p.payment_date, reference_number: applied.reference_number ?? p.reference_number, notes: applied.notes ?? p.notes } : p));
-      }
-      const unapplied = Math.max(0, roundMoney(edited.unapplied_amount || 0));
       const allocations: PaymentAllocation[] = liveRows.map((p) => {
         const prior = (edited.allocations || []).find((a) => a.invoice_id === p.invoice_id);
         return {
@@ -922,13 +1144,19 @@ export function useTransactionCommands(deps: {
           notes: prior?.notes,
         };
       });
-      const total = roundMoney(liveRows.reduce((sum, p) => sum + p.amount, 0) + unapplied);
+      /* The corrected receipt is the live rows, never the old slice's
+         `unapplied_amount`: that field describes the receipt before this
+         correction and survived every re-allocation, so re-adding it debited
+         cash the clinic never received. Whatever the rows do not allocate is
+         the only remainder the rebuilt journal may credit to advances. */
+      const allocatedTotal = roundMoney(allocations.reduce((sum, a) => sum + a.amount, 0));
+      const unapplied = Math.max(0, roundMoney(correctedTotal - allocatedTotal));
       /* The journal is rebuilt from the corrected row, so a changed method or
          date lands on the ledger too — cash-vs-bank is an account choice, not
          decoration, and a corrected voucher that still posted to the old account
          would make the ledger disagree with the register. */
       const rebuilt = buildPaymentJournal(
-        { ...edited, amount: total, payment_method: applied.payment_method ?? edited.payment_method, payment_date: applied.payment_date ?? edited.payment_date, reference_number: applied.reference_number ?? edited.reference_number, notes: applied.notes ?? edited.notes },
+        { ...edited, amount: correctedTotal, payment_method: applied.payment_method ?? edited.payment_method, payment_date: applied.payment_date ?? edited.payment_date, reference_number: applied.reference_number ?? edited.reference_number, notes: applied.notes ?? edited.notes },
         allocations,
         unapplied,
         actor,
@@ -994,7 +1222,7 @@ export function useTransactionCommands(deps: {
 
     setAuditEvents((prev) => [
       {
-        id: `aud-${Date.now()}`,
+        id: nextAuditId(),
         timestamp: nowStr,
         actor,
         action: 'RECONCILIATION_VERIFIED',
@@ -1017,7 +1245,7 @@ export function useTransactionCommands(deps: {
 
     setAuditEvents((prev) => [
       {
-        id: `aud-${Date.now()}`,
+        id: nextAuditId(),
         timestamp: nowStr,
         actor,
         action: 'RECONCILIATION_EXCEPTION',

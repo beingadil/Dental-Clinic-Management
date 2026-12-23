@@ -103,7 +103,8 @@ const RETIRED_GROQ_MODELS = new Set([
 ]);
 
 /** Settings-only keys. Secrets are deliberately absent from this namespace. */
-const settingsKey = (id: AiProviderId, field: 'enabled' | 'model') => `ds.ai.${id}.${field}`;
+const settingsKey = (id: AiProviderId, field: 'enabled' | 'model' | 'baseUrl') =>
+  `ds.ai.${id}.${field}`;
 
 /**
  * Remove the keys older builds wrote into the page's storage. They are live
@@ -124,6 +125,7 @@ const loadProviders = (): Omit<AiProviderConfig, 'hasKey'>[] =>
   DEFAULT_PROVIDERS.map((p) => {
     const storedEnabled = typeof localStorage !== 'undefined' ? localStorage.getItem(settingsKey(p.id, 'enabled')) : null;
     const storedModel = typeof localStorage !== 'undefined' ? localStorage.getItem(settingsKey(p.id, 'model')) : null;
+    const storedBaseUrl = typeof localStorage !== 'undefined' ? localStorage.getItem(settingsKey(p.id, 'baseUrl')) : null;
     const legacyEnabled = p.id === 'groq' && typeof localStorage !== 'undefined'
       ? localStorage.getItem('ds.voice.groq.enabled')
       : null;
@@ -136,6 +138,9 @@ const loadProviders = (): Omit<AiProviderConfig, 'hasKey'>[] =>
     return {
       ...p,
       model: retired || !storedModel ? p.model : storedModel,
+      /* The endpoint is a setting like the model: the operator typed it for
+         this key, so a restart must not silently put the default host back. */
+      baseUrl: storedBaseUrl ?? p.baseUrl,
       enabled: storedEnabled !== null ? storedEnabled === 'true' : legacyEnabled === 'true' || p.enabled,
     };
   });
@@ -170,11 +175,41 @@ export const setProviderEnabled = (id: AiProviderId, enabled: boolean) => {
   }
 };
 
-/** Store (or clear, with an empty string) a provider key in the Rust backend. */
+/**
+ * A base URL a key may be sent to: https, a host, no userinfo.
+ *
+ * Rust enforces the same rule when the key is saved (`normalize_endpoint` in
+ * `jarvis_ai.rs`); refusing here first means an unusable URL is reported
+ * before the operator's key crosses IPC for nothing.
+ */
+const isHttpsBaseUrl = (raw: string): boolean => {
+  try {
+    const url = new URL(raw.trim());
+    return url.protocol === 'https:' && !!url.hostname && !url.username && !url.password;
+  } catch {
+    return false;
+  }
+};
+
+/**
+ * Store (or clear, with an empty string) a provider key in the Rust backend.
+ *
+ * For the custom provider the Base URL is part of the credential: Rust saves
+ * it beside the key and pins the key to it, and a key with no saved endpoint
+ * fails closed. So the URL is sent with the key, and an empty or non-https one
+ * is refused before the call rather than saved into a state chat cannot use.
+ */
 export const setProviderKey = async (id: AiProviderId, key: string): Promise<void> => {
   const { setJarvisApiKey, clearJarvisApiKey } = await import('./jarvisAi');
-  if (key.trim()) await setJarvisApiKey(id, key.trim());
-  else await clearJarvisApiKey(id);
+  if (!key.trim()) {
+    await clearJarvisApiKey(id);
+    return;
+  }
+  const baseUrl = id === 'custom' ? (providers.find((x) => x.id === id)?.baseUrl ?? '').trim() : '';
+  if (id === 'custom' && !isHttpsBaseUrl(baseUrl)) {
+    throw new Error('Enter an https:// Base URL before saving this key.');
+  }
+  await setJarvisApiKey(id, key.trim(), baseUrl || undefined);
 };
 
 export const setProviderModel = (id: AiProviderId, model: string) => {
@@ -253,7 +288,9 @@ export const refreshProviderModels = async (id: AiProviderId): Promise<{
 
 export const setProviderBaseUrl = (id: AiProviderId, baseUrl: string) => {
   const p = providers.find((x) => x.id === id);
-  if (p) p.baseUrl = baseUrl;
+  if (!p) return;
+  p.baseUrl = baseUrl;
+  if (typeof localStorage !== 'undefined') localStorage.setItem(settingsKey(id, 'baseUrl'), baseUrl);
 };
 
 export const getLastError = (): AiChatResult['error'] => lastError;

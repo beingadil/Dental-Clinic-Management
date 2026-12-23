@@ -1,5 +1,6 @@
 // @vitest-environment jsdom
 import { describe, it, expect, vi, beforeEach } from 'vitest';
+import { IDBFactory } from 'fake-indexeddb';
 
 /**
  * The Google Drive backup service.
@@ -7,8 +8,9 @@ import { describe, it, expect, vi, beforeEach } from 'vitest';
  * The Rust commands are the only network edge, so the whole service is
  * exercised against a mocked `invoke`: what matters here is the backup file
  * name, the locked-session refusal, the retention maths (by Drive file id),
- * and that Google failures become `{ ok: false }` results rather than
- * exceptions that could block a close or a scheduled backup.
+ * content-hash dedupe and the resumable upload queue, and that Google
+ * failures become `{ ok: false }` results rather than exceptions that could
+ * block a close or a scheduled backup.
  */
 
 const state = vi.hoisted(() => ({
@@ -18,23 +20,31 @@ const state = vi.hoisted(() => ({
     autoUpload: false,
     deviceLabel: 'workshop-pc',
   } as Record<string, unknown>,
+  uploadState: null as Record<string, unknown> | null,
+  contentHash: 'abcdef0123456789' as string | null,
   uploaded: [] as Array<{ name: string; bytesB64: string }>,
   listed: [] as Array<{ id: string; name: string; size: number; updated: string }>,
   deleted: [] as string[],
   downloadB64: '',
   failUpload: false,
   failList: false,
+  hangUpload: false,
+  uploadSizeOverride: null as number | null,
   backupError: null as Error | null,
 }));
 
 vi.mock('../../src/db/repos', () => ({
   settingsRepo: {
     get: (namespace: string, key: string) =>
-      namespace === 'cloud_backup' && key === 'config' ? state.config : null,
+      namespace === 'cloud_backup' && key === 'config'
+        ? state.config
+        : namespace === 'cloud_backup' && key === 'upload_state'
+          ? state.uploadState
+          : null,
     set: (namespace: string, key: string, value: unknown) => {
-      if (namespace === 'cloud_backup' && key === 'config') {
-        state.config = value as Record<string, unknown>;
-      }
+      if (namespace !== 'cloud_backup') return;
+      if (key === 'config') state.config = value as Record<string, unknown>;
+      if (key === 'upload_state') state.uploadState = value as Record<string, unknown>;
     },
   },
 }));
@@ -42,7 +52,10 @@ vi.mock('../../src/db/repos', () => ({
 vi.mock('../../src/services/backupService', () => ({
   createBackup: async () => {
     if (state.backupError) throw state.backupError;
-    return { manifest: { table_counts: {} }, database_b64: 'AA==' };
+    return {
+      manifest: { table_counts: {}, ...(state.contentHash ? { content_hash: state.contentHash } : {}) },
+      database_b64: 'AA==',
+    };
   },
   serializeBackup: () => '{"manifest":{},"database_b64":"AA=="}',
 }));
@@ -50,9 +63,12 @@ vi.mock('../../src/services/backupService', () => ({
 vi.mock('@tauri-apps/api/core', () => ({
   invoke: vi.fn(async (cmd: string, args: any) => {
     if (cmd === 'gdrive_upload') {
+      if (state.hangUpload) return new Promise(() => { /* never settles */ });
       if (state.failUpload) throw 'Google Drive refused the request (403).';
       state.uploaded.push(args);
-      return { id: 'just-uploaded', name: args.name, size: 1 };
+      // Drive reports the stored size; it must equal what was sent.
+      const size = state.uploadSizeOverride ?? (args.bytesB64 ? atob(args.bytesB64).length : 0);
+      return { id: 'just-uploaded', name: args.name, size };
     }
     if (cmd === 'gdrive_list') {
       if (state.failList) throw 'Cannot reach Google Drive: network down';
@@ -70,10 +86,14 @@ vi.mock('@tauri-apps/api/core', () => ({
 
 import {
   CLOUD_RETENTION,
+  CLOSE_UPLOAD_BUDGET_MS,
+  clearPendingCloudUpload,
   connectGoogle,
   downloadCloudBackup,
   isCloudConnected,
+  loadPendingCloudUpload,
   pruneCloudBackups,
+  resumePendingCloudUpload,
   uploadBackupNow,
 } from '../../src/services/cloudBackup';
 
@@ -88,12 +108,15 @@ describe('cloud backup', () => {
       autoUpload: false,
       deviceLabel: 'workshop-pc',
     };
+    state.uploadState = null;
+    state.contentHash = 'abcdef0123456789';
     state.uploaded = [];
     state.listed = [];
     state.deleted = [];
     state.downloadB64 = '';
     state.failUpload = false;
     state.failList = false;
+    state.hangUpload = false;
     state.backupError = null;
   });
 
@@ -114,7 +137,9 @@ describe('cloud backup', () => {
     expect(result.ok).toBe(true);
     expect(state.uploaded).toHaveLength(1);
     const { name, bytesB64 } = state.uploaded[0];
-    expect(name).toMatch(/^workshop-pc_\d{4}-\d{2}-\d{2}T\d{2}-\d{2}-\d{2}\.\d{3}Z\.dentalbackup$/);
+    // The content-hash tag is the object's identity, so a resumed upload can
+    // recognise a copy that actually landed.
+    expect(name).toMatch(/^workshop-pc_\d{4}-\d{2}-\d{2}T\d{2}-\d{2}-\d{2}\.\d{3}Z_abcdef01\.dentalbackup$/);
     // A ':' in a name is legal but awkward everywhere it is copied.
     expect(name).not.toContain(':');
     // The bytes that leave the machine are exactly the serialized package.
@@ -198,4 +223,99 @@ describe('cloud backup', () => {
     state.downloadB64 = btoa('{"manifest":{}}');
     expect(await downloadCloudBackup('file-7')).toBe('{"manifest":{}}');
   });
+});
+
+/**
+ * O3 items 5/6 - content-hash dedupe and a resumable upload queue: identical
+ * content is never uploaded twice, a failed or interrupted upload survives in
+ * IndexedDB and is finished on the next launch, and closing never waits on the
+ * network for longer than its budget.
+ */
+describe('cloud upload dedupe and resume', () => {
+  beforeEach(async () => {
+    (window as unknown as Record<string, unknown>).__TAURI_INTERNALS__ = {};
+    state.config = { clientId: 'client-id', autoUpload: true, deviceLabel: 'workshop-pc' };
+    state.uploadState = null;
+    state.contentHash = 'abcdef0123456789';
+    state.uploaded = [];
+    state.listed = [];
+    state.deleted = [];
+    state.failUpload = false;
+    state.failList = false;
+    state.hangUpload = false;
+    state.uploadSizeOverride = null;
+    state.backupError = null;
+    (globalThis as any).indexedDB = new IDBFactory(); // fresh queue per test
+    await clearPendingCloudUpload();
+  });
+
+  it('keeps the queued job when Drive stored fewer bytes than were sent', async () => {
+    state.uploadSizeOverride = 3;
+
+    const result = await uploadBackupNow('scheduled');
+
+    expect(result.ok).toBe(false);
+    expect(result.detail).toMatch(/stored 3 of/);
+    // Not remembered as uploaded, not pruned around, still queued.
+    expect(state.uploadState).toBeNull();
+    expect(await loadPendingCloudUpload()).not.toBeNull();
+  });
+
+  it('does not upload content that was already uploaded', async () => {
+    const first = await uploadBackupNow('manual');
+    expect(first.ok).toBe(true);
+    expect(state.uploaded).toHaveLength(1);
+
+    const second = await uploadBackupNow('manual');
+
+    expect(second.ok).toBe(true);
+    expect(second.detail).toMatch(/nothing was uploaded/i);
+    expect(state.uploaded).toHaveLength(1);
+    expect(state.uploadState?.lastHash).toBe('abcdef0123456789');
+  });
+
+  it('queues a failed upload and resumes it on the next launch', async () => {
+    state.failUpload = true;
+    const first = await uploadBackupNow('scheduled');
+
+    expect(first.ok).toBe(false);
+    const queued = await loadPendingCloudUpload();
+    expect(queued?.contentHash).toBe('abcdef0123456789');
+
+    state.failUpload = false;
+    const resumed = await resumePendingCloudUpload();
+
+    expect(resumed?.ok).toBe(true);
+    expect(await loadPendingCloudUpload()).toBeNull();
+    expect(state.uploaded).toHaveLength(1);
+    expect(state.uploaded[0].name).toContain('_abcdef01.dentalbackup');
+  });
+
+  it('finishes a resumed upload without re-sending when the object is already in Drive', async () => {
+    state.failUpload = true;
+    await uploadBackupNow('scheduled');
+    state.failUpload = false;
+    // The first attempt actually completed after we stopped waiting.
+    state.listed = [
+      { id: 'cloud-1', name: 'workshop-pc_2026-12-21T10-00-00.000Z_abcdef01.dentalbackup', size: 1, updated: '2026-12-21T10:00:00Z' },
+    ];
+
+    const resumed = await resumePendingCloudUpload();
+
+    expect(resumed?.ok).toBe(true);
+    expect(resumed?.detail).toMatch(/already/i);
+    expect(state.uploaded).toHaveLength(0); // nothing sent twice
+    expect(await loadPendingCloudUpload()).toBeNull();
+  });
+
+  it('never blocks close past its budget, and leaves the job queued', async () => {
+    state.hangUpload = true;
+    const started = Date.now();
+
+    const result = await uploadBackupNow('close');
+
+    expect(result.ok).toBe(false);
+    expect(Date.now() - started).toBeLessThan(CLOSE_UPLOAD_BUDGET_MS + 2_000);
+    expect(await loadPendingCloudUpload()).not.toBeNull();
+  }, 15_000);
 });

@@ -2,7 +2,7 @@ import { describe, it, expect, vi } from 'vitest';
 import initSqlJs from 'sql.js';
 import { SqliteEngine } from '../../src/db/engine';
 import { setDatabase } from '../../src/db/core';
-import { syncCollectionsToDb, getLastSyncError, type SyncCollections } from '../../src/db/syncCore';
+import { syncCollectionsToDb, type SyncCollections } from '../../src/db/syncCore';
 import { MIGRATIONS } from '../../src/db/migrations';
 import { runIntegrityCheck } from '../../src/db/integrityCheck';
 
@@ -91,7 +91,6 @@ describe('F4 — money attachments no longer abort the whole sync', () => {
     });
     flush(state);
 
-    expect(getLastSyncError()).toBeNull();
     expect(eng.scalar('SELECT COUNT(*) FROM advance_payments')).toBe(1);
     expect(eng.scalar('SELECT COUNT(*) FROM account_adjustments')).toBe(1);
     // Everything synced after the money block landed too.
@@ -120,7 +119,6 @@ describe('F4 — money attachments no longer abort the whole sync', () => {
     flush(state);
     flush(state);
 
-    expect(getLastSyncError()).toBeNull();
     expect(eng.scalar('SELECT COUNT(*) FROM payment_attachments')).toBe(2);
     expect(eng.scalar('SELECT COUNT(*) FROM advance_payments')).toBe(1);
   });
@@ -149,7 +147,6 @@ describe('F4 — pricing overrides survive the catalog rewrite', () => {
     flush(moneyState());
     flush(moneyState());
 
-    expect(getLastSyncError()).toBeNull();
     expect(eng.scalar('SELECT COUNT(*) FROM lab_pricing_overrides')).toBe(1);
     expect(eng.scalar('SELECT custom_price FROM lab_pricing_overrides WHERE id = ?', ['po-1'])).toBe(800);
   });
@@ -164,7 +161,6 @@ describe('F4 — pricing overrides survive the catalog rewrite', () => {
 
     flush(state);
 
-    expect(getLastSyncError()).toBeNull();
     expect(eng.scalar('SELECT COUNT(*) FROM lab_pricing_overrides')).toBe(1);
   });
 });
@@ -191,7 +187,6 @@ describe('F4 — rows with a missing parent are skipped, not fatal', () => {
 
     flush(state);
 
-    expect(getLastSyncError()).toBeNull();
     expect(eng.all<{ id: string }>('SELECT id FROM cases').map((r) => r.id)).toEqual(['case-ok']);
     expect(eng.scalar('SELECT COUNT(*) FROM advance_payments')).toBe(1);
     expect(eng.scalar('SELECT COUNT(*) FROM notifications')).toBe(1);
@@ -202,7 +197,6 @@ describe('F4 — rows with a missing parent are skipped, not fatal', () => {
 
     flush(moneyState());
 
-    expect(getLastSyncError()).toBeNull();
     expect(eng.scalar('SELECT COUNT(*) FROM advance_allocations')).toBe(0);
     expect(eng.scalar('SELECT COUNT(*) FROM advance_payments')).toBe(1);
   });
@@ -216,7 +210,6 @@ describe('F4 — rows with a missing parent are skipped, not fatal', () => {
 
     flush(state);
 
-    expect(getLastSyncError()).toBeNull();
     expect(eng.scalar('SELECT COUNT(*) FROM notifications')).toBe(2);
     expect(eng.scalar("SELECT type FROM notifications WHERE id = 'n-2'")).toBe('system');
   });

@@ -1,6 +1,7 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { CalendarDays, ChevronLeft, ChevronRight, X } from 'lucide-react';
-import { addDaysISO, todayISO } from './DatePickerRange';
+import { addDaysISO, yearOptions } from './DatePickerRange';
+import { useToday } from './useToday';
 
 /**
  * Enhanced single-date picker — the same calendar affordances as
@@ -53,7 +54,8 @@ export const DatePickerSingle: React.FC<DatePickerSingleProps> = ({
 }) => {
   const [open, setOpen] = useState(false);
   const containerRef = useRef<HTMLDivElement>(null);
-  const today = todayISO();
+  /* Reactive "today" - rolls over at midnight like the range picker. */
+  const today = useToday();
 
   const [viewYear, setViewYear] = useState(() => (value ? Number(value.slice(0, 4)) : new Date().getFullYear()));
   const [viewMonth, setViewMonth] = useState(() => (value ? Number(value.slice(5, 7)) - 1 : new Date().getMonth()));
@@ -65,6 +67,16 @@ export const DatePickerSingle: React.FC<DatePickerSingleProps> = ({
     document.addEventListener('mousedown', onDoc);
     return () => document.removeEventListener('mousedown', onDoc);
   }, []);
+
+  // Escape closes the popup without changing the value.
+  useEffect(() => {
+    if (!open) return;
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') setOpen(false);
+    };
+    document.addEventListener('keydown', onKey);
+    return () => document.removeEventListener('keydown', onKey);
+  }, [open]);
 
   // Anchor the visible month to the stored value each time the popup opens.
   useEffect(() => {
@@ -195,7 +207,7 @@ export const DatePickerSingle: React.FC<DatePickerSingleProps> = ({
                 aria-label="Year"
                 className="text-xs font-bold text-slate-800 bg-transparent focus:outline-none cursor-pointer tabular-nums"
               >
-                {Array.from({ length: 10 }, (_, i) => new Date().getFullYear() - 5 + i).map((y) => (
+                {yearOptions(viewYear, [value ? Number(value.slice(0, 4)) : undefined]).map((y) => (
                   <option key={y} value={y}>{y}</option>
                 ))}
               </select>

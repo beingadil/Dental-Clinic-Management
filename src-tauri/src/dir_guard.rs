@@ -14,10 +14,45 @@
 //! trees (`is_inside_app_dirs`), and provider keys are sealed with DPAPI under
 //! the user's own credentials. The ACL closes the "read the raw file" gap.
 //!
-//! Linux/macOS builds are a no-op here: the desktop shell is Windows-only, and
-//! the web build never calls into Rust at all.
+//! The desktop shell is Windows-only; on Unix the same helpers set the
+//! conventional owner-only modes (0700 directory, 0600 file) so a future
+//! non-Windows build does not ship the database and keys world-readable.
 
 use std::path::Path;
+
+/// Creates `dir` when missing, then restricts it to the current user.
+pub(crate) fn prepare_private_dir(dir: &Path) -> Result<(), String> {
+    std::fs::create_dir_all(dir)
+        .map_err(|e| format!("cannot create private directory {}: {e}", dir.display()))?;
+    harden_private_dir(dir)
+}
+
+/// Opens `path` for writing, creating it when missing, and makes sure the
+/// resulting file is owner-only (0600 on Unix; on Windows it inherits the
+/// restricted ACL of its hardened parent directory).
+pub(crate) fn create_private_file(path: &Path) -> std::io::Result<std::fs::File> {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
+        let file = std::fs::OpenOptions::new()
+            .write(true)
+            .create(true)
+            .truncate(true)
+            .mode(0o600)
+            .open(path)?;
+        // mode() only applies at creation: tighten a file that already existed.
+        file.set_permissions(std::fs::Permissions::from_mode(0o600))?;
+        Ok(file)
+    }
+    #[cfg(not(unix))]
+    {
+        std::fs::OpenOptions::new()
+            .write(true)
+            .create(true)
+            .truncate(true)
+            .open(path)
+    }
+}
 
 /// Restrict `dir` to the current user (plus SYSTEM and Administrators).
 ///
@@ -151,17 +186,25 @@ pub(crate) fn harden_private_dir(dir: &Path) -> Result<(), String> {
     Ok(())
 }
 
-#[cfg(not(windows))]
+#[cfg(all(not(windows), unix))]
+pub(crate) fn harden_private_dir(dir: &Path) -> Result<(), String> {
+    use std::os::unix::fs::PermissionsExt;
+    std::fs::set_permissions(dir, std::fs::Permissions::from_mode(0o700))
+        .map_err(|e| format!("cannot restrict the app data directory: {e}"))
+}
+
+#[cfg(all(not(windows), not(unix)))]
 pub(crate) fn harden_private_dir(_dir: &Path) -> Result<(), String> {
     Ok(())
 }
 
-#[cfg(all(test, windows))]
+#[cfg(test)]
 mod tests {
     use super::*;
 
     /// A real directory, restricted, then read back with `icacls`: no inherited
     /// entry may remain, and the current user keep full control.
+    #[cfg(windows)]
     #[test]
     fn hardens_a_directory_to_the_current_user() {
         let dir = std::env::temp_dir().join(format!("dir-guard-{}", std::process::id()));
@@ -183,6 +226,64 @@ mod tests {
             "the current user is missing from the ACL:\n{text}"
         );
         assert!(text.contains("(F)"), "the current user has no full control:\n{text}");
+
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    /// The database and the sealed key store are files inside the hardened
+    /// directory: they must inherit that ACL, never the permissive parent's.
+    #[cfg(windows)]
+    #[test]
+    fn a_file_in_a_hardened_dir_has_no_foreign_aces() {
+        use std::io::Write;
+        let dir = std::env::temp_dir().join(format!("dir-guard-file-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        prepare_private_dir(&dir).unwrap();
+
+        let file = dir.join("secret.json");
+        create_private_file(&file)
+            .unwrap()
+            .write_all(b"sealed")
+            .unwrap();
+
+        let out = std::process::Command::new("icacls")
+            .arg(&file)
+            .output()
+            .expect("icacls runs on Windows");
+        let text = String::from_utf8_lossy(&out.stdout);
+        assert!(!text.contains("Everyone"), "Everyone can read the file:\n{text}");
+        assert!(!text.contains(r"BUILTIN\Users"), "Users can read the file:\n{text}");
+        let user = std::env::var("USERNAME").unwrap_or_default();
+        assert!(
+            text.to_lowercase().contains(&user.to_lowercase()),
+            "the current user is missing from the file ACL:\n{text}"
+        );
+
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    /// The Windows ACL is only half the contract: on Unix the same helpers must
+    /// produce the conventional owner-only modes.
+    #[cfg(unix)]
+    #[test]
+    fn unix_permissions_are_owner_only() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = std::env::temp_dir().join(format!("dir-guard-unix-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        prepare_private_dir(&dir).unwrap();
+        assert_eq!(
+            std::fs::metadata(&dir).unwrap().permissions().mode() & 0o777,
+            0o700,
+            "the data directory must not be group/world accessible"
+        );
+
+        let file = dir.join("secret.json");
+        create_private_file(&file).unwrap();
+        assert_eq!(
+            std::fs::metadata(&file).unwrap().permissions().mode() & 0o777,
+            0o600,
+            "the key/database file must be owner-only"
+        );
 
         std::fs::remove_dir_all(&dir).ok();
     }

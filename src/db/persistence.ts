@@ -1,5 +1,6 @@
 import { SqliteEngine } from './engine';
 import { getDatabase } from './core';
+import { hasPendingSync } from './syncCore';
 import { recordFailure, recordSuccess, type FailureCause } from './failureLog';
 // Static, not `await import(...)`: `@tauri-apps/api/core` is already in the
 // entry chunk (window.js and the dialog plugin re-export it statically), so it
@@ -11,6 +12,7 @@ import { getCurrentWindow } from '@tauri-apps/api/window';
 import { AtRestLockedError, decryptSnapshot, encryptSnapshot, isEncryptedSnapshot } from './atRest';
 import { isAtRestEnabled } from './atRestPolicy';
 import { currentDek } from './atRestSession';
+import { pinPreMigrationBackup } from '../services/backupPins';
 
 /** The key to seal with, or null when the policy is off (plaintext is intended). */
 const currentSealingDek = (): CryptoKey | null => (isAtRestEnabled() ? currentDek() : null);
@@ -193,7 +195,7 @@ async function desktopDb(): Promise<{
 // CREATES a missing file, that was an arbitrary-file-write primitive handed to
 // the webview. Nothing in src/ ever passed one (restore goes through
 // db_save_bytes), so the parameter was removed rather than validated.
-  db_load: () => Promise<{ path: string; existed: boolean }>;
+  db_load: () => Promise<{ path: string; existed: boolean; sealed: boolean }>;
   /* Raw binary over IPC: the Rust side answers with the file bytes as an
      ArrayBuffer (mocked bridges in tests may still answer base64 text, which
      the caller accepts) and takes the bytes as the raw request body. */
@@ -273,7 +275,12 @@ export async function backupDesktopFileNow(): Promise<string | null> {
   if (!isDesktop()) return null;
   try {
     const tauri = await desktopDb();
-    return await tauri.db_backup_file();
+    const path = await tauri.db_backup_file();
+    /* Pin it out of the scheduled rotation: this is the only copy of the
+       database as it was BEFORE the migration that is about to run, and the
+       retention sweep would otherwise delete it within `keep` days. */
+    pinPreMigrationBackup(path.split(/[\\/]/).pop() || path);
+    return path;
   } catch (err) {
     console.warn('[db] pre-migration backup failed', err);
     return null;
@@ -479,6 +486,13 @@ async function readStoredSnapshot(): Promise<StoredSnapshot | null> {
       const cached = reuseLockedBytes ? lockedBootBytes : null;
       lockedBootBytes = null;
       if (cached) return { bytes: cached, existed: info.existed };
+      // Sealed DB, no key in memory: don't pull the whole file into the
+      // WebView2 heap (large DBs crash the renderer before the lock screen).
+      // The unlock reads it after setting the DEK.
+      if (info.sealed && !currentDek()) {
+        lastSnapshotWasEncrypted = true;
+        throw new AtRestLockedError();
+      }
       const raw = await tauri.db_read_bytes();
       /* An EMPTY file holds nothing to protect. SQLite leaves the file at 0
          bytes after db_load creates it until the first write, so a first boot
@@ -489,6 +503,7 @@ async function readStoredSnapshot(): Promise<StoredSnapshot | null> {
       const bytes = typeof raw === 'string' ? b64decode(raw) : new Uint8Array(raw);
       return { bytes, existed: info.existed };
     } catch (err) {
+      if (err instanceof AtRestLockedError) throw err;
       if (!info.existed) return null;
       throw new Error(
         `The database at ${info.path} exists but could not be read. The app stopped ` +
@@ -565,9 +580,11 @@ async function loadSnapshotInner(): Promise<Uint8Array | null> {
   try {
     opened = await openSnapshotBytes(stored.bytes);
   } catch (err) {
-    /* Sealed and no key yet: the unlock boots again in this same process, so
-       keep the bytes instead of reading them over IPC a second time. */
-    if (err instanceof AtRestLockedError) lockedBootBytes = stored.bytes;
+    /* Sealed and no key yet. Don't hold the bytes in the JS heap while the
+       lock screen is shown - a large DB would sit in memory for the whole
+       password prompt (and on very large DBs that crashes WebView2). The
+       unlock reads the file again; the extra IPC read is cheap vs an OOM. */
+    if (err instanceof AtRestLockedError) lockedBootBytes = null;
     throw err;
   }
   const bytes = asSqliteBytes(opened);
@@ -746,6 +763,39 @@ let saveChain: Promise<unknown> = Promise.resolve();
 /** The one queued (not yet started) save; later calls ride on it. */
 let queuedSave: Promise<boolean> | null = null;
 
+/**
+ * Save generations (DATA-19).
+ *
+ * The IPC timeout unblocks the chain but cannot cancel the Rust command: an
+ * abandoned `db_save_bytes` can still finish later and rename its OLD
+ * snapshot over a newer one. Every dispatched write carries a generation;
+ * when a timed-out write finally settles and a newer generation has already
+ * committed, the newest state is written again so the stale bytes never stay
+ * on disk. `abandonedWrites` keeps those writes visible until they settle -
+ * while one is out, what is on disk is not trustworthy, so the close path
+ * must still treat the snapshot as dirty.
+ */
+let saveGeneration = 0;
+let committedGeneration = 0;
+const abandonedWrites = new Set<Promise<unknown>>();
+
+function watchAbandonedWrite(generation: number, write: Promise<unknown>): void {
+  abandonedWrites.add(write);
+  const settled = () => abandonedWrites.delete(write);
+  write.then(
+    () => {
+      settled();
+      // The write DID land. If a newer save committed meanwhile, these older
+      // bytes may now be the ones on disk: rewrite the current state.
+      if (generation < committedGeneration) {
+        dirty = true;
+        armFlush();
+      }
+    },
+    settled,
+  );
+}
+
 function serializeSave<T>(task: () => Promise<T>): Promise<T> {
   const run = saveChain.then(task, task);
   // Keep the chain alive after a failed save: one rejected write must not
@@ -771,10 +821,19 @@ export function saveSnapshot(engine: SqliteEngine, opts: { force?: boolean } = {
 /** Longest one IPC write may hang before the chain reports failure instead. */
 const SAVE_IPC_TIMEOUT_MS = 30_000;
 
+/** A timeout rejection, distinguishable from a write that actually failed. */
+type SaveIpcTimeout = Error & { ipcTimeout?: boolean };
+
 function withIpcTimeout<T>(promise: Promise<T>, label: string): Promise<T> {
   return new Promise<T>((resolve, reject) => {
     const timer = setTimeout(
-      () => reject(new Error(`${label} did not answer within ${SAVE_IPC_TIMEOUT_MS / 1000}s`)),
+      () => {
+        const err: SaveIpcTimeout = new Error(
+          `${label} did not answer within ${SAVE_IPC_TIMEOUT_MS / 1000}s`,
+        );
+        err.ipcTimeout = true;
+        reject(err);
+      },
       SAVE_IPC_TIMEOUT_MS,
     );
     promise.then(
@@ -807,13 +866,16 @@ async function saveSnapshotNow(engine: SqliteEngine, opts: { force?: boolean } =
        would come back. */
     const sealed = isAtRestEnabled() && dek ? await encryptSnapshot(bytes, dek) : bytes;
     if (isDesktop()) {
+      let abandoned: { generation: number; write: Promise<unknown> } | null = null;
       try {
         const tauri = await desktopDb();
+        const generation = ++saveGeneration;
+        const write = tauri.db_save_bytes(sealed);
+        abandoned = { generation, write };
         // A hung IPC would otherwise block every later save for good.
-        const res = await withIpcTimeout(
-          tauri.db_save_bytes(sealed),
-          'Saving the database',
-        );
+        const res = await withIpcTimeout(write, 'Saving the database');
+        abandoned = null;
+        committedGeneration = Math.max(committedGeneration, generation);
         lastBackend = 'desktop';
         lsSet(DIRTY_KEY, 'false');
         noteSaveSuccess();
@@ -821,6 +883,11 @@ async function saveSnapshotNow(engine: SqliteEngine, opts: { force?: boolean } =
         console.info(`[db] saved ${res.bytes} bytes to ${res.path}`);
         return true;
       } catch (err) {
+        // The write timed out but is still in flight: if it lands after a
+        // newer save, its older bytes must not be the ones left on disk.
+        if (abandoned && (err as SaveIpcTimeout).ipcTimeout) {
+          watchAbandonedWrite(abandoned.generation, abandoned.write);
+        }
         // File write failed (disk full, permissions, revoked access).
         if (err instanceof Error) throw withCause(err, 'disk-io');
         throw err;
@@ -1030,14 +1097,18 @@ export async function flushNow(): Promise<boolean> {
     clearTimeout(flushTimer);
     flushTimer = null;
   }
-  if (!dirty) return true;
+  // A pending collection sync means the engine is missing mirror changes (the
+  // last sync failed and rolled back): never report clean for it.
+  if (!dirty) return !hasPendingSync();
   const generation = dirtyGeneration;
   try {
     const ok = await saveSnapshot(getDatabase());
     // Only clear when nothing was written while the save was in flight; a
-    // newer write keeps `dirty` set and its timer flushes it.
-    if (ok && generation === dirtyGeneration) dirty = false;
-    return ok;
+    // newer write keeps `dirty` set and its timer flushes it. A pending sync
+    // keeps it set too: the snapshot just written does not contain it.
+    const pending = hasPendingSync();
+    if (ok && generation === dirtyGeneration && !pending) dirty = false;
+    return ok && !pending;
   } catch {
     return false;
   }
@@ -1153,7 +1224,9 @@ function installLifecycleHooks(): void {
         const win = getCurrentWindow();
         await win.onCloseRequested(async (event) => {
           // Nothing pending and no close work (cloud upload) - close now.
-          if (!dirty && closeTasks.length === 0) return;
+          // A pending collection sync counts as pending: the mirror has rows
+          // SQLite does not, so closing silently would lose them (DATA-01).
+          if (!isSnapshotDirty() && closeTasks.length === 0) return;
           event.preventDefault();
           const startedAt = Date.now();
           try {
@@ -1177,5 +1250,9 @@ function installLifecycleHooks(): void {
 }
 
 export function isSnapshotDirty(): boolean {
-  return dirty || ls()?.getItem(DIRTY_KEY) === 'true';
+  // The collection sync's pending state counts as dirty: a failed sync leaves
+  // mirror changes that are in neither SQLite nor the snapshot (DATA-01).
+  // An abandoned IPC write also counts: until it settles, it can still
+  // overwrite whatever was saved after it (DATA-19).
+  return hasPendingSync() || dirty || abandonedWrites.size > 0 || ls()?.getItem(DIRTY_KEY) === 'true';
 }

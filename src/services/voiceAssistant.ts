@@ -14,10 +14,12 @@
  * act on; otherwise it asks.
  */
 import { remember } from './voiceMemory';
-import { buildClinicContext } from './voiceContextCache';
+import { buildClinicContext, type ClinicContextSnapshot } from './voiceContextCache';
+import { guessClinic } from './voiceTools';
+import type { DentalLab } from '../types';
 import type { VoiceToolContext } from './voiceRegistry';
 import type { WriteCommand } from './voiceWrite';
-import { runAgenticLoop } from './voiceAgent';
+import { runAgenticLoop, type AgentAction } from './voiceAgent';
 import { getLastError } from './voiceAiRouter';
 import { newTraceId, noteEntities, recordTurn } from './voiceSession';
 import type { VoiceDraft } from './voiceDraft';
@@ -38,6 +40,8 @@ export interface AssistantResult {
   choices?: string[];
   /** A plan of several write steps, confirmed once and reported step by step. */
   draft?: VoiceDraft;
+  /** Every gated action of this turn, the one on the card first. */
+  pendingQueue?: AgentAction[];
   /** One id for this request, used by the audit trail end to end. */
   traceId: string;
 }
@@ -58,21 +62,31 @@ const finish = (text: string, raw = '', traceId = newTraceId()): AssistantResult
   return mkr(text, traceId);
 };
 
-/** Build the clinic context snapshot for CAG — uses the first clinic in labs
- *  (the one most likely on-screen), plus all-clinics summary in the prompt. */
-const buildContextForQuery = (ctx: VoiceToolContext): { clinicContext: any } | null => {
+/** Build the clinic context snapshot for CAG.
+ *
+ *  The clinic is the one the sentence names (else the first registered clinic as
+ *  a hint), and clinical detail follows the operator's real opt-in. The summary
+ *  is context only — every tool re-checks access and permissions itself.
+ */
+export const contextClinicFor = (ctx: VoiceToolContext, query: string): DentalLab | null => {
   const labs = ctx.labs || [];
   if (!labs.length) return null;
-  const clinic = labs[0];
-  return {
-    clinicContext: buildClinicContext(clinic, {
-      cases: ctx.cases || [],
-      invoices: ctx.invoices || [],
-      advancePayments: ctx.advancePayments || [],
-      accountAdjustments: ctx.accountAdjustments || [],
-      userPreferences: ctx as any,
-    }),
-  };
+  const hit = guessClinic(ctx, query);
+  // An ambiguous name is a question, not a pick: no snapshot beats a wrong one.
+  if (hit && 'ambiguous' in hit) return null;
+  return hit ?? labs[0];
+};
+
+const buildContextForQuery = (ctx: VoiceToolContext, query: string): ClinicContextSnapshot | null => {
+  const clinic = contextClinicFor(ctx, query);
+  if (!clinic) return null;
+  return buildClinicContext(clinic, {
+    cases: ctx.cases || [],
+    invoices: ctx.invoices || [],
+    advancePayments: ctx.advancePayments || [],
+    accountAdjustments: ctx.accountAdjustments || [],
+    allowClinicalDetail: ctx.allowClinicalDetail === true,
+  });
 };
 
 /** Natural, AI-driven fallback when the agent loop returns null.
@@ -114,7 +128,7 @@ export async function askAssistant(
   }
 
   // Build CAG context: recent cases, outstanding invoices, QC items, advance wallet, month-close, patient names.
-  const { clinicContext } = buildContextForQuery(ctx) || { clinicContext: null };
+  const clinicContext = buildContextForQuery(ctx, q);
 
   // Primary path: AI agentic loop (tool calling via multi-provider router).
   const agentResult = await runAgenticLoop(q, ctx, clinicContext, revisionOf, traceId);

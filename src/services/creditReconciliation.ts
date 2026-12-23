@@ -1,6 +1,6 @@
 import type { AccountAdjustment, AdvancePayment, Invoice } from '../types';
 import { attributedCreditTotal } from './adjustmentAttribution';
-import { invoiceBalanceDue, roundMoney } from './financeDomain';
+import { advanceRemaining, invoiceBalanceDue, roundMoney } from './financeDomain';
 
 /**
  * Credit the clinic is holding that is not tied to an invoice.
@@ -74,14 +74,6 @@ export interface CreditReconciliationSummary {
 }
 
 const dayOf = (value?: string): string => String(value || '').slice(0, 10);
-
-/** The advance's unapplied credit, tolerating rows written before the columns. */
-const advanceRemaining = (advance: AdvancePayment): number =>
-  roundMoney(
-    typeof advance.remaining_amount === 'number'
-      ? Math.max(0, advance.remaining_amount)
-      : Math.max(0, (advance.amount || 0) - (advance.allocated_amount || 0)),
-  );
 
 /**
  * Every receipt/credit for this clinic that no invoice is claiming, oldest

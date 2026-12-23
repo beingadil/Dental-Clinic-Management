@@ -7,6 +7,11 @@ integrity checks.
 defects were found; **all seven are fixed and regression-tested**. Two known divergences
 remain open and are documented rather than hidden.
 
+> **Historical record, updated 2026-12-21.** This is the audit as written on 2026-10-06.
+> Table counts, schema versions and open-divergence items have moved since (the schema is now
+> at migration 44); `docs/DATABASE.md` and the code are the current authority. The claims that
+> had become actively misleading are corrected in place and marked *Update*.
+
 ---
 
 ## 1. How persistence actually works (verified, not assumed)
@@ -69,6 +74,8 @@ Found by column coverage: 12 columns existed in the schema that no write site ev
 **Fix:** all three INSERTs now carry the reversal trail plus `unapplied_amount` and `advance_payment_id` ([syncCore.ts:426](../src/db/syncCore.ts#L426), [syncCore.ts:456](../src/db/syncCore.ts#L456), [syncCore.ts:495](../src/db/syncCore.ts#L495)).
 **Tests:** [tests/db/reversalDurability.test.ts](../tests/db/reversalDurability.test.ts) — verifies the trail survives a save *and* three repeated saves.
 
+> *Update 2026-12-21:* migration 024 (`remove_reversal`) removed those reversal columns from `payments`, `advance_payments` and `account_adjustments`, so the sync no longer writes them. The paragraphs above are the historical record of the defect as it stood in October.
+
 ### F7 — CRITICAL, FIXED · browser persistence died at ~3.7 MB and the app got slow
 **This is the banner you saw.** The browser snapshot was a single base64 string in `localStorage`, whose per-origin quota is ~5 MB — and base64 inflates the database by 4/3, so the ceiling is hit at a **~3.7 MB database**. Worse, a freshly migrated *empty* database was already **569 KB** (43 tables, their indexes and triggers), i.e. 0.74 MB of quota spent before a single record. (The floor is now **532 KB** across 45 tables — see §4a.)
 
@@ -101,7 +108,7 @@ Once over the line: every save threw `QuotaExceededError`, the dirty flag never 
 ## 4. Open, documented divergences (not defects)
 
 1. **`invoices.journal_id` is plain TEXT with no FK** ([migrations.ts:233](../src/db/migrations.ts#L233)). Adding an FK now would be a table rebuild; the AppContext boot sweep heals it instead, and the journal-ordering fix above removes the dangling case.
-2. **`payment_allocations` is never populated by the sync** (only `advance_allocations` is). The table is never deleted by the sync either, so repo-written rows survive — but repo- and sync-written allocations are not one unified history.
+2. **`payment_allocations` and the sync** *(Update 2026-12-21)*: the sync now rebuilds `payment_allocations` from state alongside `advance_allocations` (delete and re-insert in `syncCore.ts`), so repo- and sync-written allocations are one history. `invoices.journal_id` remains plain TEXT with no FK.
 3. **`nextNumber` skips the first number of every series.** `nextNumber` seeds a new counter with `INSERT … VALUES (?, 2)`, so the first document ever issued for a key is `-0002` and `-0001` is never used (observed first by the round-trip drill — `DS-0002` on a fresh database — and again in the external import check, where two allocations left the counter at 4). Existing databases are unaffected — the insert is `ON CONFLICT DO NOTHING`, so it only fires once per key — and no test codified the behaviour. Left unfixed here because it is a numbering-semantics change, not an export defect, and it was found incidentally; it is a one-character fix (`2` → `1`).
 4. **The `.sql` dump is a full copy, not an incremental one.** It contains `users.password_hash` / `password_salt` (like the live database and like `.dentalbackup`) and everything else in the file, so it is as sensitive as a backup and as large as one. The file header says so.
 
@@ -196,7 +203,7 @@ Four tables report no growth because a synthetic row cannot satisfy their constr
 
 ### Failure visibility: persisted counters + a Settings panel
 
-[src/db/failureLog.ts](../src/db/failureLog.ts) is a persisted journal (capped at 50 entries, in localStorage — the one store that still works when the *database* store is what failed). `persistence.ts` and `syncCore.ts` both write to it, and the retry backoff now reads its persisted streak instead of the module variable that used to reset to zero on every launch — a save broken for a week no longer looks healthy each morning.
+[src/db/failureLog.ts](../src/db/failureLog.ts) is a persisted journal (capped at 50 entries, in localStorage — the one store that still works when the *database* store is what failed). `persistence.ts` and `syncCore.ts` both write to it, and the retry backoff re-seeds from the persisted streak whenever a save fails, instead of the module variable that used to reset to zero on every launch. It still *starts* at 0 each launch, so the very first retry after a restart is one fast attempt before the persisted backoff applies; a save broken for a week no longer looks healthy each morning.
 
 Each entry carries a classified cause: `storage-full`, `indexeddb`, `no-storage`, `disk-io`, `data-constraint`, `unknown`. Sync failures also carry the failing statement, because `SqliteEngine` embeds it in its message (`[sql: INSERT INTO …]`) — which is what pinpoints the single row that aborts persistence for every table at once. Save failures carry the backend and the snapshot size.
 

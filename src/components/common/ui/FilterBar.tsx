@@ -53,6 +53,9 @@ export function FilterBar({
               value={search.value}
               onChange={(e) => search.onChange(e.target.value)}
               placeholder={search.placeholder}
+              /* A placeholder is not an accessible name (and vanishes while
+                 typing), so the field carries its purpose as a label too. */
+              aria-label={search.placeholder ?? 'Search'}
               className="w-full pl-9 pr-3 py-2 text-xs bg-slate-50 border border-slate-200 rounded-xl focus:outline-none focus:border-indigo-500"
             />
           </div>

@@ -6,6 +6,7 @@ import {
   qcReasonLabel,
   normalizeReasonCode,
   statusAfterQc,
+  nextCaseStatus,
   nextInspectionNo,
   effectiveQcEvents,
   deriveQcCaseState,
@@ -15,6 +16,68 @@ import {
   formatQcRate,
 } from '../../src/services/qcDomain';
 import { QcInspection, QcResult } from '../../src/types';
+
+describe('nextCaseStatus (the case workflow gate)', () => {
+  const state = (gate_open: boolean, over: Partial<import('../../src/types').QcCaseState> = {}) =>
+    ({
+      case_id: 'c1',
+      inspection_no: gate_open ? 1 : 0,
+      attempts: gate_open ? 1 : 0,
+      passed: gate_open,
+      first_pass: gate_open,
+      failed_attempts: 0,
+      last_result: gate_open ? 'pass' : null,
+      last_reason_code: null,
+      last_inspected_at: '',
+      last_inspector: '',
+      gate_open,
+      ...over,
+    }) as import('../../src/types').QcCaseState;
+
+  const open = state(false);
+  const passed = state(true);
+
+  it('keeps a delivered case delivered unless an explicit reopen reason is given', () => {
+    expect(nextCaseStatus('delivered', 'received', passed)).toMatchObject({
+      status: 'delivered',
+      allowed: false,
+      requiresReopen: true,
+    });
+    expect(nextCaseStatus('delivered', 'received', passed, { reopenReason: 'customer returned' })).toMatchObject({
+      status: 'received',
+      allowed: true,
+    });
+  });
+
+  it('does not resurrect a cancelled case silently', () => {
+    expect(nextCaseStatus('cancelled', 'in_progress', passed).allowed).toBe(false);
+    expect(nextCaseStatus('cancelled', 'in_progress', passed, { reopenReason: 'clinic appealed' }).allowed).toBe(true);
+  });
+
+  it('refuses ready without a passing inspection', () => {
+    expect(nextCaseStatus('qc', 'ready', open)).toMatchObject({
+      status: 'qc',
+      allowed: false,
+      requiresOverride: true,
+    });
+  });
+
+  it('allows ready after a pass', () => {
+    expect(nextCaseStatus('qc', 'ready', passed).allowed).toBe(true);
+  });
+
+  it('allows the forward chain and refuses skips', () => {
+    expect(nextCaseStatus('received', 'in_progress', open).allowed).toBe(true);
+    expect(nextCaseStatus('in_progress', 'qc', open).allowed).toBe(true);
+    expect(nextCaseStatus('ready', 'delivered', passed).allowed).toBe(true);
+    expect(nextCaseStatus('received', 'ready', passed).allowed).toBe(false);
+  });
+
+  it('sends revision back to work', () => {
+    expect(nextCaseStatus('revision', 'in_progress', open).allowed).toBe(true);
+    expect(nextCaseStatus('revision', 'qc', open).allowed).toBe(true);
+  });
+});
 
 let seq = 0;
 function inspection(overrides: Partial<QcInspection> & { case_id: string; result: QcResult }): QcInspection {

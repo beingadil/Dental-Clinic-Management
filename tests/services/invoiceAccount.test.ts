@@ -3,6 +3,7 @@ import {
   buildInvoiceAccountPosition,
   buildStatementAccountPosition,
 } from '../../src/services/invoiceAccount';
+import { invoiceBalanceDue } from '../../src/services/financeDomain';
 import type {
   AccountAdjustment,
   AdvancePayment,
@@ -170,6 +171,59 @@ describe('invoice account position — advance deposits', () => {
     expect(position.advanceReceived).toBe(5000);
     expect(position.advanceApplied).toBe(5000);
     expect(position.closingBalance).toBe(5000);
+  });
+
+  it('counts a deposit applied after the invoice day as a receipt, so the closing agrees with the invoice', () => {
+    /* BILL-07: invoice 10,000 on 1 Oct, deposit 5,000 on 5 Oct, applied
+       11 Oct. The invoice's own lines print Paid 5,000 / Balance 5,000, so
+       the account block must not close on 10,000. */
+    const invoice = invoiceWith({
+      id: 'inv-late-advance',
+      final_amount: 10000,
+      amount_paid: 5000,
+      payment_status: 'partial',
+      created_at: '2026-10-01',
+      issue_date: '2026-10-01',
+      payments: [
+        paymentWith({
+          id: 'pay-late-alloc',
+          invoice_id: 'inv-late-advance',
+          amount: 5000,
+          payment_method: 'advance',
+          payment_type: 'advance_allocation',
+          payment_date: '2026-10-11',
+        }),
+      ],
+    });
+
+    const position = buildInvoiceAccountPosition({
+      invoice,
+      invoices: [invoice],
+      advancePayments: [
+        advanceWith({
+          payment_date: '2026-10-05',
+          created_at: '2026-10-05 09:00',
+          allocated_amount: 5000,
+          remaining_amount: 0,
+        }),
+      ],
+      accountAdjustments: [],
+      labs: [labWith()],
+    });
+
+    // The line items: 5,000 received of 10,000 → 5,000 still due.
+    expect(invoiceBalanceDue(invoice)).toBe(5000);
+    // The deposit is after the invoice day, so it is not opening credit...
+    expect(position.openingBalance).toBe(0);
+    expect(position.advanceDeposit).toBe(0);
+    expect(position.advanceApplied).toBe(5000);
+    expect(position.cashPaid).toBe(0);
+    // ...it is this period's receipt, counted once.
+    expect(position.advanceReceived).toBe(5000);
+    // 0 + 10,000 − 0 cash − 5,000 advance = 5,000: the invoice's own balance,
+    // and the rows the print block adds up.
+    expect(position.closingBalance).toBe(5000);
+    expect(position.closingBalance).toBe(invoiceBalanceDue(invoice));
   });
 
   it('nets an advance against earlier unpaid invoices in the opening balance', () => {

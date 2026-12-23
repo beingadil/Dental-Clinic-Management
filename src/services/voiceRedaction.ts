@@ -20,6 +20,16 @@ export interface VoiceRedactionResult {
   blocked: boolean;
 }
 
+export interface VoiceRedactionOptions {
+  allowClinicalDetail?: boolean;
+  /**
+   * Known patient names to mask at the TTS sink (J-10). Names are not
+   * pattern-matchable, so the caller supplies the ones in context; this is the
+   * last line of defence when a tool text slips through.
+   */
+  patientNames?: string[];
+}
+
 const CONTACT_PATTERNS: RegExp[] = [
   /(?:\+92[-\s]?)?(?:0?3\d{2}[-\s]?\d{7})/g, // Pakistan mobile
   /\b[\w.+-]{2,}@[\w.-]+\.[A-Za-z]{2,}\b/g,         // e-mail
@@ -41,9 +51,11 @@ const CLINICAL_TERMS = [
 export const containsClinicalDetail = (input: string): boolean =>
   new RegExp(`(?:^|\\b)(${CLINICAL_TERMS.join('|')})(?:\\b|$)`, 'i').test(input);
 
+const escapeRegExp = (value: string): string => value.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+
 export const redactVoiceText = (
   input: string,
-  opts: { allowClinicalDetail?: boolean } = {},
+  opts: VoiceRedactionOptions = {},
 ): VoiceRedactionResult => {
   let text = input || '';
   const findings: VoiceRedactionFinding[] = [];
@@ -60,6 +72,17 @@ export const redactVoiceText = (
   // clinic totals are what the assistant exists to speak.
   CONTACT_PATTERNS.forEach((p) => mask(p, 'contact'));
   IDENTIFIER_PATTERNS.forEach((p) => mask(p, 'identifier'));
+
+  // Known patient names are identifying even with no clinical term around
+  // them. Unicode-letter lookarounds (not \b) so "A.K." and "Ali-Khan" match
+  // without clipping the middle of a longer word.
+  const names = (opts.patientNames || [])
+    .map((name) => String(name || '').trim())
+    .filter((name) => name.length >= 2);
+  if (names.length) {
+    const pattern = new RegExp(`(?<![\\p{L}\\p{N}])(?:${names.map(escapeRegExp).join('|')})(?![\\p{L}\\p{N}])`, 'giu');
+    mask(pattern, 'identifier');
+  }
 
   if (!opts.allowClinicalDetail && containsClinicalDetail(text)) {
     const cleaned = text.replace(

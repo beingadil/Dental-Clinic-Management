@@ -35,7 +35,12 @@ const PALETTE: Record<CaseTypeCategory, SlipBand> = {
 const FALLBACK: SlipBand = { background: '#cbd5e1', text: 'text-slate-800', label: 'JOB' }; // slate-300
 
 export function slipBandFor(category?: string | null): SlipBand {
-  if (category && category in PALETTE) return PALETTE[category as CaseTypeCategory];
+  /* `in` walks the prototype chain: 'toString' in PALETTE is true and
+     PALETTE.toString is a function, so a hostile category key returned a
+     "band" with undefined background/label. Own keys only. */
+  if (category && Object.prototype.hasOwnProperty.call(PALETTE, category)) {
+    return PALETTE[category as CaseTypeCategory];
+  }
   return FALLBACK;
 }
 

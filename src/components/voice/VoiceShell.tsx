@@ -4,12 +4,12 @@ import { VoiceStudio, type VoiceTurn } from './VoiceStudio';
 import { VOICE_TOOLS, type VoiceToolContext } from '../../services/voiceRegistry';
 import { newTraceId } from '../../services/voiceSession';
 import { listMemories, clearMemories } from '../../services/voiceMemory';
-import { X, SendHorizonal, AudioLines, CheckCircle2, Maximize2, Mic } from 'lucide-react';
+import { X, SendHorizonal, AudioLines, CheckCircle2, Maximize2 } from 'lucide-react';
 import { useApp } from '../../context/AppContext';
 import { moduleForView, isViewProtected, isModuleUnlocked } from '../../services/moduleSecurity';
 import { speak, cancelSpeech } from '../../services/voiceUtterance';
 import { askAssistant } from '../../services/voiceAssistant';
-import { probeGroq } from '../../services/voiceGate';
+import { probeAssistantTransport } from '../../services/voiceGate';
 import { can, canPost } from '../../services/permissions';
 import { savePrintSettings, saveDocumentSections, setStatementBankExcluded, setInvoiceSummaryExcluded } from '../../services/printSettings';
 import { type DentalCase } from '../../types';
@@ -23,14 +23,21 @@ import { recordClip, transcribeWithGroq, type RecordingHandle } from '../../serv
 import type { WriteCommand } from '../../services/voiceWrite';
 import { jarvisAuditChange, jarvisChangeBefore, jarvisDurableAuditRow, recordJarvisAction } from '../../services/jarvisAudit';
 import { draftOutcomeText, type VoiceDraft } from '../../services/voiceDraft';
-import { enqueueApproval, needsApproval, subscribeConfirmation, takeConfirmation } from '../../services/voiceApprovals';
+import { enqueueApproval, needsApproval, settleApproval, subscribeConfirmation, takeConfirmation } from '../../services/voiceApprovals';
 import { addWatchRule, describeWatchRule, removeWatchRule } from '../../services/jarvisWatch';
 import { rememberAppliedWrite } from '../../services/voiceUndo';
 import { selectCasesToAutoArchive } from '../../context/hooks/autoArchive';
 import { getTodayStr } from '../../utils/dateUtils';
 import { invoiceBalanceDue } from '../../services/financeDomain';
+import { fillJarvisForm, type JarvisFormData } from '../../services/jarvisForms';
+import { switchTheme, unwrapUntrustedData } from '../../services/voiceTools';
+import { applyPatch } from '../../services/updateInstaller';
 
 type ShellStatus = 'idle' | 'listening' | 'thinking' | 'typing' | 'locked' | 'error' | 'done';
+/** Where a submission came from: typed input, the token box/button, or speech. */
+type SubmitOrigin = 'typed' | 'voice' | 'button';
+/** One gated action waiting behind the card on screen (same shape the planner returns). */
+type PendingGate = { summary: string; pending: WriteCommand; risk: 'write' | 'destructive' };
 
 type SpeechRecognitionLike = {
   lang: string;
@@ -103,6 +110,21 @@ export const VoiceShell: React.FC = () => {
   const [pendingNote, setPendingNote] = useState('');
   /* A multi-step plan: one card, confirmed once, applied in order. */
   const [pendingDraft, setPendingDraft] = useState<VoiceDraft | null>(null);
+  /* Synchronous mirrors of the pending state. A gate reads and clears these
+     before its first await, so a second submission in the same tick can never
+     execute the same command twice. */
+  const pendingRef = useRef<WriteCommand | null>(null);
+  const pendingDraftRef = useRef<VoiceDraft | null>(null);
+  /* A turn can propose several gated actions. The card shows one at a time;
+     this holds the rest, drained in order as each gate resolves. */
+  const pendingQueueRef = useRef<PendingGate[]>([]);
+  /* Which draft summary was actually on screen: a plan is never applied from
+     a hidden card. */
+  const draftCardShown = useRef<string | null>(null);
+  /* Re-entrancy latch: held from the first line of submit() until every
+     branch (including the awaited write) has finished. React state alone
+     updates too late to guard two transcripts in one tick. */
+  const submitLatch = useRef(false);
   /* Everything this session asked and was told — the console's feed. Newest
      first; a turn stays flagged `pending` while its confirmation gate is open
      so the feed does not show a change that has not happened. */
@@ -118,6 +140,11 @@ export const VoiceShell: React.FC = () => {
   const turnTrace = useRef<string>('');
   /* 2–4 answers a tool offered instead of guessing; picking one is a new turn. */
   const [choices, setChoices] = useState<string[]>([]);
+  /* The session lock is LockScreen's state; it reaches this shell as a
+     same-document event. The sessionStorage flag is the reload-safe truth. */
+  const [sessionLocked, setSessionLocked] = useState<boolean>(() => {
+    try { return sessionStorage.getItem('dsw_locked') === '1'; } catch { return false; }
+  });
 
   const voiceEnabled = !!userPreferences?.voice_enabled;
   /* Key presence lives in the desktop backend; ask once and keep it in state so
@@ -142,14 +169,20 @@ export const VoiceShell: React.FC = () => {
       `submit()` so every gate (amber writes, typed-token destructive) still
       applies exactly as in push-to-talk. */
   const vadRef = useRef<{ stream: MediaStream; ctx: AudioContext; timer: number } | null>(null);
+  /* The clip the VAD is recording right now, so the lock (or close) can stop
+     the recorder itself, not just the microphone stream feeding it. */
+  const vadHandleRef = useRef<RecordingHandle | null>(null);
   /* Generation of the VAD session. stopAlwaysOn bumps it, so an in-flight poll
      from a replaced session sees a stale id and dies instead of re-arming a
      second 300 ms loop on the new vadRef. */
   const vadSession = useRef(0);
   const busyRef = useRef(busy); busyRef.current = busy;
+  /* Read inside async mic acquisition: the lock may arrive while getUserMedia
+     is still resolving, and that stream must not be armed afterwards. */
+  const sessionLockedRef = useRef(sessionLocked); sessionLockedRef.current = sessionLocked;
   /* Assigned lazily in startAlwaysOn: it runs from the effect, by which time
      `submit` below is initialized. */
-  const submitRef = useRef<((raw?: string) => Promise<void>) | null>(null);
+  const submitRef = useRef<((raw?: string, origin?: SubmitOrigin) => Promise<void>) | null>(null);
   const SPEECH_START_RMS = 0.045;
   const SPEECH_END_RMS = 0.012;
 
@@ -162,6 +195,12 @@ export const VoiceShell: React.FC = () => {
       v.stream.getTracks().forEach((t) => t.stop());
       void v.ctx.close();
     }
+    /* A clip already being recorded is stopped too: killing the stream alone
+       leaves the recorder's promise open. The blob is discarded on purpose -
+       a capture cut by a lock is not something to transcribe or submit. */
+    const handle = vadHandleRef.current;
+    vadHandleRef.current = null;
+    if (handle) void handle.stop().catch(() => { /* discarded */ });
   };
 
   const startAlwaysOn = () => {
@@ -200,6 +239,15 @@ export const VoiceShell: React.FC = () => {
               setAnswer('Speak now — transcribing…');
               try {
                 handle = await recordClip();
+                if (session !== vadSession.current) {
+                  /* The lock (or close) arrived while the recorder was
+                     starting: release it instead of leaving it running. */
+                  const stale = handle;
+                  handle = null;
+                  void stale.stop().catch(() => { /* discarded */ });
+                  return;
+                }
+                vadHandleRef.current = handle;
               } catch {
                 recording = false;
                 setStatus('idle');
@@ -209,6 +257,7 @@ export const VoiceShell: React.FC = () => {
               recording = false;
               const done = handle;
               handle = null;
+              vadHandleRef.current = null;
               setStatus('idle');
               setAnswer('Listening (always-on)');
               void done?.stop()
@@ -216,7 +265,7 @@ export const VoiceShell: React.FC = () => {
                 .then((text: string | null) => {
                   if (text) {
                     setQuery(text);
-                    if (submitRef.current) void submitRef.current(text);
+                    if (submitRef.current) void submitRef.current(text, 'voice');
                   } else {
                     setAnswer('I didn’t catch that — try again, or type the question.');
                   }
@@ -242,11 +291,24 @@ export const VoiceShell: React.FC = () => {
       }
     })();
   };
+  /* UX only: do not offer the orb on a view that is currently behind a module
+     password. The enforcement is per tool in voiceRegistry's access guard, so
+     an orb opened elsewhere (Settings) cannot read a locked module either. */
   const locked = useMemo(() => {
     const id = moduleForView(currentView);
     if (!id) return false;
     return isViewProtected(id, currentView) && !isModuleUnlocked(id);
   }, [currentView]);
+
+  /* Every patient name in context, fed to the TTS sink so a name that slips
+     through tool text is still masked before it is spoken (J-10). The
+     clinic-context snapshot is built from these same cases. */
+  const patientNamesForSpeech = useMemo(
+    () => [...new Set((cases || [])
+      .map((c) => String(c.patient_name || '').trim())
+      .filter((name) => name.length >= 2))],
+    [cases],
+  );
 
   const close = () => { stopAlwaysOn(); setOpen(false); setExpanded(false); setStatus('idle'); cancelSpeech(); recRef.current?.stop(); cloudStop.current?.(); cloudStop.current = null; };
 
@@ -259,7 +321,11 @@ export const VoiceShell: React.FC = () => {
   };
   const dropPendingTurns = () => setTurns((prev) => prev.filter((t) => !t.pending));
   const toggle = () => {
-    if (locked) { setStatus('locked'); setAnswer('This module is locked.'); return; }
+    if (locked || sessionLocked) {
+      setStatus('locked');
+      setAnswer(sessionLocked ? 'The session is locked.' : 'This module is locked.');
+      return;
+    }
     setOpen((v) => { const next = !v; if (next) setStatus('idle'); return next; });
   };
 
@@ -276,10 +342,19 @@ export const VoiceShell: React.FC = () => {
     confirmed: boolean,
     outcome: 'applied' | 'failed' = 'applied',
     error: string | null = null,
+    /* The write's own receipt/result, when it ran: the audit says what happened,
+       not just what was asked for. */
+    afterOverride?: unknown,
   ) => {
-    const { before, after } = cmd ? jarvisAuditChange(cmd, { cases, labs }) : { before: null, after: null };
+    const { before, after } = cmd
+      ? jarvisAuditChange(cmd, {
+          cases, labs, invoices, advances: advancePayments,
+          payments: allPayments, adjustments: accountAdjustments,
+        })
+      : { before: null, after: null };
+    const recordedAfter = afterOverride ?? after;
     recordJarvisAction({
-      userId: user?.id ?? null, action, target, before, after, risk, confirmed,
+      userId: user?.id ?? null, action, target, before, after: recordedAfter, risk, confirmed,
       traceId: turnTrace.current || undefined,
       failed: outcome === 'failed',
     });
@@ -290,7 +365,7 @@ export const VoiceShell: React.FC = () => {
         action,
         target,
         before,
-        after,
+        after: recordedAfter,
         risk,
         confirmed,
         outcome,
@@ -303,17 +378,54 @@ export const VoiceShell: React.FC = () => {
     }
   };
 
+  /* What a voice payment would allocate right now: the named invoice, or the
+     oldest open invoices first. Shared by the gate text and the write so the
+     remainder the operator is warned about is the remainder that gets posted. */
+  const planPaymentAllocations = (cmd: WriteCommand, clinicId: string) => {
+    const openInvoices = (invoices || [])
+      .filter((i) => i.lab_id === clinicId)
+      .map((i) => ({ inv: i, balance: invoiceBalanceDue(i) }))
+      .filter((x) => x.balance > 0)
+      .sort((a, b) => String(a.inv.created_at).localeCompare(String(b.inv.created_at)));
+    let remaining = cmd.amount;
+    const allocations: { invoiceId: string; amount: number }[] = [];
+    if (cmd.invoiceNumber) {
+      const hit = openInvoices.find((x) => x.inv.invoice_number === cmd.invoiceNumber);
+      if (!hit) return { allocations, unapplied: Math.max(0, cmd.amount), missingInvoice: true };
+      const alloc = Math.min(hit.balance, cmd.amount);
+      allocations.push({ invoiceId: hit.inv.id, amount: alloc });
+      remaining -= alloc;
+    } else {
+      for (const { inv, balance } of openInvoices) {
+        if (remaining <= 0) break;
+        const alloc = Math.min(balance, remaining);
+        if (alloc > 0) allocations.push({ invoiceId: inv.id, amount: alloc });
+        remaining -= alloc;
+      }
+    }
+    return { allocations, unapplied: Math.max(0, remaining), missingInvoice: false };
+  };
+
   /* Every write parks in a gate before it commits — the shell never applies a
      change the operator has not seen. Non-destructive writes take the amber
      confirmation (spoken or typed "confirm"); destructive actions take the red
      typed-token gate, where spoken confirmation is deliberately not accepted.
      The audit entry is recorded as unconfirmed here and only flips to
      `confirmed: true` when the gate is actually passed. */
-  const queueWrite = (cmd: WriteCommand, note: string, risk: 'write' | 'destructive') => {
+  const queueWrite = (cmd: WriteCommand, note: string, risk: 'write' | 'destructive', rest: PendingGate[] = []) => {
+    /* Tool text arrives delimited as untrusted data for the planner; the
+       operator sees the same words without the machine wrapper. */
+    const shownNote = unwrapUntrustedData(note);
     auditAiAction(cmd.kind, cmd.caseNumber || cmd.clinicHint || null, cmd, risk, false);
+    pendingRef.current = cmd;
+    pendingDraftRef.current = null;
+    pendingQueueRef.current = rest;
+    /* A token belongs to one command: parking a new one must not leave the
+       old token in the box where it could authorize this one. */
+    setTypedConfirm('');
     setPending(cmd);
     setPendingRisk(risk);
-    setPendingNote(note);
+    setPendingNote(shownNote);
     setStatus('done');
     if (risk === 'destructive') {
       const want = cmd.kind === 'purgeCase' ? `PURGE ${cmd.caseNumber}` : `DELETE ${cmd.caseNumber}`;
@@ -322,7 +434,18 @@ export const VoiceShell: React.FC = () => {
       return;
     }
     setExpectTyped(null);
-    setAnswer(note);
+    /* A payment that would leave cash unapplied keeps it as clinic advance
+       credit (the journal already credits CUSTOMER_ADVANCES for it). Say so
+       here, before the operator confirms, instead of after the money posted. */
+    const planned = cmd.kind === 'payment'
+      ? (() => {
+          const clinic = findLabByHint(labs || [], cmd.clinicHint);
+          return clinic ? planPaymentAllocations(cmd, clinic.id) : null;
+        })()
+      : null;
+    setAnswer(planned && !planned.missingInvoice && planned.unapplied > 0
+      ? `${shownNote} PKR ${planned.unapplied.toLocaleString()} is not applied to any invoice and will be kept as clinic advance credit.`
+      : shownNote);
   };
 
   /** A plan is one card: every step listed, confirmed once, applied in order. */
@@ -330,8 +453,12 @@ export const VoiceShell: React.FC = () => {
     for (const step of draft.steps) {
       auditAiAction(step.pending.kind, step.pending.caseNumber || step.pending.clinicHint || null, step.pending, 'write', false);
     }
+    pendingRef.current = null;
+    pendingDraftRef.current = draft;
+    pendingQueueRef.current = [];
     setPending(null);
     setExpectTyped(null);
+    setTypedConfirm('');
     setPendingDraft(draft);
     setPendingRisk('write');
     setPendingNote(draft.summary);
@@ -339,9 +466,21 @@ export const VoiceShell: React.FC = () => {
     setAnswer(draft.summary);
   };
 
+  /** Put the next queued action on the card. False when the plan is done. */
+  const drainQueue = (): boolean => {
+    const [next, ...rest] = pendingQueueRef.current;
+    if (!next) return false;
+    pendingQueueRef.current = rest;
+    queueWriteRef.current(next.pending, next.summary, next.risk, rest);
+    return true;
+  };
+
   /** What a successful write replaced, so "undo that" can propose the inverse. */
   const noteApplied = (cmd: WriteCommand) => {
     rememberAppliedWrite(cmd, jarvisChangeBefore(cmd, { cases, labs }));
+    /* A proposal that came back from the approval queue is done now. A
+       cancelled gate never reaches here, so it stays queued (J-24). */
+    settleApproval(cmd);
   };
 
   /** Everything the tools read: the same live records the screens show. */
@@ -359,48 +498,79 @@ export const VoiceShell: React.FC = () => {
     },
   });
 
-  const submit = async (raw?: string) => {
+  const submit = async (raw?: string, origin: SubmitOrigin = 'typed') => {
     const text = (raw ?? query).trim();
-    if (!text || busy) return;
-    turnTrace.current = newTraceId();
+    /* A locked session is not listening: a transcript that finished after the
+       lock (or a stale recognizer callback) must not open an answer or a gate. */
+    if (sessionLockedRef.current) return;
+    if (!text || busy || submitLatch.current) return;
+    submitLatch.current = true;
+    try {
+      await submitTurn(text, origin);
+    } finally {
+      submitLatch.current = false;
+    }
+  };
+
+  /** One submission, with the gate branches. Runs only under submit's latch. */
+  const submitTurn = async (text: string, origin: SubmitOrigin) => {
+    /* A confirmation answers the card already open: it keeps that request's
+       trace id so the approved row joins the proposed one. Only a fresh
+       sentence mints a new id. */
+    if (!pendingRef.current && !pendingDraftRef.current) turnTrace.current = newTraceId();
     setChoices([]);
-    /* Destructive confirmation — accept typed token OR spoken token match. */
-    if (pending && pendingRisk === 'destructive') {
+    /* Destructive confirmation. The token is satisfied only by text
+       explicitly submitted in this call, and never by speech: an always-on
+       mic must not be able to authorize an irreversible delete. */
+    if (pendingRef.current && pendingRisk === 'destructive') {
+      const cmd = pendingRef.current;
       const norm = (s: string) => s.replace(/\s+/g, '').toUpperCase();
       const want = norm(expectTyped || '');
-      const typedOk = typedMatch();
-      const spokenOk = !!want && norm(text) === want;
-      if (typedOk || spokenOk) {
-        const cmd = pending;
+      const submitted = norm(text);
+      /* "Cancel" closes the red gate; it can never be a token (the token is
+         DELETE/PURGE plus a case number). */
+      if (GATE_NO.test(text.trim())) {
+        cancelGate();
+        return;
+      }
+      if (origin !== 'voice' && want && submitted === want) {
+        pendingRef.current = null;
         setPending(null);
         setPendingNote('');
         dropPendingTurns();
         setExpectTyped(null);
         setTypedConfirm('');
-        /* The token is approval, not evidence: the audit row is written once
-           the write has run, and says FAILED when it did not apply. */
-        const outcome = await executeWrite(cmd);
-        auditAiAction(cmd.kind, cmd.caseNumber || cmd.clinicHint || null, cmd, 'destructive', true,
-          outcome.ok ? 'applied' : 'failed', outcome.error);
-        if (outcome.ok) noteApplied(cmd);
+        setBusy(true);
+        try {
+          /* The token is approval, not evidence: the audit row is written once
+             the write has run, and says FAILED when it did not apply. */
+          const outcome = await executeWrite(cmd);
+          auditAiAction(cmd.kind, cmd.caseNumber || cmd.clinicHint || null, cmd, 'destructive', true,
+            outcome.ok ? 'applied' : 'failed', outcome.error, outcome.after);
+          if (outcome.ok) noteApplied(cmd);
+          if (drainQueue()) return;
+        } finally {
+          setBusy(false);
+        }
         return;
       }
       setStatus('typing');
-      setAnswer(`Say “${expectTyped}” or type it to confirm — this cannot be undone.`);
+      setAnswer(origin === 'voice'
+        ? `Destructive actions cannot be confirmed by voice. Type “${expectTyped}” in the confirmation box.`
+        : `Type “${expectTyped}” to confirm — this cannot be undone.`);
       return;
     }
     /* Amber confirmation for writes — spoken or typed "confirm" is enough,
        per the project's confirmation contract. Anything else is treated as a
        fresh command, so the operator can just say the corrected thing. */
-    if (pending && pendingRisk === 'write') {
+    if (pendingRef.current && pendingRisk === 'write') {
+      const cmd = pendingRef.current;
       if (GATE_NO.test(text.trim())) {
-        cancelPending();
-        setStatus('idle');
-        setAnswer('Cancelled — nothing was changed.');
+        cancelGate();
         return;
       }
       if (GATE_YES.test(text.trim())) {
-        const cmd = pending;
+        pendingRef.current = null;
         setPending(null);
         setPendingNote('');
         dropPendingTurns();
@@ -409,8 +579,9 @@ export const VoiceShell: React.FC = () => {
         try {
           const outcome = await executeWrite(cmd);
           auditAiAction(cmd.kind, cmd.caseNumber || cmd.clinicHint || null, cmd, 'write', true,
-            outcome.ok ? 'applied' : 'failed', outcome.error);
+            outcome.ok ? 'applied' : 'failed', outcome.error, outcome.after);
           if (outcome.ok) noteApplied(cmd);
+          if (drainQueue()) return;
         } catch {
           const message = 'Something went wrong applying that change.';
           auditAiAction(cmd.kind, cmd.caseNumber || cmd.clinicHint || null, cmd, 'write', true, 'failed', message);
@@ -424,9 +595,10 @@ export const VoiceShell: React.FC = () => {
       /* A replaced proposal is not a rejected one: expensive and destructive
          writes are held in the approval queue rather than lost the moment the
          operator says something else. Approving one re-enters this same gate. */
-      if (needsApproval(pending, pendingRisk)) {
-        enqueueApproval({ summary: pendingNote, risk: pendingRisk, cmd: pending });
+      if (needsApproval(cmd, pendingRisk)) {
+        enqueueApproval({ summary: pendingNote, risk: pendingRisk, cmd });
       }
+      pendingQueueRef.current = [];
       revisionRef.current = pendingNote;
       cancelPending();
       /* fall through — the new sentence goes to the agentic loop below */
@@ -434,16 +606,23 @@ export const VoiceShell: React.FC = () => {
     /* A plan is confirmed once. Each step runs in order and reports its own
        outcome; a failure stops the rest, because later steps may lean on the
        earlier ones. */
-    if (pendingDraft) {
+    if (pendingDraftRef.current) {
+      const draft = pendingDraftRef.current;
       if (GATE_NO.test(text.trim())) {
-        setPendingDraft(null);
         cancelPending();
         setStatus('idle');
         setAnswer('Cancelled — nothing was changed.');
         return;
       }
       if (GATE_YES.test(text.trim())) {
-        const draft = pendingDraft;
+        /* The plan was listed on a card: if that card is not what the
+           operator is looking at, "confirm" must not apply it blind. */
+        if (draftCardShown.current !== draft.summary) {
+          setStatus('typing');
+          setAnswer(`Review the plan before confirming: ${draft.summary}`);
+          return;
+        }
+        pendingDraftRef.current = null;
         setPendingDraft(null);
         setPendingNote('');
         dropPendingTurns();
@@ -470,8 +649,7 @@ export const VoiceShell: React.FC = () => {
         noteTurn(draft.summary, report, 'draft');
         return;
       }
-      revisionRef.current = pendingDraft.summary;
-      setPendingDraft(null);
+      revisionRef.current = draft.summary;
       cancelPending();
       /* fall through — the new sentence goes to the agentic loop below */
     }
@@ -483,6 +661,12 @@ export const VoiceShell: React.FC = () => {
     try {
       setStatus('thinking');
       const result = await askAssistant(text, toolCtx(), revisionRef.current);
+      /* The planner mints the id the loop ran under; adopt it so every row
+         this turn writes (proposal, gate, applied) shares one trace. */
+      turnTrace.current = result.traceId || turnTrace.current;
+      /* Tool text is delimited as untrusted data for the planner; the operator
+         and the speech channel get it without the machine wrapper. */
+      const shownText = unwrapUntrustedData(result.text || '');
       if (result.navigateTo) {
         setCurrentView(result.navigateTo);
         auditAiAction('navigate', result.navigateTo, null, 'read', true);
@@ -494,27 +678,31 @@ export const VoiceShell: React.FC = () => {
         setBusy(false);
         return;
       }
+      /* Every write parks in a gate: red typed-token for destructive actions,
+         amber confirmation for everything else. Nothing commits on the AI's
+         say-so alone, and the audit line stays unconfirmed until it does.
+         pendingQueue lists the whole turn with the lead first; the lead is
+         already on the card, so only what follows it is armed. */
       if (result.pendingWrite) {
-        // Every write parks in a gate: red typed-token for destructive actions,
-        // amber confirmation for everything else. Nothing commits on the AI's
-        // say-so alone, and the audit line stays unconfirmed until it does.
         const gateRisk = result.risk === 'destructive' ? 'destructive' : 'write';
-        queueWrite(result.pendingWrite, result.text || text, gateRisk);
-        noteTurn(text, result.text || text, result.pendingWrite.kind, true);
+        const rest = (result.pendingQueue ?? []).slice(1);
+        queueWrite(result.pendingWrite, result.text || text, gateRisk, rest);
+        noteTurn(text, shownText || text, result.pendingWrite.kind, true);
         setBusy(false);
         return;
       }
       // The registry tool id is the honest "what" for a read; the view is where it happened.
       auditAiAction(result.toolId ?? 'read', currentView, null, 'read', true);
-      setAnswer(result.text);
+      setAnswer(shownText);
       setChoices(result.choices ?? []);
-      noteTurn(text, result.text, result.toolId);
+      noteTurn(text, shownText, result.toolId);
       setMemoryCount(listMemories().length);
       setStatus('done');
-      speak(result.text, {
+      speak(shownText, {
         rate: userPreferences?.voice_tts_rate, voiceUri: userPreferences?.voice_tts_voice_uri,
         locale: userPreferences?.voice_locale || 'en-PK',
         allowClinicalDetail: !!userPreferences?.voice_read_clinical_detail,
+        patientNames: patientNamesForSpeech,
       });
     } catch {
       setStatus('error');
@@ -542,9 +730,10 @@ export const VoiceShell: React.FC = () => {
       try {
         const res = await tool.run(toolCtx(), {});
         if (!res || res.kind !== 'read' || !res.text) return;
-        setAnswer(res.text);
+        const briefingText = unwrapUntrustedData(res.text);
+        setAnswer(briefingText);
         setStatus('done');
-        noteTurn('Morning briefing', res.text, 'briefing');
+        noteTurn('Morning briefing', briefingText, 'briefing');
         try { window.localStorage.setItem(KEY, today); } catch { /* best effort */ }
       } catch { /* a briefing is a nicety — never a blocker */ }
     })();
@@ -570,12 +759,22 @@ export const VoiceShell: React.FC = () => {
     const owner = user?.id ?? null;
     if (gateOwnerRef.current === owner) return;
     gateOwnerRef.current = owner;
+    pendingRef.current = null;
+    pendingDraftRef.current = null;
+    pendingQueueRef.current = [];
     setPending(null);
     setPendingDraft(null);
     setPendingNote('');
     setExpectTyped(null);
     setTypedConfirm('');
   }, [user?.id]);
+
+  /* A plan may only be applied from a card that was actually on screen. Both
+     surfaces render it while the panel is open (the compact card, or the
+     Studio's confirmation card), so this tracks which draft summary that was. */
+  useEffect(() => {
+    draftCardShown.current = open && pendingDraft ? pendingDraft.summary : null;
+  }, [open, pendingDraft]);
 
   const resolveClinicForWrite = (hint: string) => {
     const clinic = findLabByHint(labs || [], hint);
@@ -588,23 +787,36 @@ export const VoiceShell: React.FC = () => {
     return can(user, action) ? null : `Requires the “${action}” permission.`;
   };
 
-  const cancelPending = () => { dropPendingTurns(); setPendingDraft(null); setPending(null); setPendingNote(''); setExpectTyped(null); setStatus('idle'); setAnswer(''); cancelSpeech(); };
-  const findCaseByNumber = (num: string): DentalCase | null => (cases || []).find((c) => c.case_number === num) || null;
-
-  /* Destructive confirm: require typing the token shown in the red banner
-     (accepted from the typed-confirm input or the main input). Spoken
-     "confirm" is intentionally rejected for destructive actions. */
-  const typedMatch = (): boolean => {
-    if (!pending) return false;
-    const want = (expectTyped || '').replace(/\s+/g, '').toUpperCase();
-    const typed = ((typedConfirm || query) || '').replace(/\s+/g, '').toUpperCase();
-    return !!want && typed === want;
+  const cancelPending = () => {
+    pendingRef.current = null;
+    pendingDraftRef.current = null;
+    dropPendingTurns();
+    setPendingDraft(null);
+    setPending(null);
+    setPendingNote('');
+    setExpectTyped(null);
+    setTypedConfirm('');
+    setStatus('idle');
+    setAnswer('');
+    cancelSpeech();
   };
+
+  /** Cancel the card on screen. A multi-action plan continues with its next
+      step; with nothing queued this is the ordinary "nothing changed". */
+  const cancelGate = () => {
+    cancelPending();
+    if (drainQueue()) return;
+    setStatus('idle');
+    setAnswer('Cancelled — nothing was changed.');
+  };
+  const findCaseByNumber = (num: string): DentalCase | null => (cases || []).find((c) => c.case_number === num) || null;
 
   /* What a write actually did. The gates log from this instead of from the
      approval, so a write a permission check refused, a lookup missed or the
-     repo threw on cannot read as applied. */
-  type WriteResult = { ok: boolean; error: string | null };
+     repo threw on cannot read as applied. `after` is the domain receipt when
+     the write has one (payments, advances, adjustments), so the audit row can
+     record what changed instead of the command that was proposed. */
+  type WriteResult = { ok: boolean; error: string | null; after?: unknown };
   const WRITE_OK: WriteResult = { ok: true, error: null };
   /** Report a write that did not go through, and hand the reason to the gate. */
   const failed = (message: string): WriteResult => {
@@ -615,6 +827,33 @@ export const VoiceShell: React.FC = () => {
 
   const executeWrite = (cmd: WriteCommand): WriteResult => {
     if (!cmd) return WRITE_OK;
+    if (cmd.kind === 'fillForm') {
+      const target = cmd.formTarget || '';
+      if (!target) return failed('No form was named to fill.');
+      const ok = fillJarvisForm(target, (cmd.formData || {}) as JarvisFormData);
+      if (!ok) return failed(`No form named “${target}” is open. Open it first, then ask again.`);
+      setAnswer(`Filled ${target}. Review the fields and press save yourself — nothing is committed.`);
+      setStatus('done'); setPending(null); setPendingNote('');
+      return WRITE_OK;
+    }
+    if (cmd.kind === 'themeSwitch') {
+      const message = switchTheme(cmd.themeMode || 'system');
+      setAnswer(message);
+      setStatus('done'); setPending(null); setPendingNote('');
+      return WRITE_OK;
+    }
+    if (cmd.kind === 'applyPatch') {
+      setAnswer('Applying the hot patch…');
+      setStatus('done'); setPending(null); setPendingNote('');
+      void applyPatch().then((after) => {
+        setAnswer(after.state === 'patched'
+          ? 'Hot patch applied — the app is reloading.'
+          : after.state === 'patch_applying'
+            ? 'Hot patch applying — the app reloads when it is done.'
+            : 'The hot patch was not applied. Open Settings → Updates to retry.');
+      }).catch(() => setAnswer('The hot patch failed. Open Settings → Updates to retry.'));
+      return WRITE_OK;
+    }
     if (cmd.kind === 'watchAdd' && cmd.watchRule) {
       try {
         const stored = addWatchRule(cmd.watchRule);
@@ -937,9 +1176,10 @@ export const VoiceShell: React.FC = () => {
       return WRITE_OK;
     }
     if (cmd.kind === 'closeMonth' && cmd.month && cmd.labId) {
-      if (user && !canPost(user, 'payment:record')) { return failed('Requires the “Record payment” permission to close a month.'); }
+      const blocked = deny('billing:close');
+      if (blocked) { return failed(blocked); }
       try {
-        closeMonth({ invoices: invoices || [], advancePayments: advancePayments || [], accountAdjustments: accountAdjustments || [], labs: labs || [], month: cmd.month, labId: cmd.labId, labName: cmd.labName, actor: user?.name || 'System' });
+        closeMonth({ invoices: invoices || [], advancePayments: advancePayments || [], accountAdjustments: accountAdjustments || [], labs: labs || [], user, month: cmd.month, labId: cmd.labId, labName: cmd.labName, actor: user?.name || 'System' });
         setAnswer(`${cmd.month} closed for ${cmd.labName}. Nothing locks — corrections can re-close.`);
         setStatus('done');
         setPending(null);      } catch (err) { return failed(err instanceof Error ? err.message : 'Could not close the month.'); }
@@ -1133,8 +1373,8 @@ export const VoiceShell: React.FC = () => {
         const adj = recordAccountAdjustment(chosen.id, cmd.adjustmentType, cmd.amount, cmd.reason || 'Recorded by voice');
         setAnswer(`${cmd.adjustmentType.replace(/_/g, ' ')} of PKR ${cmd.amount.toLocaleString()} recorded for ${chosen.name} — ${adj.adjustment_number}.`);
         setStatus('done'); setPending(null); setPendingNote('');
+        return { ok: true, error: null, after: { kind: 'recordAdjustment', adjustmentNumber: adj.adjustment_number, clinic: chosen.name, amount: cmd.amount, type: cmd.adjustmentType } };
       } catch (err) { return failed(err instanceof Error ? err.message : 'Could not record the adjustment.'); }
-      return WRITE_OK;
     }
     if (cmd.kind === 'deleteAdjustment') {
       const blocked = deny('payment:edit');
@@ -1163,8 +1403,8 @@ export const VoiceShell: React.FC = () => {
         const ok = deletePaymentV2(hit.id);
         if (!ok) return failed('Could not delete that payment.'); setAnswer(`Payment ${cmd.receiptNumber} deleted and its allocation reversed.`);
         setStatus('done'); setPending(null); setPendingNote('');
+        return { ok: true, error: null, after: { kind: 'deletePayment', receiptNumber: cmd.receiptNumber, amount: hit.amount } };
       } catch (err) { return failed(err instanceof Error ? err.message : 'Could not delete the payment.'); }
-      return WRITE_OK;
     }
     if (cmd.kind === 'updatePayment' && cmd.receiptNumber && cmd.newAmount) {
       const blocked = deny('payment:edit');
@@ -1176,11 +1416,11 @@ export const VoiceShell: React.FC = () => {
         const ok = updatePaymentAmountV2(hit.id, cmd.newAmount);
         if (!ok) return failed('Refused — the new amount may overpay the invoice.'); setAnswer(`Payment ${cmd.receiptNumber} changed to PKR ${cmd.newAmount.toLocaleString()}.`);
         setStatus('done'); setPending(null); setPendingNote('');
+        return { ok: true, error: null, after: { kind: 'updatePayment', receiptNumber: cmd.receiptNumber, from: hit.amount, to: cmd.newAmount } };
       } catch (err) { return failed(err instanceof Error ? err.message : 'Could not update the payment.'); }
-      return WRITE_OK;
     }
     if (cmd.kind === 'issueCreditNote' && cmd.invoiceNumber) {
-      const blocked = deny('payment:record');
+      const blocked = deny('credit:issue');
       if (blocked) { return failed(blocked); }
       const inv = (invoices || []).find((i) => i.invoice_number.toUpperCase() === cmd.invoiceNumber!.toUpperCase());
       if (!inv) { return failed(`No invoice ${cmd.invoiceNumber} found.`); }
@@ -1191,8 +1431,8 @@ export const VoiceShell: React.FC = () => {
         });
         setAnswer(`Credit note issued on ${inv.invoice_number} for PKR ${cmd.amount.toLocaleString()} — ${adj.adjustment_number}.`);
         setStatus('done'); setPending(null); setPendingNote('');
+        return { ok: true, error: null, after: { kind: 'issueCreditNote', adjustmentNumber: adj.adjustment_number, invoice: inv.invoice_number, amount: cmd.amount } };
       } catch (err) { return failed(err instanceof Error ? err.message : 'Could not issue the credit note.'); }
-      return WRITE_OK;
     }
     if (cmd.kind === 'deleteInvoice' && cmd.invoiceNumber) {
       const blocked = deny('payment:edit');
@@ -1269,49 +1509,42 @@ export const VoiceShell: React.FC = () => {
     }
     try {
       const date = getTodayStr();
+      let after: unknown;
       if (cmd.kind === 'payment') {
-        const clinicInvoices = (invoices || []).filter((i) => i.lab_id === clinic.id)
-          .map((i) => ({ inv: i, balance: invoiceBalanceDue(i) }))
-          .filter((x) => x.balance > 0)
-          .sort((a, b) => String(a.inv.created_at).localeCompare(String(b.inv.created_at)));
-        let remaining = cmd.amount;
-        const allocations: { invoiceId: string; amount: number }[] = [];
-        if (cmd.invoiceNumber) {
-          const inv = clinicInvoices.find((x) => x.inv.invoice_number === cmd.invoiceNumber);
-          if (!inv) { return failed(`No outstanding invoice ${cmd.invoiceNumber} for ${clinic.name}.`); }
-          const alloc = Math.min(inv.balance, cmd.amount);
-          allocations.push({ invoiceId: inv.inv.id, amount: alloc });
-          remaining -= alloc;
-        } else {
-          for (const { inv, balance } of clinicInvoices) {
-            if (remaining <= 0) break;
-            const alloc = Math.min(balance, remaining);
-            if (alloc > 0) allocations.push({ invoiceId: inv.id, amount: alloc });
-            remaining -= alloc;
-          }
-        }
+        const { allocations, unapplied, missingInvoice } = planPaymentAllocations(cmd, clinic.id);
+        if (missingInvoice) { return failed(`No outstanding invoice ${cmd.invoiceNumber} for ${clinic.name}.`); }
         const result = recordTransactionV2({
           clinicId: clinic.id, amount: cmd.amount, method: cmd.method, date,
-          notes: pendingNote || 'Voice-confirmed payment', allocations, saveRemainingAsAdvance: false, isVerified: false,
+          notes: pendingNote || 'Voice-confirmed payment', allocations,
+          /* Any unapplied remainder is journaled to CUSTOMER_ADVANCES, so it
+             must exist as an advance document too. The amber gate said so
+             before the operator confirmed; false is only ever passed when
+             there is nothing left over. */
+          saveRemainingAsAdvance: unapplied > 0, isVerified: false,
         });
-        const unapplied = Math.max(0, cmd.amount - allocations.reduce((s, a) => s + a.amount, 0));
-        setAnswer(`Payment posted for ${clinic.name}: receipt ${result.receiptNumber}.${unapplied > 0 ? ` Unapplied PKR ${unapplied.toLocaleString()} held on the receipt.` : ''}`);
-      } else {
+        setAnswer(`Payment posted for ${clinic.name}: receipt ${result.receiptNumber}.${unapplied > 0 ? ` PKR ${unapplied.toLocaleString()} kept as clinic advance credit (spendable from the advance wallet).` : ''}`);
+        after = { kind: 'payment', receiptNumber: result.receiptNumber, clinic: clinic.name, amount: cmd.amount, allocations, unapplied };
+      } else if (cmd.kind === 'advance') {
         const result = recordAdvanceDepositV2({
           clinicId: clinic.id, amount: cmd.amount, method: cmd.method, date,
           notes: pendingNote || 'Voice-confirmed advance deposit', isVerified: false,
         });
         setAnswer(`Advance deposit recorded for ${clinic.name}: receipt ${result.receiptNumber}.`);
+        after = { kind: 'advance', receiptNumber: result.receiptNumber, clinic: clinic.name, amount: cmd.amount };
+      } else {
+        /* No money write may have a default. The old catch-all here posted an
+           advance deposit for any kind that fell through its branch (J-18). */
+        return failed('Unsupported command.');
       }
       setStatus('done');
+      return { ok: true, error: null, after };
     } catch (err) {
       return failed(err instanceof Error ? err.message : 'Could not post the transaction.');
     }
-    return WRITE_OK;
   };
 
   const listen = () => {
-    if (locked || busy) return;
+    if (locked || sessionLocked || busy) return;
     // Push-to-tap and Always-On are mutually exclusive — stop the poller
     // so the manual clip isn't appended to the still-open speech path.
     stopAlwaysOn();
@@ -1332,6 +1565,12 @@ export const VoiceShell: React.FC = () => {
           const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
           window.clearTimeout(startTimer);
           startTimer = null;
+          /* The lock may have arrived while the mic was being acquired:
+             release it instead of recording behind the lock screen. */
+          if (sessionLockedRef.current) {
+            stream.getTracks().forEach((t) => t.stop());
+            return;
+          }
           const mime = MediaRecorder.isTypeSupported('audio/webm;codecs=opus') ? 'audio/webm;codecs=opus' : 'audio/webm';
           const recorder = new MediaRecorder(stream, { mimeType: mime });
           const chunks: BlobPart[] = [];
@@ -1345,7 +1584,7 @@ export const VoiceShell: React.FC = () => {
               setStatus('thinking');
               setAnswer('Transcribing…');
               const text = await transcribeWithGroq(blob);
-              if (text) { setQuery(text); void submit(text); }
+              if (text) { setQuery(text); void submit(text, 'voice'); }
               else { setStatus('idle'); setAnswer('I didn’t catch that — try again, or type the question.'); }
             } finally { cloudStop.current = null; }
           }, 6000);
@@ -1377,7 +1616,7 @@ export const VoiceShell: React.FC = () => {
     setAnswer('Listening — speak now…');
     rec.onresult = (e) => {
       const transcript = Array.from(e.results).map((r) => r[0]?.transcript || '').join(' ').trim();
-      if (transcript) { setQuery(transcript); void submit(transcript); }
+      if (transcript) { setQuery(transcript); void submit(transcript, 'voice'); }
     };
     rec.onerror = (e) => {
       const code = e?.error || 'unknown';
@@ -1404,7 +1643,7 @@ export const VoiceShell: React.FC = () => {
     };
     window.addEventListener('keydown', onKey);
     return () => window.removeEventListener('keydown', onKey);
-  }, [voiceEnabled, user, open, locked]); // eslint-disable-line react-hooks/exhaustive-deps
+  }, [voiceEnabled, user, open, locked, sessionLocked]); // eslint-disable-line react-hooks/exhaustive-deps
 
   useEffect(() => { if (!voiceEnabled) cancelSpeech(); }, [voiceEnabled]);
   useEffect(() => {
@@ -1413,7 +1652,7 @@ export const VoiceShell: React.FC = () => {
     // Probe once on mount; if offline, retry every 5s until we come back.
     let isOnline = true;
     const check = async () => {
-      const ok = await probeGroq();
+      const ok = await probeAssistantTransport();
       isOnline = ok;
       if (alive) setOnline(ok);
     };
@@ -1431,11 +1670,36 @@ export const VoiceShell: React.FC = () => {
     };
   }, [voiceEnabled]);
 
+  /* The session lock (LockScreen) reaches this shell as a same-document
+     event; the sessionStorage flag covers a reload while locked. */
+  useEffect(() => {
+    const onLock = (e: Event) => {
+      const detail = (e as CustomEvent<{ locked?: boolean }>).detail;
+      if (typeof detail?.locked === 'boolean') { setSessionLocked(detail.locked); return; }
+      try { setSessionLocked(sessionStorage.getItem('dsw_locked') === '1'); } catch { setSessionLocked(true); }
+    };
+    window.addEventListener('dsw-session-lock', onLock);
+    return () => window.removeEventListener('dsw-session-lock', onLock);
+  }, []);
+
+  /* A locked session has no live microphone or voice: stop the always-on
+     poller (and any clip it is recording), the push-to-talk recognizer, the
+     cloud recorder and any speech still reading an answer aloud. */
+  useEffect(() => {
+    if (!sessionLocked) return;
+    stopAlwaysOn();
+    recRef.current?.stop();
+    recRef.current = null;
+    cloudStop.current?.();
+    cloudStop.current = null;
+    cancelSpeech();
+  }, [sessionLocked]); // eslint-disable-line react-hooks/exhaustive-deps
+
   /* Always-on mode: armed while Always Listen is on and the orb is open. */
-  const alwaysOnActive = !!userPreferences?.voice_always_listen && !!cloudMic && !locked;
+  const alwaysOnActive = !!userPreferences?.voice_always_listen && !!cloudMic && !locked && !sessionLocked;
   /* Always-on mode: arm the VAD poller while the orb is open + toggle on. */
   useEffect(() => {
-    if (open && userPreferences?.voice_always_listen) {
+    if (open && userPreferences?.voice_always_listen && !sessionLocked) {
       if (cloudMic) startAlwaysOn();
       else {
         stopAlwaysOn();
@@ -1446,12 +1710,12 @@ export const VoiceShell: React.FC = () => {
       stopAlwaysOn();
     }
     return stopAlwaysOn;
-  }, [open, userPreferences?.voice_always_listen, cloudMic]); // eslint-disable-line react-hooks/exhaustive-deps
+  }, [open, userPreferences?.voice_always_listen, cloudMic, sessionLocked]); // eslint-disable-line react-hooks/exhaustive-deps
 
   /* A "listening" *speech capture* pulse beats faster; the always-on beat
      is steady — the visual says "already listening" vs "listening now". */
   const orbState: VoiceOrbState =
-    locked ? 'locked' : status === 'listening' ? 'listening' : alwaysOnActive ? 'always_on' : status === 'thinking' ? 'thinking' : 'idle';
+    locked || sessionLocked ? 'locked' : status === 'listening' ? 'listening' : alwaysOnActive ? 'always_on' : status === 'thinking' ? 'thinking' : 'idle';
   useEffect(() => { if (open) inputRef.current?.focus(); }, [open]);
 
   /* Console props: the current screen as a readable label, the redacted memory
@@ -1461,7 +1725,7 @@ export const VoiceShell: React.FC = () => {
     [currentView],
   );
   const memoryCards = useMemo(
-    () => listMemories().slice(0, 8),
+    () => listMemories().slice(0, 8).map((m) => ({ ...m, answer: unwrapUntrustedData(m.answer) })),
     // eslint-disable-next-line react-hooks/exhaustive-deps
     [memoryCount, turns.length],
   );
@@ -1469,6 +1733,7 @@ export const VoiceShell: React.FC = () => {
     rate: userPreferences?.voice_tts_rate, voiceUri: userPreferences?.voice_tts_voice_uri,
     locale: userPreferences?.voice_locale || 'en-PK',
     allowClinicalDetail: !!userPreferences?.voice_read_clinical_detail,
+    patientNames: patientNamesForSpeech,
   });
 
   if (!voiceEnabled || !user || !online) return null;
@@ -1512,12 +1777,7 @@ export const VoiceShell: React.FC = () => {
               <p className="mt-1.5">{answer}</p>
               {pendingRisk === 'destructive' ? (
                 <>
-                  <p className="mt-1 text-[10px] font-semibold text-rose-600">Say “{expectTyped}” to confirm this cannot be undone. Or type it above.</p>
-                  {expectTyped && (
-                    <div className="mt-1 flex items-center gap-1 px-2 py-1 rounded bg-rose-50 text-[10px] font-semibold text-rose-900">
-                      <Mic className="h-3 w-3" /> Spoken: “{expectTyped}”
-                    </div>
-                  )}
+                  <p className="mt-1 text-[10px] font-semibold text-rose-600">Type “{expectTyped}” to confirm this cannot be undone. Voice cannot confirm it.</p>
                 </>
               ) : (
                 <p className="mt-1 text-[10px] font-semibold text-amber-700">Say “confirm”, press Confirm, or say something else to change it.</p>
@@ -1529,18 +1789,18 @@ export const VoiceShell: React.FC = () => {
                       type="text"
                       value={typedConfirm}
                       onChange={(e) => setTypedConfirm(e.target.value)}
-                      onKeyDown={(e) => { if (e.key === 'Enter') void submit(); }}
+                      onKeyDown={(e) => { if (e.key === 'Enter') void submit(typedConfirm, 'typed'); }}
                       placeholder={`Type “${expectTyped}”`}
                       aria-label="Type to confirm"
                       className="min-w-0 flex-1 rounded-lg border border-amber-300 bg-white px-2.5 py-2 text-xs font-bold text-rose-900"
                     />
-                    <button type="button" onClick={() => void submit()} className="flex-1 rounded-lg px-3 py-2 text-xs font-bold text-white bg-rose-600 hover:bg-rose-700">Confirm destructive</button>
-                    <button type="button" onClick={cancelPending} className="flex-1 rounded-lg border border-amber-300 px-3 py-2 text-xs font-bold text-amber-800 hover:bg-amber-100">Cancel</button>
+                    <button type="button" onClick={() => void submit(typedConfirm, 'button')} className="flex-1 rounded-lg px-3 py-2 text-xs font-bold text-white bg-rose-600 hover:bg-rose-700">Confirm destructive</button>
+                    <button type="button" onClick={cancelGate} className="flex-1 rounded-lg border border-amber-300 px-3 py-2 text-xs font-bold text-amber-800 hover:bg-amber-100">Cancel</button>
                   </>
                 ) : (
                   <>
                     <button type="button" onClick={() => void submit('confirm')} className="flex-1 rounded-lg px-3 py-2 text-xs font-bold text-white bg-amber-700 hover:bg-amber-800">Confirm</button>
-                    <button type="button" onClick={cancelPending} className="flex-1 rounded-lg border border-amber-300 px-3 py-2 text-xs font-bold text-amber-800 hover:bg-amber-100">Cancel</button>
+                    <button type="button" onClick={cancelGate} className="flex-1 rounded-lg border border-amber-300 px-3 py-2 text-xs font-bold text-amber-800 hover:bg-amber-100">Cancel</button>
                   </>
                 )}
               </div>
@@ -1580,18 +1840,23 @@ export const VoiceShell: React.FC = () => {
           cloudMic={cloudMic}
           groqReady={groqReady}
           locked={locked}
-          hasPending={!!pending}
+          hasPending={!!pending || !!pendingDraft}
           pendingRisk={pendingRisk}
           expectTyped={expectTyped}
           typedConfirm={typedConfirm}
           choices={choices}
           onChoice={(choice: string) => void submit(choice)}
           onQueryChange={setQuery}
-          onSubmit={(raw?: string) => void submit(raw)}
+          onSubmit={(raw?: string) => {
+            /* VoiceStudio's red Confirm/Enter submits no text: hand the token
+               typed there over as explicit input, never as ambient state. */
+            if (raw === undefined && pendingRisk === 'destructive') { void submit(typedConfirm, 'button'); return; }
+            void submit(raw);
+          }}
           onListen={listen}
           onSpeak={speakAnswer}
           onTypedConfirm={setTypedConfirm}
-          onCancel={cancelPending}
+          onCancel={cancelGate}
           onClearMemories={() => { clearMemories(); setMemoryCount(0); }}
           onCollapse={() => setExpanded(false)}
           onClose={close}

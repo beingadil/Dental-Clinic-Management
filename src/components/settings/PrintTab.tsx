@@ -3,12 +3,10 @@ import React, { useState } from 'react';
 import {
   loadPrintSettings,
   savePrintSettings,
-  loadDocumentSections,
   loadInvoiceSectionsAdoptingSummary,
+  loadStatementSectionsAdoptingBank,
   saveDocumentSections,
-  setInvoiceSummaryExcluded,
-  setAccountRowExcluded,
-  isAccountBalanceRow,
+  recordSectionMarkers,
   PrintSettings,
 } from '../../services/printSettings';
 import { DocumentKind, PRINT_SECTIONS, DEFAULT_ENABLED } from '../print/printRenderer';
@@ -34,32 +32,28 @@ export const PrintTab: React.FC = () => {
 
   /* "What prints" per document kind — stored immediately (no Save needed), and
      read by the invoice dialog and batch printing, so paper always matches. */
+  /* "What prints" per document kind that is actually rendered from these
+     lists. The receipt is a bespoke sheet (PaymentReceiptModal) and the job
+     slips are cards (JobSlipCard / LabCardSlip): neither mounts PrintDocument,
+     so editors for them controlled nothing. They are removed until those
+     surfaces read the stored lists. */
   const [sectionKind, setSectionKind] = useState<DocumentKind>('invoice');
   const [docSections, setDocSections] = useState<Record<string, string[]>>(() => ({
     invoice: loadInvoiceSectionsAdoptingSummary(DEFAULT_ENABLED.invoice),
-    job_slip: loadDocumentSections('job_slip', DEFAULT_ENABLED.job_slip),
-    receipt: loadDocumentSections('receipt', DEFAULT_ENABLED.receipt),
-    statement: loadDocumentSections('statement', DEFAULT_ENABLED.statement),
+    /* Same adopting loader as the statement print: Settings must show the list
+       the statement will actually print, and must not re-adopt a bank the
+       operator unticked (the marker records that decision). */
+    statement: loadStatementSectionsAdoptingBank(
+      DEFAULT_ENABLED.statement,
+      Boolean(brandingSettings?.bankName),
+    ),
   }));
 
   const handleSectionsChange = (next: string[]) => {
-    /* The invoice account summary has an adoption marker: an explicit off here
-       has to be recorded, or the next invoice preview would add it back. */
-    if (sectionKind === 'invoice') {
-      const had = (docSections.invoice || []).some(isAccountBalanceRow);
-      const has = next.some(isAccountBalanceRow);
-      if (had && !has) setInvoiceSummaryExcluded(true);
-      else if (has) setInvoiceSummaryExcluded(false);
-    }
-    /* Same deliberate-off marker the Print Invoices page writes: a user who
-       unticks the advance row here must not get it adopted back on the paper
-       just because a bank name exists. */
-    if (sectionKind === 'statement') {
-      const had = (docSections.statement || []).includes('advanceReceived');
-      const has = next.includes('advanceReceived');
-      if (had && !has) setAccountRowExcluded('statement', 'advanceReceived', true);
-      else if (has) setAccountRowExcluded('statement', 'advanceReceived', false);
-    }
+    /* Late-added sections carry an adoption marker: an explicit off here has
+       to be recorded, or the next document load would add it back. One shared
+       helper so Settings and the print dialogs cannot drift. */
+    recordSectionMarkers(sectionKind, docSections[sectionKind] || [], next);
     setDocSections((prev) => ({ ...prev, [sectionKind]: next }));
     saveDocumentSections(sectionKind, next);
   };
@@ -79,7 +73,7 @@ export const PrintTab: React.FC = () => {
         <div className="min-w-0">
           <h2 className="set-tab-title">Print &amp; Documents</h2>
           <p className="set-tab-sub">
-            Page layout and the section list for every printed invoice, job slip, receipt and statement. The invoice print dialog edits the same stored list.
+            Page layout and the section list for every printed invoice and statement. The invoice print dialog edits the same stored list.
           </p>
         </div>
       </header>
@@ -283,7 +277,7 @@ export const PrintTab: React.FC = () => {
           </p>
 
           <div className="flex flex-wrap gap-1.5">
-            {(['invoice', 'job_slip', 'receipt', 'statement'] as DocumentKind[]).map((k) => (
+            {(['invoice', 'statement'] as DocumentKind[]).map((k) => (
               <button
                 key={k}
                 type="button"
@@ -303,9 +297,10 @@ export const PrintTab: React.FC = () => {
             <button
               type="button"
               onClick={() => {
-                saveDocumentSections(sectionKind, DEFAULT_ENABLED[sectionKind]);
-                setDocSections((prev) => ({ ...prev, [sectionKind]: [...DEFAULT_ENABLED[sectionKind]] }));
-                if (sectionKind === 'invoice') setInvoiceSummaryExcluded(false);
+                const next = [...DEFAULT_ENABLED[sectionKind]];
+                recordSectionMarkers(sectionKind, docSections[sectionKind] || [], next);
+                saveDocumentSections(sectionKind, next);
+                setDocSections((prev) => ({ ...prev, [sectionKind]: next }));
               }}
               className="rounded-xl border border-slate-200 bg-white px-3.5 py-2 text-xs font-semibold text-slate-600 transition-colors hover:bg-slate-50 cursor-pointer"
             >

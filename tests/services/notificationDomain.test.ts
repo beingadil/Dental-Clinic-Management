@@ -1,6 +1,11 @@
 import { describe, it, expect } from 'vitest';
-import { pruneResolvedAlerts } from '../../src/services/notificationDomain';
-import type { AppNotification } from '../../src/types';
+import {
+  buildOverdueAlerts,
+  cadenceOffsets,
+  normalizeCadence,
+  pruneResolvedAlerts,
+} from '../../src/services/notificationDomain';
+import type { AppNotification, DentalCase } from '../../src/types';
 
 const note = (over: Partial<AppNotification>): AppNotification =>
   ({
@@ -67,5 +72,87 @@ describe('pruneResolvedAlerts', () => {
     expect(next.filter((n) => !n.is_read)).toHaveLength(3);
     // The newest read rows fill the rest; the list is newest-first.
     expect(next.filter((n) => n.is_read).map((n) => n.id)).toEqual(['r0', 'r1']);
+  });
+
+  it('keeps only the newest escalation bucket per invoice (08-016)', () => {
+    // Every escalation interval mints a new id (`…-esc-7`, `…-esc-14`, …) and
+    // the older bucket stayed unread forever, so the unread set grew with time
+    // on every unpaid invoice. A newer bucket supersedes the older one.
+    const prev = [
+      note({ id: 'notif-escalation-i1-5', invoice_id: 'i1', type: 'escalation' }),
+      note({ id: 'notif-escalation-i1-4', invoice_id: 'i1', type: 'escalation' }),
+      note({ id: 'notif-escalation-i1-3', invoice_id: 'i1', type: 'escalation' }),
+      note({ id: 'notif-escalation-i2-4', invoice_id: 'i2', type: 'escalation' }),
+    ];
+
+    const next = pruneResolvedAlerts(prev, {
+      ...noContext,
+      chaseableInvoiceIds: new Set(['i1', 'i2']),
+    });
+
+    expect(next.map((n) => n.id)).toEqual(['notif-escalation-i1-5', 'notif-escalation-i2-4']);
+  });
+
+  it('bounds the table even when unread machine alerts exceed the cap (08-016)', () => {
+    const machine = Array.from({ length: 10 }, (_, i) =>
+      note({ id: `notif-unpaid-i${i}`, invoice_id: `i${i}` }),
+    );
+    const human = Array.from({ length: 2 }, (_, i) => note({ id: `manual-${i}` }));
+
+    const next = pruneResolvedAlerts([...machine, ...human], {
+      ...noContext,
+      chaseableInvoiceIds: new Set(machine.map((n) => n.invoice_id!)),
+      max: 5,
+    });
+
+    // Never more than the cap, but a person's unread message is never the row
+    // that gets dropped: the newest machine alerts fill the budget around it.
+    expect(next).toHaveLength(5);
+    expect(next.filter((n) => n.id.startsWith('manual-'))).toHaveLength(2);
+    expect(next.filter((n) => n.id.startsWith('notif-unpaid-')).map((n) => n.id)).toEqual([
+      'notif-unpaid-i0',
+      'notif-unpaid-i1',
+      'notif-unpaid-i2',
+    ]);
+  });
+});
+
+describe('overdue sweep cadence (08-008)', () => {
+  const mkCase = (over: Partial<DentalCase> = {}): DentalCase =>
+    ({
+      id: 'c1',
+      case_number: 'DS-1',
+      patient_name: 'Patient',
+      doctor_name: 'Doctor',
+      lab_id: 'l1',
+      delivery_date: '2026-12-20',
+      status: 'in_progress',
+      ...over,
+    }) as DentalCase;
+
+  it('does not warn "overdue" before the due date, even with a 1-day-before cadence', () => {
+    const alerts = buildOverdueAlerts(
+      [mkCase()],
+      '2026-12-19',
+      () => 'notif-overdue-c1',
+      ['1_day_before', 'on_due_date'],
+    );
+    expect(alerts).toEqual([]);
+  });
+
+  it('still warns on the due date and after it', () => {
+    const cadence = ['1_day_before', 'on_due_date'];
+    expect(buildOverdueAlerts([mkCase()], '2026-12-20', () => 'n', cadence)).toHaveLength(1);
+    expect(buildOverdueAlerts([mkCase()], '2026-12-25', () => 'n', cadence)).toHaveLength(1);
+  });
+});
+
+describe('cadence normalization (08-009)', () => {
+  it('maps spoken variants onto the ids the sweep understands and drops junk', () => {
+    expect(cadenceOffsets(['3 days after', '1_day_before', 'on_due_date'])).toEqual([-1, 0, 3]);
+    expect(
+      normalizeCadence(['3 days after', '1_day_before', 'on_due_date', 'every blue moon']),
+    ).toEqual(['3_days_after', '1_day_before', 'on_due_date']);
+    expect(normalizeCadence(['every blue moon'])).toEqual([]);
   });
 });

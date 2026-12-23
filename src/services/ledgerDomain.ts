@@ -11,7 +11,7 @@ import type {
   JournalEntry,
   LabFinancialSummary,
 } from '../types';
-import { getTodayStr } from '../utils/dateUtils';
+import { businessTimestamp, getTodayStr } from '../utils/dateUtils';
 import { invoiceSettlementStatus, paymentReferenceLabel } from './financeDomain';
 
 /**
@@ -109,10 +109,21 @@ export const receiptNumberOf = (paymentNumber?: string): string => {
   return isSlice ? parts.slice(0, -1).join('-') : value;
 };
 
-/** Next advance number ADV-0001. */
+/**
+ * Next advance number, continuing the highest SEQUENCE in use.
+ *
+ * The old `/ADV-(\d+)/` read the year of `ADV-2026-0005` as the sequence and
+ * handed out `ADV-2027`. `maxDocumentSeq` reads both shapes as their sequence;
+ * the output keeps the year shape once the ledger uses it, matching
+ * `prepareAdvanceDeposit` (which mints `ADV-${year}-${seq}`).
+ */
 export const nextAdvanceNumber = (advances: AdvancePayment[]): string => {
-  const maxNum = maxMatch((advances || []).map((a) => a?.payment_number), /ADV-(\d+)/);
-  return `ADV-${String(maxNum + 1).padStart(4, '0')}`;
+  const numbers = (advances || []).map((a) => a?.payment_number);
+  const next = String(maxDocumentSeq(numbers, 'ADV') + 1).padStart(4, '0');
+  const yearForm = /^ADV-\d{4}-\d{4,}(?:-D?\d+)?$/;
+  return numbers.some((n) => yearForm.test((n || '').trim()))
+    ? `ADV-${new Date().getFullYear()}-${next}`
+    : `ADV-${next}`;
 };
 
 /**
@@ -493,7 +504,7 @@ export const buildLedgerEntries = (input: {
       if (filterLabId && lab.id !== filterLabId) return;
       const isCredit = lab.opening_balance_type === 'credit';
       const openDate = lab.created_at || getTodayStr();
-      const openTime = new Date(openDate).getTime();
+      const openTime = businessTimestamp(openDate);
       rawEvents.push({
         date: openDate,
         timestamp: isNaN(openTime) ? 0 : openTime,
@@ -525,7 +536,10 @@ export const buildLedgerEntries = (input: {
          which removes the row (and its payment slices) outright. */
       if (inv.status_v2 === 'voided') return;
       const invDate = inv.created_at || getTodayStr();
-      const parsedTime = new Date(invDate).getTime();
+      // One clock for every event: local day/stamp parsing from dateUtils.
+      // The old `new Date(...)` read a bare day as UTC midnight and a stamp as
+      // local time, so a same-day payment could post before its invoice.
+      const parsedTime = businessTimestamp(invDate);
       const invTime = isNaN(parsedTime) ? Date.now() : parsedTime;
       const invNum = inv.invoice_number || 'INV';
       const finalAmt = typeof inv.final_amount === 'number' ? inv.final_amount : (typeof inv.amount === 'number' ? inv.amount : 0);
@@ -551,7 +565,7 @@ export const buildLedgerEntries = (input: {
       (inv.payments || []).forEach((p, pIdx) => {
         const isAdvanceAlloc = p.payment_method === 'advance' || p.payment_type === 'advance_allocation';
         const pDate = p.payment_date || invDate;
-        const pParsedTime = new Date(pDate).getTime();
+        const pParsedTime = businessTimestamp(pDate);
         const pBaseTime = isNaN(pParsedTime) ? invTime : pParsedTime;
         const methodStr = String(p.payment_method || 'bank').toUpperCase();
 
@@ -681,7 +695,7 @@ export const buildLedgerEntries = (input: {
       const advDate = adv.payment_date || adv.created_at || getTodayStr();
       // Business date first: a backdated deposit must file at its payment
       // date, never at the later record/sync created_at.
-      const parsedTime = new Date(advDate).getTime();
+      const parsedTime = businessTimestamp(advDate);
       const advTime = isNaN(parsedTime) ? Date.now() : parsedTime;
       const methodStr = String(adv.payment_method || 'cash').toUpperCase();
       const advAmt = adv.amount || 0;
@@ -718,7 +732,7 @@ export const buildLedgerEntries = (input: {
       const isDebit = adj.type === 'debit_adjustment';
       const adjDate = adj.date || adj.created_at || getTodayStr();
       // Business date first: credit notes file at their adjustment date.
-      const parsedTime = new Date(adjDate).getTime();
+      const parsedTime = businessTimestamp(adjDate);
       const adjTime = isNaN(parsedTime) ? Date.now() : parsedTime;
       const adjAmt = adj.amount || 0;
 
@@ -785,8 +799,11 @@ export const buildLedgerEntries = (input: {
     // Return entries in reverse-chronological order (newest first) for UI, while keeping the accurately calculated running_balance
     return ledger.reverse();
   } catch (err) {
-    // eslint-disable-next-line no-console
-    console.error('Error generating ledger entries:', err);
-    return [];
+    // Never map "exception" to "empty statement": one malformed row used to
+    // blank the General Ledger, the monthly statement and month close, and
+    // the operator read "no activity" for a clinic that has money on file.
+    // The caller gets a named failure it can show instead.
+    const detail = err instanceof Error ? err.message : String(err);
+    throw new Error(`Ledger build failed: ${detail}`, { cause: err });
   }
 };

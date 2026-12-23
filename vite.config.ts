@@ -1,10 +1,16 @@
 import tailwindcss from '@tailwindcss/vite';
 import react from '@vitejs/plugin-react';
-import fs from 'node:fs';
-import os from 'node:os';
 import path from 'path';
 import {defineConfig, type Plugin} from 'vite';
 import pkg from './package.json';
+import {
+  BRIDGE_SECRET_HEADER,
+  authorizeBridgeRequest,
+  createBridgeSecret,
+  createJarvisKeyStore,
+  pinProviderBaseUrl,
+  resolveDevKeyFile,
+} from './scripts/jarvisDevBridgeServer';
 
 /**
  * Dev-only bridge to the model, for testing the assistant in a browser preview.
@@ -12,57 +18,26 @@ import pkg from './package.json';
  * The desktop shell performs model calls in Rust (`src-tauri/src/jarvis_ai.rs`),
  * where the key lives; a browser has no IPC, so the assistant would answer
  * offline only. This middleware runs in the **dev server process** — never in a
- * build (`apply: 'serve'`) — reads the same app-data key file, and forwards
- * chat/transcription to the provider. The key is never sent to the page, never
- * enters the bundle, and never appears in a response body. It also accepts a key
- * typed in Settings → Jarvis AI, into the same file the desktop app reads, so the
- * save/replace/clear flow can be exercised without building the shell.
+ * build (`apply: 'serve'`) — reads a **dev-only** key file
+ * (`JARVIS_DEV_KEY_FILE`, default `pk.dentalsolutions.app-dev`) and forwards
+ * chat/transcription to the provider. It never reads or writes the installed
+ * app's key file. The key is never sent to the page, never enters the bundle,
+ * and never appears in a response body. A key typed in Settings → Jarvis AI is
+ * saved to the dev file, so the save/replace/clear flow can be exercised
+ * without building the shell.
+ *
+ * Every request must carry the per-run secret header (`__JARVIS_BRIDGE_SECRET__`
+ * is injected into the page in dev), come from loopback, and - for bodies - be
+ * `application/json` with a loopback Origin. Provider hosts are pinned by id,
+ * exactly like Rust `pinned_base_url`, so a page-supplied `baseUrl` can never
+ * receive a stored key.
  */
-const JARVIS_KEY_FILE = path.join(
-  process.env.APPDATA || path.join(os.homedir(), '.config'),
-  'pk.dentalsolutions.app',
-  'jarvis-ai.json',
-);
 
-const readJarvisKeys = (): Record<string, string> => {
-  try {
-    const parsed = JSON.parse(fs.readFileSync(JARVIS_KEY_FILE, 'utf8'));
-    return parsed && typeof parsed.keys === 'object' ? parsed.keys as Record<string, string> : {};
-  } catch {
-    return {};
-  }
-};
-
-/** The whole file, so a write keeps fields this bridge does not own. */
-const readKeyFile = (): Record<string, any> => {
-  try {
-    const parsed = JSON.parse(fs.readFileSync(JARVIS_KEY_FILE, 'utf8'));
-    return parsed && typeof parsed === 'object' ? parsed : {};
-  } catch {
-    return {};
-  }
-};
-
-/** Store (or clear, with an empty key) one provider key. Returns what is present. */
-const saveJarvisKey = (providerId: string, key: string): string[] => {
-  const file = readKeyFile();
-  const keys: Record<string, string> = { ...(file.keys || {}) };
-  if (key) keys[providerId] = key;
-  else delete keys[providerId];
-  fs.mkdirSync(path.dirname(JARVIS_KEY_FILE), { recursive: true });
-  fs.writeFileSync(JARVIS_KEY_FILE, JSON.stringify({ ...file, keys }, null, 2), 'utf8');
-  return Object.keys(keys);
-};
-
-/**
- * Loopback only. `npm run dev` listens on 0.0.0.0, and these routes can spend the
- * operator's key — they must never be reachable from another machine.
- */
-const LOOPBACK = ['127.0.0.1', '::1', '::ffff:127.0.0.1'];
-const fromThisMachine = (req: import('node:http').IncomingMessage): boolean =>
-  LOOPBACK.includes(String(req.socket?.remoteAddress || ''));
-
+/** Groq's fixed transcription endpoint - never built from page input. */
 const GROQ_STT = 'https://api.groq.com/openai/v1/audio/transcriptions';
+
+const headerValue = (value: string | string[] | undefined): string | undefined =>
+  Array.isArray(value) ? value[0] : value;
 
 const readJsonBody = (req: import('node:http').IncomingMessage): Promise<Record<string, any>> =>
   new Promise((resolve, reject) => {
@@ -114,17 +89,36 @@ const providerErrorFrom = (status: number, raw: string): { error: string; detail
   return { error, detail };
 };
 
-const jarvisDevBridge = (): Plugin => ({
+const jarvisDevBridge = (options: { secret: string; keyFile: string | null }): Plugin => ({
   name: 'jarvis-dev-bridge',
   apply: 'serve',
   configureServer(server) {
+    if (!options.keyFile) {
+      // JARVIS_DEV_KEY_FILE resolved to the production key file: refuse to run.
+      server.config.logger.error(
+        '[jarvis-dev-bridge] JARVIS_DEV_KEY_FILE points at the production key file; the bridge is disabled.',
+      );
+      return;
+    }
+    const keyStore = createJarvisKeyStore(options.keyFile);
     server.middlewares.use('/__jarvis', (req, res, next) => {
-      if (!fromThisMachine(req)) { sendJson(res, 403, { error: 'not_local' }); return; }
+      const decision = authorizeBridgeRequest(
+        {
+          method: req.method,
+          origin: headerValue(req.headers.origin),
+          contentType: headerValue(req.headers['content-type']),
+          remoteAddress: req.socket?.remoteAddress,
+          secret: headerValue(req.headers[BRIDGE_SECRET_HEADER.toLowerCase()]),
+          secFetchSite: headerValue(req.headers['sec-fetch-site']),
+        },
+        options.secret,
+      );
+      if (!decision.allow) { sendJson(res, decision.status, { error: decision.error }); return; }
       const route = (req.url || '/').split('?')[0];
 
       // Presence only — the same contract the Rust command exposes.
       if (route === '/keys' && req.method === 'GET') {
-        sendJson(res, 200, Object.keys(readJarvisKeys()));
+        sendJson(res, 200, Object.keys(keyStore.readKeys()));
         return;
       }
 
@@ -138,7 +132,7 @@ const jarvisDevBridge = (): Plugin => ({
             sendJson(res, 400, { error: 'invalid_request' });
             return;
           }
-          sendJson(res, 200, saveJarvisKey(providerId, key));
+          sendJson(res, 200, keyStore.saveKey(providerId, key));
         })();
         return;
       }
@@ -146,17 +140,19 @@ const jarvisDevBridge = (): Plugin => ({
       // Which models the saved key can use — the picker's source of truth.
       if (route === '/models' && req.method === 'POST') {
         void (async () => {
-          const keys = readJarvisKeys();
+          const keys = keyStore.readKeys();
           const body = await readJsonBody(req).catch(() => null);
           const id = String(body?.providerId || '').toLowerCase();
           const key = keys[id];
-          if (!body || !key || !body.baseUrl) {
+          // The page's baseUrl is only a hint for a custom provider; a known id is pinned.
+          const baseUrl = pinProviderBaseUrl(id, String(body?.baseUrl || ''));
+          if (!body || !key || !baseUrl) {
             sendJson(res, 200, { models: [], error: 'invalid_key' });
             return;
           }
           try {
-            const upstream = await fetch(`${String(body.baseUrl).replace(/\/$/, '')}/models`, {
-              headers: { Authorization: `Bearer ${key}`, ...(body.extraHeaders || {}) },
+            const upstream = await fetch(`${baseUrl}/models`, {
+              headers: { ...(body.extraHeaders || {}), Authorization: `Bearer ${key}` },
               signal: AbortSignal.timeout(15000),
             });
             const raw = await upstream.text();
@@ -179,21 +175,23 @@ const jarvisDevBridge = (): Plugin => ({
 
       if (route === '/chat' && req.method === 'POST') {
         void (async () => {
-          const keys = readJarvisKeys();
+          const keys = keyStore.readKeys();
           const body = await readJsonBody(req).catch(() => null);
           if (!body) { sendJson(res, 400, { error: 'invalid_request' }); return; }
           const providers = Array.isArray(body.providers) ? body.providers : [];
           for (const provider of providers) {
             const id = String(provider?.id || '').toLowerCase();
             const key = keys[id];
-            if (!key || !provider?.baseUrl) continue;
+            // Pin by id: the page cannot point a stored key at its own host.
+            const baseUrl = pinProviderBaseUrl(id, String(provider?.baseUrl || ''));
+            if (!key || !baseUrl) continue;
             try {
-              const upstream = await fetch(`${String(provider.baseUrl).replace(/\/$/, '')}/chat/completions`, {
+              const upstream = await fetch(`${baseUrl}/chat/completions`, {
                 method: 'POST',
                 headers: {
+                  ...(provider.extraHeaders || {}),
                   'Content-Type': 'application/json',
                   Authorization: `Bearer ${key}`,
-                  ...(provider.extraHeaders || {}),
                 },
                 body: JSON.stringify({
                   model: provider.model || 'openai/gpt-oss-120b',
@@ -237,7 +235,7 @@ const jarvisDevBridge = (): Plugin => ({
 
       if (route === '/transcribe' && req.method === 'POST') {
         void (async () => {
-          const key = readJarvisKeys().groq;
+          const key = keyStore.readKeys().groq;
           const body = await readJsonBody(req).catch(() => null);
           if (!key || !body) { sendJson(res, 200, { text: null }); return; }
           try {
@@ -266,7 +264,14 @@ const jarvisDevBridge = (): Plugin => ({
   },
 });
 
-export default defineConfig(() => {
+export default defineConfig(({ command }) => {
+  // Per-run secret: the page learns it from the dev-only define below, a
+  // foreign page cannot read it. Regenerated whenever the dev server restarts.
+  const bridgeSecret = createBridgeSecret();
+  // JARVIS_DEV_KEY_FILE may point anywhere except the production key file;
+  // null means it pointed there and the bridge refuses to run.
+  const devKeyFile = resolveDevKeyFile({ requested: process.env.JARVIS_DEV_KEY_FILE });
+  const isServe = command === 'serve';
   return {
     // Public base path. '/' for the default build and the desktop shell;
     // set to '/<repo>/' for a GitHub Pages project site, which serves the
@@ -278,8 +283,10 @@ export default defineConfig(() => {
     // 2.10.0) and put already-updated installs into an endless update loop.
     define: {
       __APP_VERSION__: JSON.stringify(pkg.version),
+      // Dev only: the bridge secret the page must send. Never defined in a build.
+      ...(isServe ? { __JARVIS_BRIDGE_SECRET__: JSON.stringify(bridgeSecret) } : {}),
     },
-    plugins: [react(), tailwindcss(), jarvisDevBridge()],
+    plugins: [react(), tailwindcss(), jarvisDevBridge({ secret: bridgeSecret, keyFile: devKeyFile })],
     resolve: {
       alias: {
         '@': path.resolve(__dirname, '.'),
@@ -309,6 +316,9 @@ export default defineConfig(() => {
       },
     },
     server: {
+      // Bind loopback explicitly: the dev bridge can spend the operator's key,
+      // so a default 0.0.0.0 bind would expose it to the LAN.
+      host: '127.0.0.1',
       // HMR is disabled in AI Studio via DISABLE_HMR env var.
       // Do not modifyâfile watching is disabled to prevent flickering during agent edits.
       hmr: process.env.DISABLE_HMR !== 'true',

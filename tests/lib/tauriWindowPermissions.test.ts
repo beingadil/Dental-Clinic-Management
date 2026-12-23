@@ -122,10 +122,11 @@ describe('Tauri window permission contract', () => {
      description says was removed. Each core set the app really uses is
      listed instead. */
   const JUSTIFIED: Record<string, string> = {
-    'core:event:default': 'listen/emit for update://progress and window events',
+    'core:event:allow-listen': 'JarvisProvider listens for Rust jarvis-ui-action; updater listens for update://progress',
+    'core:event:allow-unlisten': 'the event subscriptions are released on unmount',
     'core:window:default': 'read-only window access behind getCurrentWindow()',
     'core:window:allow-destroy': 'close-request flush in persistence.ts',
-    'dialog:default': 'native save dialog behind save_file_bytes and PDF export',
+    'dialog:allow-save': 'native save dialog behind save_file_bytes and PDF export',
   };
 
   it('grants no permission that has no named justification', () => {
@@ -144,9 +145,43 @@ describe('Tauri window permission contract', () => {
     expect(stale).toEqual([]);
   });
 
+  it('does not let the webview emit Tauri events', () => {
+    // `jarvis-ui-action` is a Rust → UI channel. `core:event:default` includes
+    // allow-emit/allow-emit-to, which let any webview script forge that event
+    // itself; the nonce check in JarvisProvider is defence in depth, not the
+    // boundary. Nothing in src/ calls Tauri `emit`/`emitTo` (only `listen`),
+    // so the grant buys nothing the app uses - narrow it to listen/unlisten.
+    expect(granted.has('core:event:default')).toBe(false);
+    const emitGrants = [...granted].filter((p) => p.startsWith('core:event:') && p.includes('emit'));
+    expect(emitGrants).toEqual([]);
+    expect(granted.has('core:event:allow-listen')).toBe(true);
+    expect(granted.has('core:event:allow-unlisten')).toBe(true);
+  });
+
   it('does not ship webview devtools access', () => {
     // Spelled out separately from the generic check so the failure names the
     // actual risk rather than just printing the permission string.
     expect(granted.has('core:webview:allow-internal-toggle-devtools')).toBe(false);
+  });
+
+  it('does not grant a bundle that expands to the devtools permission', () => {
+    // `core:default` is not a literal permission - it is a bundle that expands
+    // to `core:webview:default`, whose default set includes
+    // `allow-internal-toggle-devtools` (tauri's permissions/webview/default.toml).
+    // Checking only the literal capability list therefore passed while the
+    // grant was present through the bundle. Assert on the bundle itself and
+    // on any direct webview grant.
+    expect(granted.has('core:default')).toBe(false);
+    expect([...granted].filter((p) => p.startsWith('core:webview:'))).toEqual([]);
+  });
+
+  it('does not compile the devtools feature in', () => {
+    // The permission alone is inert in release builds only because the
+    // `devtools` feature is off. If a future Cargo change enables it, the
+    // permission check above is the only thing left between an injected
+    // script and devtools over patient data - and it must not be bypassable
+    // through `core:default`.
+    const cargo = readFileSync(resolve(root, 'src-tauri/Cargo.toml'), 'utf8');
+    expect(cargo).not.toMatch(/\bdevtools\b/);
   });
 });

@@ -65,11 +65,12 @@ export function buildClinicContext(
     invoices: Invoice[];
     advancePayments: AdvancePayment[];
     accountAdjustments: AccountAdjustment[];
-    userPreferences?: { voice_read_clinical_detail?: boolean };
+    /** Owner/Super-Admin clinical opt-in; off keeps patient names out. */
+    allowClinicalDetail?: boolean;
   },
 ): ClinicContextSnapshot {
   const thirtyDaysAgo = new Date(Date.now() - 30 * 24 * 60 * 60 * 1000).toISOString().slice(0, 10);
-  const allowClinical = ctx.userPreferences?.voice_read_clinical_detail === true;
+  const allowClinical = ctx.allowClinicalDetail === true;
 
   const clinicCases = (ctx.cases || []).filter((c) => c.lab_id === clinic.id);
   const clinicInvoices = (ctx.invoices || []).filter((i) => i.lab_id === clinic.id);
@@ -118,9 +119,10 @@ export function buildClinicContext(
     })
     .slice(0, 10);
 
-  // Patient names (available to AI, redacted from TTS)
+  // Patient names (available to AI, redacted from TTS). Capped: the prompt is
+  // a hint, not a directory, and an uncapped list grows with the clinic.
   const patientNames: string[] = allowClinical
-    ? [...new Set(clinicCases.map((c) => c.patient_name).filter((n): n is string => Boolean(n)))]
+    ? [...new Set(clinicCases.map((c) => c.patient_name).filter((n): n is string => Boolean(n)))].slice(0, 8)
     : [];
 
   // QC items — read from QC inspections if available

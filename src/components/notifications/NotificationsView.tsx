@@ -3,7 +3,7 @@ import { useApp } from '../../context/AppContext';
 import { can, deniedTooltip } from '../../services/permissions';
 import { AppNotification } from '../../types';
 import { GlassSelect } from '../common/ui/GlassSelect';
-import { 
+import {
   Bell, 
   AlertTriangle, 
   DollarSign, 
@@ -22,6 +22,12 @@ import {
   CheckCircle2,
   X
 } from 'lucide-react';
+
+/** Alerts that belong to the billing inbox: an unpaid invoice AND its
+ *  escalation. The escalation used to fall out of every tab but All/Unread
+ *  exactly when it was most urgent (08-018). */
+export const isBillingAlert = (type: AppNotification['type']): boolean =>
+  type === 'unpaid_invoice' || type === 'escalation';
 
 export const NotificationsView: React.FC = () => {
   const { 
@@ -70,7 +76,7 @@ export const NotificationsView: React.FC = () => {
         if (isArchived) return false;
         if (activeTab === 'unread' && isRead) return false;
         if (activeTab === 'overdue' && n.type !== 'overdue_case') return false;
-        if (activeTab === 'billing' && n.type !== 'unpaid_invoice') return false;
+        if (activeTab === 'billing' && !isBillingAlert(n.type)) return false;
         if (activeTab === 'status' && n.type !== 'status_change') return false;
       }
 
@@ -94,7 +100,7 @@ export const NotificationsView: React.FC = () => {
       all: active.length,
       unread: active.filter(n => !n.is_read && !n.read).length,
       overdue: active.filter(n => n.type === 'overdue_case').length,
-      billing: active.filter(n => n.type === 'unpaid_invoice').length,
+      billing: active.filter(n => isBillingAlert(n.type)).length,
       status: active.filter(n => n.type === 'status_change').length,
       archived: notifications.filter(n => n.is_archived).length,
     };

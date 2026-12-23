@@ -1,5 +1,6 @@
 import React, { useEffect, useRef, useState } from 'react';
 import { CalendarDays, ChevronDown, ChevronLeft, ChevronRight } from 'lucide-react';
+import { useToday } from './useToday';
 
 /**
  * Enhanced MONTH picker — the month-grained sibling of `DatePickerSingle`.
@@ -17,11 +18,6 @@ const MONTHS = [
   'July', 'August', 'September', 'October', 'November', 'December',
 ];
 const SHORT = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
-
-const currentMonth = (): string => {
-  const now = new Date();
-  return `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}`;
-};
 
 const shiftMonth = (month: string, delta: number): string => {
   const [y, m] = month.split('-').map(Number);
@@ -52,6 +48,8 @@ export const MonthPicker: React.FC<MonthPickerProps> = ({ label, value, onChange
   const [open, setOpen] = useState(false);
   const containerRef = useRef<HTMLDivElement>(null);
   const [viewYear, setViewYear] = useState(() => Number(value.slice(0, 4)) || new Date().getFullYear());
+  /* The "This month / Last month" chips must roll over at midnight too. */
+  const thisMonth = useToday().slice(0, 7);
 
   /* Anchor the visible year to the stored month each time it opens, so the grid
      never comes back on a year nobody was looking at. */
@@ -108,8 +106,8 @@ export const MonthPicker: React.FC<MonthPickerProps> = ({ label, value, onChange
         >
           <div className="flex flex-wrap gap-1">
             {[
-              { label: 'This month', month: currentMonth() },
-              { label: 'Last month', month: shiftMonth(currentMonth(), -1) },
+              { label: 'This month', month: thisMonth },
+              { label: 'Last month', month: shiftMonth(thisMonth, -1) },
             ].map((quick) => (
               <button
                 key={quick.label}

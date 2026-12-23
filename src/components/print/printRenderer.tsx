@@ -1,4 +1,5 @@
 import {
+  formatPKR,
   invoiceBalanceDue,
   partlyPaidAmount,
   roundMoney,
@@ -22,88 +23,13 @@ import {
   STATEMENT_DETAIL_OMIT,
 } from '../../services/ledgerCaseDetail';
 import type { InvoiceAccountPosition } from '../../services/invoiceAccount';
-import { ACCOUNT_BALANCE_ROWS, applyAccountDetail } from '../../services/printSections';
+import { ACCOUNT_BALANCE_ROWS } from '../../services/printSections';
 import { invoiceEntryDate } from '../../services/invoiceOrder';
 import { PRINT_MARGIN_MM } from '../../services/statementPagination';
+import type { DocumentKind } from './printSections';
 
-export type DocumentKind = 'job_slip' | 'invoice' | 'receipt' | 'statement';
-
-export interface PrintSectionDef {
-  id: string;
-  label: string;
-  hint: string;
-}
-
-export const PRINT_SECTIONS: Record<DocumentKind, PrintSectionDef[]> = {
-  job_slip: [
-    { id: 'brand', label: 'Lab letterhead', hint: 'Name, tagline, contact details' },
-    { id: 'docTitle', label: 'Document title', hint: 'DENTAL LAB JOB SLIP' },
-    { id: 'clinicDoctor', label: 'Clinic & doctor block', hint: 'Referred by' },
-    { id: 'patient', label: 'Patient details', hint: 'Name / ID' },
-    { id: 'caseMeta', label: 'Case meta', hint: 'Case #, priority, delivery date' },
-    { id: 'teeth', label: 'FDI teeth & prep table', hint: 'Per-unit charting' },
-    { id: 'odontogram', label: 'Printable odontogram', hint: 'Arch chart with case units marked' },
-    { id: 'shade', label: 'Shade & material summary', hint: 'Global shade / material' },
-    { id: 'instructions', label: 'Doctor instructions', hint: 'Special notes' },
-    { id: 'signature', label: 'Signature lines', hint: 'Technician & QC' },
-    { id: 'footer', label: 'Page footer', hint: 'Contact line' },
-  ],
-  invoice: [
-    { id: 'brand', label: 'Lab letterhead', hint: 'Name, tagline, contact details' },
-    { id: 'docTitle', label: 'Document title', hint: 'INVOICE' },
-    { id: 'billTo', label: 'Bill-to block', hint: 'Clinic, doctor, patient' },
-    { id: 'invoiceMeta', label: 'Invoice meta', hint: 'Invoice #, issue & due date' },
-    { id: 'lineItems', label: 'Line items', hint: 'Case units & pricing' },
-    { id: 'totals', label: 'Totals & balance', hint: 'Amount, paid, balance' },
-    { id: 'openingBalance', label: 'Opening balance', hint: 'Brought forward incl. advance held (b/f)' },
-    { id: 'invoiceAmount', label: 'This invoice amount', hint: 'Amount billed on this invoice' },
-    { id: 'cashPaid', label: 'Paid (cash / bank)', hint: 'Cash, bank & cheque received' },
-    { id: 'advanceReceived', label: 'Advance received', hint: 'Advance deposits banked in the period' },
-    { id: 'adjustments', label: 'Adjustments', hint: 'Credit notes minus debit notes' },
-    { id: 'netMovement', label: 'Net movement', hint: 'The period movement, before closing' },
-    { id: 'closingBalance', label: 'Closing balance', hint: 'Carried forward (c/f)' },
-    { id: 'paymentHistory', label: 'Payment history', hint: 'Recorded payments (hidden when none)' },
-    { id: 'bank', label: 'Bank payment details', hint: 'From Settings > Branding' },
-    { id: 'terms', label: 'Payment terms note', hint: 'Due-on-receipt note' },
-    { id: 'signature', label: 'Authorized signature', hint: 'Signatory line' },
-    { id: 'footer', label: 'Page footer', hint: 'Contact line' },
-  ],
-  receipt: [
-    { id: 'brand', label: 'Lab letterhead', hint: 'Name, tagline, contact details' },
-    { id: 'docTitle', label: 'Document title', hint: 'PAYMENT RECEIPT' },
-    { id: 'receivedFrom', label: 'Received-from block', hint: 'Clinic, doctor, patient' },
-    { id: 'paymentDetails', label: 'Payment details', hint: 'Amount, method, reference' },
-    { id: 'appliesTo', label: 'Applies-to summary', hint: 'Invoice & case, balance after' },
-    { id: 'signature', label: 'Received-by signature', hint: 'Signatory line' },
-    { id: 'footer', label: 'Page footer', hint: 'Contact line' },
-  ],
-  statement: [
-    { id: 'brand', label: 'Lab letterhead', hint: 'Name, tagline, contact details' },
-    { id: 'docTitle', label: 'Document title', hint: 'ACCOUNT STATEMENT' },
-    { id: 'statementFor', label: 'Statement-for block', hint: 'Clinic identity' },
-    { id: 'period', label: 'Statement period', hint: 'Date range' },
-    { id: 'invoiceTable', label: 'Invoice ledger table', hint: 'Invoices + the case each bills' },
-    { id: 'openingBalance', label: 'Opening balance', hint: 'Brought forward incl. advance held (b/f)' },
-    { id: 'invoiceAmount', label: 'This period’s invoices', hint: 'Invoices raised in the period' },
-    { id: 'cashPaid', label: 'Paid (cash / bank)', hint: 'Cash, bank & cheque received in the period' },
-    { id: 'advanceReceived', label: 'Advance received', hint: 'Advance deposits banked in the period' },
-    { id: 'adjustments', label: 'Adjustments', hint: 'Credit notes minus debit notes' },
-    { id: 'netMovement', label: 'Net movement', hint: 'The period movement, before closing' },
-    { id: 'closingBalance', label: 'Closing balance', hint: 'Carried forward (c/f)' },
-    { id: 'bank', label: 'Bank payment details', hint: 'Closing page · edited on the print screen' },
-    { id: 'footer', label: 'Page footer', hint: 'Contact line' },
-  ],
-};
-
-export const DEFAULT_ENABLED: Record<DocumentKind, string[]> = {
-  job_slip: PRINT_SECTIONS.job_slip.map((s) => s.id),
-  /* An invoice is a BILL: what this job cost, what was paid, what is left,
-     plus the balance brought forward. The full account block belongs to the
-     statement, which keeps every row. */
-  invoice: applyAccountDetail(PRINT_SECTIONS.invoice.map((s) => s.id), 'standard'),
-  receipt: PRINT_SECTIONS.receipt.map((s) => s.id),
-  statement: PRINT_SECTIONS.statement.map((s) => s.id),
-};
+export { PRINT_SECTIONS, DEFAULT_ENABLED } from './printSections';
+export type { DocumentKind, PrintSectionDef } from './printSections';
 
 const on = (sections: string[], id: string) => sections.includes(id);
 /* The account summary block is printed one row at a time. The single
@@ -111,7 +37,12 @@ const on = (sections: string[], id: string) => sections.includes(id);
    expanded onto the four rows on read (services/printSettings). */
 export const anyAccountBalanceRow = (sections: string[]): boolean =>
   ACCOUNT_BALANCE_ROWS.some((id) => sections.includes(id));
-const money = (n: number) => `PKR ${(n || 0).toLocaleString()}`;
+/* ONE money formatter for screen, HTML print and PDF. A bare
+   `toLocaleString()` used the runtime locale, so a de-DE Windows printed
+   `PKR 15.000` where the screen said `PKR 15,000` - a 1000x misread. */
+const money = (n: number) => formatPKR(n);
+/** The print surfaces' money formatter - exported so the locale contract is testable. */
+export const formatPrintMoney = (n: number) => money(n);
 /* Ledger sign convention: positive is a receivable (Dr), negative is money we
    hold on the clinic's behalf (Cr). The suffix is what stops an opening credit
    from reading as an amount the clinic still owes. */
@@ -1010,8 +941,8 @@ export const PrintDocument: React.FC<PrintDocumentProps> = ({
                   {/* `Sr` numbers the run, not the sheet: the serial comes from
                       the whole selection so page 2 continues 21, 22, … rather
                       than restarting at 1 on every continued sheet. */}
-                  {['Sr', 'Date', 'Invoice #', 'Case', 'Price', 'Units', 'Total', 'Paid'].map((h) => (
-                    <th key={h} className={h === 'Paid' || h === 'Sr' ? 'border border-slate-400 bg-slate-100 px-2 py-0.5 text-center font-bold' : 'border border-slate-400 bg-slate-100 px-2 py-0.5 text-left font-bold'} style={{ backgroundColor: '#f1f5f9', color: '#0f172a' }}>{h}</th>
+                  {['Sr', 'Date', 'Invoice #', 'Case', 'Price', 'Units', 'Total', 'Status'].map((h) => (
+                    <th key={h} className={h === 'Status' || h === 'Sr' ? 'border border-slate-400 bg-slate-100 px-2 py-0.5 text-center font-bold' : 'border border-slate-400 bg-slate-100 px-2 py-0.5 text-left font-bold'} style={{ backgroundColor: '#f1f5f9', color: '#0f172a' }}>{h}</th>
                   ))}
                 </tr>
               </thead>
@@ -1037,13 +968,15 @@ export const PrintDocument: React.FC<PrintDocumentProps> = ({
                     ? caseDetailInlineText(linkedCase, { omit: STATEMENT_DETAIL_OMIT })
                     : '';
                   const received = linkedCase ? formatReceivedDate(linkedCase) : '';
-                  /* Per-unit base price and the unit count behind this invoice. */
+                  /* Per-unit price and the unit count behind this invoice.
+                     Priced from the INVOICE, not the case: the case carries the
+                     gross price, while Total below is the net invoice amount, so
+                     a discounted invoice printed Price × Units ≠ Total. One
+                     source for both cells keeps the statement reconcilable. */
                   const units = linkedCase
                     ? linkedCase.units_count || (linkedCase.selected_teeth?.length || 0) || 1
                     : 1;
-                  const pricePerUnit = linkedCase && units > 0
-                    ? linkedCase.price / units
-                    : inv.final_amount;
+                  const pricePerUnit = units > 0 ? inv.final_amount / units : inv.final_amount;
                   const serial = serialByInvoiceId.get(inv.id) ?? statementInvoices.indexOf(inv) + 1;
                   const settlement = invoiceStatus(invoiceBalanceDue(inv), inv.amount_paid);
                   /* What a partly paid invoice still has to receive. It prints
@@ -1129,8 +1062,10 @@ export const PrintDocument: React.FC<PrintDocumentProps> = ({
                     </td>
                     {/* Status is coloured on the preview the same way the
                         screen reads it: paid green, part paid amber, unpaid
-                        rose — so a glance down the Paid column finds the open
-                        rows without reading every word. */}
+                        rose — so a glance down the Status column finds the open
+                        rows without reading every word. It prints the
+                        settlement WORD, not money; the column used to be
+                        labelled "Paid", which read as a received figure. */}
                     <td className="border border-slate-400 px-2 py-0.5 align-top">
                       <span className={settlement.className}>{settlement.label}</span>
                     </td>

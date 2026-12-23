@@ -15,13 +15,19 @@ import type { PaymentPatch } from '../../context/hooks/useTransactionCommands';
  * reference are all editable because all four are things an operator mistypes:
  * the wrong cash figure, cash recorded for a bank transfer, today's date for
  * last week's cheque, a reference read off the wrong slip.
+ *
+ * The Clinic Credit Wallet is deliberately NOT a channel here (ML-01 /
+ * BILL-01): applying held advance credit is `applyAdvanceCreditV2`, which
+ * deducts the wallet FIFO and posts the 0/0 memo. Offered as a receipt channel
+ * it marked the invoice paid without spending any credit (and journaled cash
+ * that was never received), so the same credit could be spent twice. An
+ * existing advance allocation is shown read-only instead.
  */
 
 const METHODS: { value: PaymentMethod; label: string }[] = [
   { value: 'cash', label: 'Cash in Hand' },
   { value: 'bank', label: 'Bank Transfer / Online / IBFT' },
   { value: 'cheque', label: 'Cheque / Demand Draft' },
-  { value: 'advance', label: 'Clinic Credit Wallet' },
 ];
 
 export interface EditPaymentModalProps {
@@ -77,6 +83,12 @@ export const EditPaymentModal: React.FC<EditPaymentModalProps> = ({
 
   if (!isOpen || !payment) return null;
 
+  /* An advance allocation is not a cash receipt: its channel is the wallet,
+     and the wallet is spent from the invoice drawer, not by re-labelling a
+     voucher here. Shown read-only so the document still says what it is. */
+  const isAdvanceAllocation =
+    payment.payment_method === 'advance' || payment.payment_type === 'advance_allocation';
+
   const save = () => {
     const parsed = Number(amount);
     if (!Number.isFinite(parsed) || parsed <= 0) {
@@ -94,6 +106,16 @@ export const EditPaymentModal: React.FC<EditPaymentModalProps> = ({
     if (totalAllocated > parsed + 0.001) {
       setError(
         `Allocated ${formatPKR(totalAllocated)} is more than the ${formatPKR(parsed)} received. Reduce the allocations first.`,
+      );
+      return;
+    }
+    /* A receipt is the sum of what it pays. The command re-applies only the
+       allocation rows, so an amount larger than their total was silently
+       discarded: the operator "saved" 12,000 and the voucher stayed at 10,000
+       (BILL-09). Refuse the mismatch instead of losing the difference. */
+    if (parsedAllocs.length > 0 && Math.abs(totalAllocated - parsed) > 0.001) {
+      setError(
+        `Allocated ${formatPKR(totalAllocated)} does not match the ${formatPKR(parsed)} received. Adjust an allocation to the full amount, or record the difference as an advance deposit from the payment recorder.`,
       );
       return;
     }
@@ -195,13 +217,23 @@ export const EditPaymentModal: React.FC<EditPaymentModalProps> = ({
             <label htmlFor="edit-pay-method" className="block text-xs font-semibold text-slate-700 mb-1">
               Payment Channel *
             </label>
-            <GlassSelect
-              value={method}
-              onChange={(v) => setMethod(v as PaymentMethod)}
-              ariaLabel="Payment channel"
-              className="w-full px-3 py-2 text-sm"
-              options={METHODS.map((m) => ({ value: m.value, label: m.label }))}
-            />
+            {isAdvanceAllocation ? (
+              <div className="w-full px-3 py-2 border border-slate-200 rounded-lg bg-slate-50">
+                <span className="text-sm font-semibold text-slate-800">Clinic Credit Wallet</span>
+                <p className="text-[11px] text-slate-500 mt-0.5">
+                  This voucher is an advance allocation. Held credit is applied from the invoice
+                  drawer, so the channel cannot be changed here.
+                </p>
+              </div>
+            ) : (
+              <GlassSelect
+                value={method}
+                onChange={(v) => setMethod(v as PaymentMethod)}
+                ariaLabel="Payment channel"
+                className="w-full px-3 py-2 text-sm"
+                options={METHODS.map((m) => ({ value: m.value, label: m.label }))}
+              />
+            )}
           </div>
 
           <div className="sm:col-span-2">

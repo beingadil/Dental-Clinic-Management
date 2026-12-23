@@ -3,7 +3,7 @@ import { Invoice, AdvancePayment, AccountAdjustment, JournalEntry, AuditEvent, R
 import { INITIAL_NOTIFICATIONS } from '../../data/initialData';
 import {
   reconciliationRepo, invoicesRepo, advancePaymentsRepo, adjustmentsRepo,
-  journalRepo, vouchersRepo, auditRepo, notificationsRepo,
+  journalRepo, vouchersRepo, notificationsRepo,
 } from '../../db/repos';
 import { dbMirror, dbRows } from './domainState';
 import { normaliseAdjustmentNumbers } from '../../services/ledgerDomain';
@@ -58,10 +58,12 @@ export function useBillingDomain() {
     if (dbMirror['journalEntries']) return dbMirror['journalEntries'] as JournalEntry[];
     return dbRows('journalEntries', () => journalRepo.all() as JournalEntry[]) || [];
   });
-  const [auditEvents, setAuditEvents] = useState<AuditEvent[]>(() => {
-    if (dbMirror['auditEvents']) return dbMirror['auditEvents'] as AuditEvent[];
-    return dbRows('auditEvents', () => auditRepo.all() as AuditEvent[]) || [];
-  });
+  // Audit history loads after first paint (AppContext deferred hydration): it
+  // carries the heavy before/after JSON snapshots and is not needed for the
+  // first screen.
+  const [auditEvents, setAuditEvents] = useState<AuditEvent[]>(
+    () => (dbMirror['auditEvents'] as AuditEvent[]) || [],
+  );
   const [reconciliationItems, setReconciliationItems] = useState<ReconciliationItem[]>(() => dbRows('reconciliationItems', () => reconciliationRepo.all() as ReconciliationItem[]));
 
   return {

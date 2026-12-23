@@ -74,5 +74,10 @@ export async function seedDatabase(): Promise<void> {
 
   // --- document number sequences ---
   ensureSequenceTable();
-  appMetaRepo.set('seeded_at', new Date().toISOString());
+  // First boot only. Rewriting this every start bumped `app_meta`, which
+  // marked the database dirty and forced a full export + seal + save seconds
+  // after launch even when nothing had changed.
+  if (appMetaRepo.get('seeded_at') === undefined) {
+    appMetaRepo.set('seeded_at', new Date().toISOString());
+  }
 }

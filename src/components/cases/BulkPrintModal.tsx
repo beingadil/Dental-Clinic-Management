@@ -9,8 +9,8 @@ import { JobSlipCard } from '../print/JobSlipCard';
 import { chunkSlipsForA4 } from '../../lib/slipPagination';
 import { SavePdfButton } from '../print/SavePdfButton';
 import {
-  SLIP_PRINT_BODY_CLASS,
-  SLIP_PRINT_ROOT_CLASS,
+  enterSlipPrintMode,
+  withSlipPrintMode,
   PRINT_CONTAINER_SELECTOR,
   BATCH_STANDALONE_CSS,
   buildStandaloneHtml,
@@ -90,6 +90,8 @@ export const BulkPrintModal: React.FC<BulkPrintModalProps> = ({
   const [zoom, setZoom] = useState<'fit' | 0.75 | 1>('fit');
   const sheetWrapRef = useSheetFit(zoom);
   const rootRef = useRef<HTMLDivElement>(null);
+  /** The A4 6-up slips are the surface the slip print pipeline owns. */
+  const isSlipSheet = printType === 'slips' && slipStyle === 'compact';
 
   /** Announce a completed save for a few seconds, then clear it. */
   const announceSaved = (count: number) => {
@@ -163,19 +165,11 @@ export const BulkPrintModal: React.FC<BulkPrintModalProps> = ({
    * break-after: page, and the @page A4 margin-0 rule wins.
    */
   const doSlipPrint = () => {
-    const body = document.body;
     const root = rootRef.current;
     if (!root) return;
-    body.classList.add(SLIP_PRINT_BODY_CLASS);
-    root.classList.add(SLIP_PRINT_ROOT_CLASS);
-    root.classList.remove('print-area', 'printable-area');
-    void printCurrentDocument();
-    // Restore after the print dialog/PDF sink consumes the layout.
-    setTimeout(() => {
-      body.classList.remove(SLIP_PRINT_BODY_CLASS);
-      root.classList.remove(SLIP_PRINT_ROOT_CLASS);
-      root.classList.add('print-area', 'printable-area');
-    }, 500);
+    /* holdMs: the browser dialog/PDF sink consumes the layout after the call
+       returns, so the classes must outlive printCurrentDocument(). */
+    void withSlipPrintMode(root, () => printCurrentDocument(), { holdMs: 500 });
   };
 
   /**
@@ -279,6 +273,9 @@ export const BulkPrintModal: React.FC<BulkPrintModalProps> = ({
               <SavePdfButton
                 suggestedName={`${printType === 'slips' ? 'Job-Slip-Sheets' : 'Case-Invoices'}_${getTodayStr()}.pdf`}
                 className="px-4 py-2 bg-white border border-slate-300 hover:bg-slate-50 text-slate-700 font-bold text-xs rounded-xl shadow-sm flex items-center gap-2 transition-all cursor-pointer"
+                captureSetup={isSlipSheet ? () => enterSlipPrintMode(rootRef.current) : undefined}
+                marginMm={isSlipSheet ? 0 : undefined}
+                paper={isSlipSheet ? 'a4' : undefined}
               />
               <button
                 type="button"

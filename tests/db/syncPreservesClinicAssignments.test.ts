@@ -14,7 +14,7 @@ import { describe, it, expect, vi } from 'vitest';
 import initSqlJs from 'sql.js';
 import { SqliteEngine } from '../../src/db/engine';
 import { setDatabase } from '../../src/db/core';
-import { syncCollectionsToDb, getLastSyncError, type SyncCollections } from '../../src/db/syncCore';
+import { syncCollectionsToDb, type SyncCollections } from '../../src/db/syncCore';
 import { labsRepo, personsRepo } from '../../src/db/repos';
 
 const emptyCollections = (labs: any[]): SyncCollections =>
@@ -74,7 +74,6 @@ describe('syncCore keeps partner assignments', () => {
     // The mirror was hydrated before the assignment was saved: it has neither
     // column, which is exactly the state that used to wipe them.
     flushSync(emptyCollections([{ id: 'lab-1', name: 'Clinic One', created_at: '2026-11-01' }]));
-    expect(getLastSyncError()).toBeNull();
 
     const lab = labsRepo.byId('lab-1');
     expect(lab.person_id).toBe('per-1');

@@ -2,7 +2,7 @@ import { describe, it, expect, vi } from 'vitest';
 import initSqlJs from 'sql.js';
 import { SqliteEngine } from '../../src/db/engine';
 import { setDatabase } from '../../src/db/core';
-import { syncCollectionsToDb, getLastSyncError, type SyncCollections } from '../../src/db/syncCore';
+import { syncCollectionsToDb, type SyncCollections } from '../../src/db/syncCore';
 
 /**
  * Reversal is GONE, and the migration that removes it does two jobs:
@@ -225,7 +225,6 @@ describe('a synced voucher survives the post-migration rebuild', () => {
     vi.advanceTimersByTime(150);
     vi.useRealTimers();
 
-    expect(getLastSyncError()).toBeNull();
     const pay = eng.get<any>(`SELECT amount, payment_method, status FROM payments WHERE id = 'pay-1'`);
     expect(pay).toBeTruthy();
     expect(pay.amount).toBe(1000);
@@ -245,7 +244,6 @@ describe('a synced voucher survives the post-migration rebuild', () => {
       syncCollectionsToDb(collections());
       vi.advanceTimersByTime(150);
       vi.useRealTimers();
-      expect(getLastSyncError(), `pass ${pass}`).toBeNull();
       const pay = eng.get<any>(`SELECT amount, payment_method, receipt_number FROM payments WHERE id = 'pay-1'`);
       expect(pay?.amount, `pass ${pass}`).toBe(1000);
       expect(pay?.payment_method, `pass ${pass}`).toBe('cheque');

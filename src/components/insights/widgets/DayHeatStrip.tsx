@@ -7,8 +7,13 @@ interface Props {
 
 export const DayHeatStrip: React.FC<Props> = ({ heat }) => {
   const [active, setActive] = useState<number | null>(null);
-  const max = Math.max(1, ...heat.days.map((day) => day.count));
-  const peak = heat.days.reduce((best, day) => (day.count > best.count ? day : best), heat.days[0]);
+  /* A real maximum: 0 when nothing was received. `Math.max(1, ...)` used to
+     make the empty period look like a chart with activity - the reduce then
+     crowned Sunday as "Peak" and every zero day drew a 6px stub. */
+  const max = Math.max(0, ...heat.days.map((day) => day.count));
+  const peak = max > 0
+    ? heat.days.reduce((best, day) => (day.count > best.count ? day : best), heat.days[0])
+    : null;
   const focus = active !== null ? heat.days[active] : null;
 
   return (
@@ -17,9 +22,11 @@ export const DayHeatStrip: React.FC<Props> = ({ heat }) => {
         <span className="inline-flex items-center rounded-full bg-ds-surface/70 px-2 py-1 text-[9px] font-bold uppercase tracking-[0.1em] text-ink-muted">
           {heat.total} case{heat.total === 1 ? '' : 's'}
         </span>
-        <span className="text-[9px] font-semibold text-ink-muted">
-          Peak <span className="font-bold text-ds-ink">{peak?.label ?? '—'}</span>
-        </span>
+        {peak && (
+          <span className="text-[9px] font-semibold text-ink-muted">
+            Peak <span className="font-bold text-ds-ink">{peak.label}</span>
+          </span>
+        )}
       </div>
 
       <div
@@ -28,8 +35,11 @@ export const DayHeatStrip: React.FC<Props> = ({ heat }) => {
         aria-label={heat.days.map((day) => `${day.label} ${day.count}`).join(', ')}
       >
         {heat.days.map((day) => {
-          const height = Math.max(6, Math.round((day.count / max) * 84));
-          const isPeak = day.dow === peak?.dow && max > 0;
+          // No intake, no bar: a floor of 6px drew activity on silent days.
+          const height = day.count === 0 || max === 0
+            ? 0
+            : Math.max(6, Math.round((day.count / max) * 84));
+          const isPeak = peak !== null && day.dow === peak.dow;
           const isActive = active === day.dow;
           return (
             <div
@@ -64,7 +74,11 @@ export const DayHeatStrip: React.FC<Props> = ({ heat }) => {
 
       <div className="mt-3 flex items-center justify-between gap-2 border-t border-ds-line/35 pt-2.5">
         <span className="text-[9.5px] font-semibold text-ink-muted">
-          {focus ? `${focus.label} · ${focus.count} received` : 'Cases received this period'}
+          {focus
+            ? `${focus.label} · ${focus.count} received`
+            : heat.total === 0
+              ? 'No cases received in this period'
+              : 'Cases received this period'}
         </span>
         <span className="font-mono text-[10px] font-bold text-ds-ink">{heat.total}</span>
       </div>

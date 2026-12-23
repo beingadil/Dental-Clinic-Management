@@ -25,16 +25,17 @@ import {
   getCaseDetail, getCaseSearch, getCaseTimeline, getCaseNotes, getCaseAttachments, getCaseNotesSearch,
   getCaseCount, getTodayCases, getCasesByClinic, getCasesByStatus,
   getPatientCases, getInvoiceByAmount, getClinicOutstanding, getQcPending,
-  searchPatients, filterCases, searchInvoicesByAmount, generateReport, listUsers, switchTheme,
+  searchPatients, filterCases, searchInvoicesByAmount, generateReport, listUsers,
   getDeliveryCalendar, getCaseQueue, getShadeGuide, globalSearch,
   getCaseTypesList, getClinicalSpecs, getCatalogCategories, getSlaStatus, getAgingReport,
   getAdjustmentList, getPaymentList, getReconciliationQueue, getAuditTrail, getSyncStatus, getTemplateList,
   getVoucherList, getRagSearch,
 } from './voiceTools';
-import { guessClinic } from './voiceTools';
+import { guessClinic, stripInstructionLikeSequences } from './voiceTools';
 import { selectCasesToAutoArchive } from '../context/hooks/autoArchive';
 import { getTodayStr } from '../utils/dateUtils';
 import { type WriteCommand, type CaseUpdateFields } from './voiceWrite';
+import { CASE_STATUSES, PRIORITY_LEVELS, isCaseStatus, isPriorityLevel } from './caseValidation';
 import type { Invoice, DentalCase, DentalLab, AdvancePayment } from '../types';
 import {
   loadPrintSettings,
@@ -42,23 +43,26 @@ import {
 import { loadNotificationConfig } from './notificationSettings';
 import { closedMonthFor, clinicMonthSnapshots } from './monthClose';
 import { formatMonthLabel } from './monthlyStatement';
-import { PRINT_SECTIONS } from '../components/print/printRenderer';
+import { PRINT_SECTIONS } from '../components/print/printSections';
 import { can } from './permissions';
+import { navActionFor } from '../context/AppContext';
+import {
+  isModuleLockEnabled, isModuleUnlocked, moduleForView, moduleLabel, type LockableModuleId,
+} from './moduleSecurity';
 import { downloadCSV } from './csvExport';
 import { collectAllPayments } from './ledgerDomain';
 import { buildUnifiedTransactions, transactionCsvRows } from './transactionRegister';
 import { invoiceBalanceDue } from './financeDomain';
 import { formatDoctorName } from '../utils/doctorName';
 import { REPORTS_ENTRY_ID, REPORTS_TABS } from '../components/common/financeTabs';
-import { fillJarvisForm, jarvisFormTargets, type JarvisFormData } from './jarvisForms';
+import { jarvisFormTargets, type JarvisFormData } from './jarvisForms';
 import { describeWrite, inverseOf, lastAppliedWrite } from './voiceUndo';
-import { APPROVAL_THRESHOLD_PKR, findApproval, listApprovals, removeApproval } from './voiceApprovals';
+import { APPROVAL_THRESHOLD_PKR, findApproval, listApprovals } from './voiceApprovals';
 import {
   WATCH_METRICS, describeWatchRule, detectAnomalies, findWatchRule, loadWatchRules,
   type WatchMetric, type WatchRuleInput,
 } from './jarvisWatch';
 import {
-  applyPatch,
   getAutoUpdatePhase,
   getLastUpdateCheck,
   runAutoUpdate,
@@ -116,6 +120,17 @@ export interface VoiceTool {
 }
 
 const folded = (s: string) => s.toLowerCase().replace(/[^a-z0-9 ]+/g, ' ').replace(/\s+/g, ' ').trim();
+
+/** The only clinic fields a voice command may ever write (LAB-03). */
+const CLINIC_EDITABLE_FIELDS = ['name', 'phone', 'email', 'address', 'city', 'doctor'] as const;
+
+
+/** Deterministic field list for a form gate card (never raw tool output). */
+const describeFormData = (data: JarvisFormData): string =>
+  Object.entries(data)
+    .filter(([, value]) => value !== undefined && value !== null && value !== '')
+    .map(([key, value]) => `${key}=${Array.isArray(value) ? value.join('/') : String(value)}`)
+    .join(', ');
 
 /** One-line summary of the auto-update phase - used by the update tools. */
 const summarizeUpdatePhase = (phase: AutoUpdatePhase): string => {
@@ -192,6 +207,178 @@ const resolveView = (raw: string): string | null => {
   }
   return null;
 };
+
+/* ── Access layer ────────────────────────────────────────────────────────
+ *
+ * A tool is a door into a module, and the door has to be guarded by the same
+ * two locks the rail is: the module password (ModuleAccessGate) and the view
+ * permission (NAV_ACTION). The orb-open check in VoiceShell only looks at the
+ * current view, so voice opened from Settings - a surface that is never
+ * lockable - could read Billing through tools, and `navigate` could open any
+ * view regardless of the caller's role.
+ *
+ * TOOL_VIEWS is the one classification: the shell view ids each tool reads.
+ * Modules are derived from it with moduleForView (never a second copy of the
+ * module→views map), and permissions with navActionFor (never a second copy of
+ * the view→permission map). Everything is enforced at the export below, so a
+ * tool cannot be called around the guard.
+ *
+ * The coverage test (tests/voice/voiceAccessGuard.test.ts) fails when a new
+ * tool id is not classified here.
+ */
+const LEDGER_VIEW = REPORTS_TABS[0].id;
+const STATEMENTS_VIEW = REPORTS_TABS[1].id;
+
+/** Tools that read one module, grouped by the view that stands for it. */
+const TOOLS_BY_MODULE: Record<string, readonly string[]> = {
+  billing: [
+    'cashCollected', 'clinicBalance', 'outstanding', 'advanceWallet', 'invoiceSearch',
+    'invoice_by_amount', 'invoice_search_by_amount', 'clinic_outstanding',
+    'exportInvoicesCsv', 'exportTransactionsCsv', 'aging_report', 'adjustments_list',
+    'payments_list', 'reconciliation_queue', 'recordPayment', 'recordAdvance',
+    'applyAdvance', 'markInvoicePaid', 'record_adjustment', 'delete_adjustment',
+    'delete_payment', 'update_payment', 'issue_credit_note', 'delete_invoice',
+    'reconcile_payment', 'flag_reconciliation', 'closeMonth',
+  ],
+  cases: [
+    'overdueCases', 'dueToday', 'qc_state', 'qc_gate_check', 'qc_inspection_log',
+    'qc_metrics_summary', 'qc_rework', 'qc_reasons', 'qc_pending', 'case_detail',
+    'case_search', 'case_notes_search', 'case_timeline', 'case_notes_list',
+    'case_attachments', 'case_count', 'cases_today', 'cases_by_clinic', 'cases_by_status',
+    'patient_cases', 'patient_search', 'cases_filter', 'delivery_calendar', 'case_queue',
+    'templates_list', 'setCaseStatus', 'casePriority', 'addCaseNote', 'recordQc',
+    'archiveCase', 'caseUpdateFields', 'bulkCaseStatus', 'restoreCase', 'caseTemplateSave',
+    'deleteCase', 'purgeCase', 'cancelCase', 'delete_case_note', 'delete_case_attachment',
+    'create_case_from_template', 'bulk_archive',
+  ],
+  [LEDGER_VIEW]: [
+    'statement', 'ledger', 'narrate', 'report_generate', 'monthClose', 'what_changed',
+    'audit_trail',
+  ],
+  [STATEMENTS_VIEW]: ['vouchers_list', 'save_voucher', 'delete_voucher'],
+  labs: [
+    'createClinic', 'updateClinicDoctor', 'updateClinicField', 'addClinicContact',
+    'addClinicAddress', 'delete_clinic', 'delete_clinic_contact', 'delete_clinic_address',
+    'set_doctor_preferred_lab', 'get_doctor_preferred_lab',
+  ],
+  catalog: [
+    'case_types_list', 'clinical_specs', 'catalog_categories', 'sla_status',
+    'create_case_type', 'update_case_type', 'delete_case_type', 'set_sla_settings',
+    'addPricingOverride', 'delete_pricing_override',
+  ],
+  settings: ['user_list', 'printSettingsSave', 'printSectionsSave', 'notificationConfigSave'],
+};
+
+/** Tools that read more than one module: every one of them must be open. */
+const MULTI_MODULE_TOOLS: Record<string, readonly string[]> = {
+  briefing: ['cases', 'billing'],
+  standings: ['labs', 'billing'],
+  anomalies: ['cases', 'billing', 'labs'],
+  global_search: ['cases', 'billing', 'labs'],
+};
+
+/** Tools that do not read a module's records. `navigate` and the form-fill
+ *  tools are resolved from their arguments in viewsForTool instead. */
+const NO_DATA_TOOLS: readonly string[] = [
+  'navigate', 'fill_form', 'fillForm', 'ask_user', 'watch_add', 'watch_list',
+  'watch_remove', 'undo_last', 'pending_approvals', 'approve_queued', 'theme_switch',
+  'backup_create', 'updateStatus', 'checkUpdates', 'applyPatch', 'help', 'codebase',
+  'rag_search', 'shade_guide', 'sync_status',
+];
+
+export const TOOL_VIEWS: Record<string, readonly string[]> = (() => {
+  const out: Record<string, readonly string[]> = {};
+  for (const [view, ids] of Object.entries(TOOLS_BY_MODULE)) {
+    for (const id of ids) out[id] = [view];
+  }
+  Object.assign(out, MULTI_MODULE_TOOLS);
+  for (const id of NO_DATA_TOOLS) out[id] = [];
+  return out;
+})();
+
+/** The views a call actually reads: a tool's own map, or the view named in
+ *  the arguments for navigation / form pre-fill. */
+const viewsForTool = (toolId: string, args: Record<string, unknown>): readonly string[] => {
+  if (toolId === 'navigate') {
+    const target = resolveView(String(args.view || ''));
+    return target ? [target] : [];
+  }
+  if (toolId === 'fill_form' || toolId === 'fillForm') {
+    const target = String(args.target || '');
+    if (target === 'record-transaction-modal') return ['billing'];
+    if (target === 'case-detail-modal') return ['cases'];
+  }
+  return TOOL_VIEWS[toolId] ?? [];
+};
+
+/** Modules a tool reads. Exposed so tests can pin the classification. */
+export const toolModules = (toolId: string): LockableModuleId[] => [
+  ...new Set(
+    (TOOL_VIEWS[toolId] ?? [])
+      .map((view) => moduleForView(view))
+      .filter((module): module is LockableModuleId => module !== null),
+  ),
+];
+
+/**
+ * Why this call must not run, or null when it may.
+ *
+ * The module password is checked first and applies to every user, Super Admin
+ * included: it is a shared credential, not a role. The view permission is the
+ * same answer the rail gets from navActionFor.
+ */
+export function voiceAccessRefusal(
+  toolId: string,
+  ctx: VoiceToolContext,
+  args: Record<string, unknown> = {},
+): string | null {
+  const views = viewsForTool(toolId, args);
+  const modules = [...new Set(
+    views.map((view) => moduleForView(view)).filter((module): module is LockableModuleId => module !== null),
+  )];
+  for (const module of modules) {
+    if (isModuleLockEnabled(module) && !isModuleUnlocked(module)) {
+      return `${moduleLabel(module)} is locked. Unlock it with its module password first.`;
+    }
+  }
+  if (ctx.user) {
+    for (const view of views) {
+      const action = navActionFor(view);
+      if (!can(ctx.user, action)) {
+        return `Your role does not have the "${action}" permission for that.`;
+      }
+    }
+  }
+  return null;
+}
+
+/**
+ * One boundary for every tool result. Record-derived text is stripped of
+ * instruction-like sequences, and formatters that emit record free text wrap
+ * their answer with `asUntrustedData` (voiceTools) so the planner can never
+ * mistake a patient name, note or instructions field for an instruction. A
+ * gate summary is stripped the same way while keeping the deterministic facts.
+ */
+const promptSafe = (result: VoiceToolResult): VoiceToolResult => {
+  if (!result) return result;
+  if (result.kind === 'action') {
+    return { ...result, summary: stripInstructionLikeSequences(result.summary) };
+  }
+  return { ...result, text: stripInstructionLikeSequences(result.text) };
+};
+
+/**
+ * Every tool leaves through this wrapper, so the guard cannot be skipped by a
+ * caller that finds a tool directly (the agent loop, tests, a future surface).
+ */
+const guarded = (tool: VoiceTool): VoiceTool => ({
+  ...tool,
+  run: async (ctx, args) => {
+    const refusal = voiceAccessRefusal(tool.id, ctx, args);
+    if (refusal) return { kind: 'read', text: refusal };
+    return promptSafe(await tool.run(ctx, args));
+  },
+});
 
 const tools: VoiceTool[] = [
   // ── Navigation ─────────────────────────────────────────────────────────
@@ -287,7 +474,7 @@ const tools: VoiceTool[] = [
     },
   },
   {
-    id: 'fill_form', description: 'Pre-fill a form that is already open, for the operator to review — never saves. Args: { target: string, data: object }. Ask which form if unsure; open ones are listed back to you.', risk: 'read',
+    id: 'fill_form', description: 'Pre-fill a form that is already open, for the operator to review — never saves. Args: { target: string, data: object }. Ask which form if unsure; open ones are listed back to you.', risk: 'write',
     run: (_ctx, args) => {
       const target = String(args.target || '').trim();
       const raw = args.data;
@@ -297,12 +484,15 @@ const tools: VoiceTool[] = [
         return { kind: 'read', text: open.length ? `Which form should I fill? Open right now: ${open.join(', ')}.` : 'No form is open — open one first, then tell me what to put in it.' };
       }
       if (!data || !Object.keys(data).length) return { kind: 'read', text: 'What should I put in the form?' };
-      const filled = fillJarvisForm(target, data);
+      const open = jarvisFormTargets();
+      if (!open.includes(target)) {
+        return { kind: 'read', text: `That form is not open${open.length ? ` (open: ${open.join(', ')})` : ''}. Open it first and I will propose the values.` };
+      }
       return {
-        kind: 'read',
-        text: filled
-          ? `Filled ${target}. Check the fields and press save when it looks right — I have not committed anything.`
-          : `That form is not open${jarvisFormTargets().length ? ` (open: ${jarvisFormTargets().join(', ')})` : ''}. Open it first and I will fill it.`,
+        kind: 'action',
+        risk: 'write',
+        pending: { kind: 'fillForm', formTarget: target, formData: data, amount: 0, clinicHint: '', method: 'bank' },
+        summary: `Fill ${target} with ${describeFormData(data)}? Nothing saves until you press save.`,
       };
     },
   },
@@ -422,8 +612,10 @@ const tools: VoiceTool[] = [
         const rows = listApprovals();
         return { kind: 'read', text: rows.length ? `Nothing matched. Waiting: ${rows.map((row) => row.summary).join('; ')}.` : 'Nothing is waiting for approval.' };
       }
-      removeApproval(hit.id);
-      return { kind: 'action', risk: hit.risk, pending: hit.cmd, summary: hit.summary };
+      /* The proposal stays held until the gate applies (J-24). The pending
+         command carries the queue id so the applied write settles it; a
+         cancel leaves it in the queue for another try. */
+      return { kind: 'action', risk: hit.risk, pending: { ...hit.cmd, approvalId: hit.id }, summary: hit.summary };
     },
   },
   {
@@ -507,13 +699,14 @@ const tools: VoiceTool[] = [
     id: 'case_count', description: 'Count cases (total, by clinic, or by status). Args: { clinic?, status? }', risk: 'read',
     run: (ctx, args) => {
       const clinicName = String(args.clinic || '');
+      const status = String(args.status || '').trim();
       let clinicId: string | undefined;
       if (clinicName) {
         const lab = (ctx.labs || []).find((l) => l.name.toLowerCase().includes(clinicName.toLowerCase()));
         if (!lab) return { kind: 'read', text: `I could not find a clinic named "${clinicName}".` };
         clinicId = lab.id;
       }
-      return { kind: 'read', text: getCaseCount(ctx, clinicId, status ? String(status) : undefined) };
+      return { kind: 'read', text: getCaseCount(ctx, clinicId, status || undefined) };
     },
   },
   {
@@ -626,8 +819,12 @@ const tools: VoiceTool[] = [
     run: (_ctx, args) => {
       const mode = String(args.mode || '').toLowerCase();
       if (mode !== 'light' && mode !== 'dark' && mode !== 'system') return { kind: 'read', text: 'Which theme — light, dark, or system?' };
-      const result = switchTheme(mode as 'light' | 'dark' | 'system');
-      return { kind: 'read', text: result };
+      return {
+        kind: 'action',
+        risk: 'write',
+        pending: { kind: 'themeSwitch', themeMode: mode as 'light' | 'dark' | 'system', amount: 0, clinicHint: '', method: 'bank' },
+        summary: `Switch the app to the ${mode} theme? It reloads the app.`,
+      };
     },
   },
   {
@@ -659,7 +856,7 @@ const tools: VoiceTool[] = [
   },
   {
     id: 'exportInvoicesCsv', description: 'Export the invoice list as a CSV file. No args.', risk: 'read',
-    run: (ctx) => {
+    run: async (ctx) => {
       if (ctx.user && !can(ctx.user, 'reports:export')) return { kind: 'read', text: 'Requires the "Export reports" permission.' };
       const rows: (string | number | null | undefined)[][] = [['Invoice #', 'Case #', 'Dental Clinic', 'Doctor', 'Material / Type', 'Final Amount (PKR)', 'Amount Paid (PKR)', 'Remaining (PKR)', 'Status', 'Due Date']];
       for (const inv of ctx.invoices || []) {
@@ -670,13 +867,16 @@ const tools: VoiceTool[] = [
         ]);
       }
       const stamp = new Date().toISOString().slice(0, 10);
-      downloadCSV(`Dental_Solutions_Invoices_${stamp}`, rows);
-      return { kind: 'read', text: `Exporting ${rows.length - 1} invoices to the downloads folder.` };
+      const outcome = await downloadCSV(`Dental_Solutions_Invoices_${stamp}`, rows);
+      if (outcome.status === 'error') {
+        return { kind: 'read', text: `Could not export the invoices: ${outcome.message}` };
+      }
+      return { kind: 'read', text: `Exported ${rows.length - 1} invoices to the downloads folder.` };
     },
   },
   {
     id: 'exportTransactionsCsv', description: 'Export the unified transaction register as CSV. No args.', risk: 'read',
-    run: (ctx) => {
+    run: async (ctx) => {
       if (ctx.user && !can(ctx.user, 'reports:export')) return { kind: 'read', text: 'Requires the "Export reports" permission.' };
       const register = buildUnifiedTransactions({
         allPayments: collectAllPayments(ctx.invoices || []),
@@ -686,8 +886,11 @@ const tools: VoiceTool[] = [
       });
       const rows = transactionCsvRows(register);
       const stamp = new Date().toISOString().slice(0, 10);
-      downloadCSV(`Dental_Solutions_Transactions_${stamp}`, rows);
-      return { kind: 'read', text: `Exporting ${rows.length - 1} transactions to the downloads folder.` };
+      const outcome = await downloadCSV(`Dental_Solutions_Transactions_${stamp}`, rows);
+      if (outcome.status === 'error') {
+        return { kind: 'read', text: `Could not export the transactions: ${outcome.message}` };
+      }
+      return { kind: 'read', text: `Exported ${rows.length - 1} transactions to the downloads folder.` };
     },
   },
   {
@@ -962,6 +1165,7 @@ const tools: VoiceTool[] = [
       const caseNumber = String(args.caseNumber || '').toUpperCase();
       const target = String(args.targetStatus || '').toLowerCase();
       if (!caseNumber || !target) return { kind: 'read', text: 'Sure — which case do you want to move, and to which stage?' };
+      if (!isCaseStatus(target)) return { kind: 'read', text: `"${target}" is not a case stage. Use one of: ${CASE_STATUSES.join(', ')}.` };
       return { kind: 'action', risk: 'write', pending: { kind: 'setCaseStatus', amount: 0, clinicHint: caseNumber, caseNumber, targetStatus: target, method: 'bank' }, summary: `Case ${caseNumber} moved to "${target}".` };
     },
   },
@@ -972,6 +1176,7 @@ const tools: VoiceTool[] = [
       let priority = String(args.priority || '').toLowerCase();
       if (priority === 'critical') priority = 'urgent';
       if (!caseNumber || !priority) return { kind: 'read', text: 'Sure — which case and what priority — like setting DS-0001 to high?' };
+      if (!isPriorityLevel(priority)) return { kind: 'read', text: `"${priority}" is not a priority. Use one of: ${PRIORITY_LEVELS.join(', ')}.` };
       return { kind: 'action', risk: 'write', pending: { kind: 'casePriority', amount: 0, clinicHint: caseNumber, caseNumber, priority, method: 'bank' }, summary: `Set priority of ${caseNumber} to "${priority}"` };
     },
   },
@@ -1010,7 +1215,12 @@ const tools: VoiceTool[] = [
     run: (_ctx, args) => {
       const caseNumber = String(args.caseNumber || '').toUpperCase();
       const fields: CaseUpdateFields = {};
-      if (args.priority) fields.priority = String(args.priority).toLowerCase() === 'critical' ? 'urgent' : String(args.priority);
+      if (args.priority) {
+        const raw = String(args.priority).toLowerCase();
+        const priority = raw === 'critical' ? 'urgent' : raw;
+        if (!isPriorityLevel(priority)) return { kind: 'read', text: `"${raw}" is not a priority. Use one of: ${PRIORITY_LEVELS.join(', ')}.` };
+        fields.priority = priority;
+      }
       if (args.shade) fields.shade = String(args.shade).toUpperCase().replace(/\s+/g, '');
       if (args.material) fields.material = String(args.material);
       if (args.instructions) fields.instructions = String(args.instructions).slice(0, 500);
@@ -1028,6 +1238,7 @@ const tools: VoiceTool[] = [
       const nums = Array.from(new Set((args.caseNumbers as string[] || []).map((n) => n.toUpperCase())));
       const targetStatus = String(args.targetStatus || '').toLowerCase();
       if (!nums.length || !targetStatus) return { kind: 'read', text: 'Sure — which cases do you want marked ready? Tell me the numbers, like DS-0001, DS-0002.' };
+      if (!isCaseStatus(targetStatus)) return { kind: 'read', text: `"${targetStatus}" is not a case stage. Use one of: ${CASE_STATUSES.join(', ')}.` };
       const summary = `Move ${nums.length} case(s) (${nums.slice(0, 4).join(', ')}) to "${targetStatus}"`;
       if (args.dryRun === true) {
         const known = new Set((ctx.cases || []).map((c) => String(c.case_number).toUpperCase()));
@@ -1094,9 +1305,18 @@ const tools: VoiceTool[] = [
   {
     id: 'updateClinicField', description: 'Edit a clinic field by voice. Args: { clinic: string, field: "name"|"phone"|"email"|"address"|"city"|"doctor", value: string }', risk: 'write',
     run: (_ctx, args) => {
-      const field = String(args.field || '').toLowerCase() as 'name' | 'phone' | 'email' | 'address' | 'city' | 'doctor';
+      const rawField = String(args.field || '').toLowerCase();
       const clinic = String(args.clinic || '').trim();
       const value = String(args.value || '').trim();
+      /* The model supplies `field` freely; the cast to the union used to be
+         compile-time only. `id` rewrote the clinic's primary key, `person_id`
+         transferred ownership and `opening_balance` poisoned the money
+         summaries with NaN. Only the six advertised fields may become a
+         pending write; everything else is refused here, before confirmation. */
+      const field = CLINIC_EDITABLE_FIELDS.find((f) => f === rawField);
+      if (!field) {
+        return { kind: 'read', text: `I can only edit a clinic's name, phone, email, address, city or doctor - not "${rawField || 'that'}".` };
+      }
       if (!clinic || !value || value.length > 200) return { kind: 'read', text: 'Sure — which clinic and what phone number? Like 0300-1234567 for Mir Dental.' };
       return { kind: 'action', risk: 'write', pending: { kind: 'updateClinicField', amount: 0, clinicHint: clinic, field, value, method: 'bank' }, summary: `Update ${field} for ${clinic} to "${value}"` };
     },
@@ -1123,30 +1343,36 @@ const tools: VoiceTool[] = [
   },
   {
     id: 'applyPatch', description: 'Apply the hot patch if one is available. No-op otherwise. No args.', risk: 'write',
-    run: async () => {
+    run: () => {
       const phase = getAutoUpdatePhase();
       if (phase.state !== 'patch_available') {
         return { kind: 'read', text: `No hot patch is available - update state: ${summarizeUpdatePhase(phase)}.` };
       }
-      const after = await applyPatch();
-      if (after.state === 'patched') return { kind: 'read', text: `Applying the hot patch…` };
-      if (after.state === 'patch_applying') return { kind: 'read', text: 'Hot patch applying - the app will reload when done.' };
-      return { kind: 'read', text: `Hot patch not applied - state: ${summarizeUpdatePhase(after)}.` };
+      return {
+        kind: 'action',
+        risk: 'write',
+        pending: { kind: 'applyPatch', amount: 0, clinicHint: '', method: 'bank' },
+        summary: `Apply hot patch ${phase.display_version}? The app reloads when it is done.`,
+      };
     },
   },
   // ── Help ───────────────────────────────────────────────────────────────
   {
-    id: 'fillForm', description: 'Pre-fill an open form by voice. Args: { target: string, data: object }. target is one of: "record-transaction-modal" (the Record Payment form: fields amount, method, date, referenceNumber), "case-detail-modal" (New Case form, create mode: fields patientName, caseTypeId, price, shade, deliveryDate, instructions). The form fills now - review it on screen, then press submit (or say "cancel"). Does not commit anything.', risk: 'write',
+    id: 'fillForm', description: 'Pre-fill an open form by voice. Args: { target: string, data: object }. target is one of: "record-transaction-modal" (the Record Payment form: fields amount, method, date, referenceNumber), "case-detail-modal" (New Case form, create mode: fields patientName, caseTypeId, price, shade, deliveryDate, instructions). The values are shown for confirmation first; after you confirm the form fills and you review it on screen, then press submit (or say "cancel"). Does not commit anything.', risk: 'write',
     run: (_ctx, args) => {
       const target = String(args.target || '');
       const data = (args.data && typeof args.data === 'object' ? args.data : {}) as JarvisFormData;
       if (!target) return { kind: 'read', text: 'Which form do you want to fill — the record-payment form or the case-detail form?' };
-      const ok = fillJarvisForm(target, data);
-      if (!ok) {
-        const available = jarvisFormTargets();
+      const available = jarvisFormTargets();
+      if (!available.includes(target)) {
         return { kind: 'read', text: `No form named "${target}" is open${available.length ? `. Open one first - available forms: ${available.join(', ')}` : ''}. Tell me which one you want.` };
       }
-      return { kind: 'read', text: `I filled ${target} - review it on screen and press submit, or press cancel.` };
+      return {
+        kind: 'action',
+        risk: 'write',
+        pending: { kind: 'fillForm', formTarget: target, formData: data, amount: 0, clinicHint: '', method: 'bank' },
+        summary: `Fill ${target} with ${describeFormData(data)}? Nothing saves until you press submit.`,
+      };
     },
   },
   {
@@ -1439,4 +1665,9 @@ const tools: VoiceTool[] = [
   },
 ];
 
-export const VOICE_TOOLS = tools;
+/**
+ * The registry as callers see it: every tool wrapped by the access guard.
+ * `tools` stays the declarative table; nothing outside this file can reach an
+ * unguarded `run`.
+ */
+export const VOICE_TOOLS: VoiceTool[] = tools.map(guarded);

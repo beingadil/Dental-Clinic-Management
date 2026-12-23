@@ -1,3 +1,100 @@
+## [2.48.13] - 2026-12-23
+
+### Fixed
+- **Cleared notifications stay cleared**: read or cleared overdue/payment/escalation alerts are remembered in `app_meta`, so pruning old rows from history no longer lets the next sweep re-create them as new. The record is removed when the case is delivered/cancelled or the invoice is paid/voided.
+
+## [2.48.12] - 2026-12-23
+
+### Fixed
+- **Notification retention**: the read/archived notification cap now runs after the sync applies its rows, so a sync can no longer re-insert the rows the cap removed. Covered by `tests/db/notificationRetention.test.ts`.
+
+## [2.48.11] - 2026-12-23
+
+### Changed
+- **Backup format v2**: backups gzip the plaintext database before sealing, so a package is about 89% of the raw database instead of 133%. Old format v1 backups still validate and restore.
+- **Smaller app shell**: the voice layer, print section catalog, and every Reports tab load in their own lazy chunks. The shell chunk drops from 583 kB to 251 kB.
+- **Sync**: attachment rows are rebuilt without reading the old base64 rows into memory first.
+
+### Added
+- Sync keeps the newest 500 read or archived notifications; unread alerts are never pruned.
+- `PRAGMA optimize` runs after migrations; the perf harness logs save steps and memory around save/restore.
+
+## [2.48.10] - 2026-12-23
+
+### Fixed
+- **Dependency audit gate**: updated transitive `es-toolkit` (via recharts) to 1.54.0 to clear the new high-severity advisory so the v2.48.9 release can ship as v2.48.10.
+
+## [2.48.9] - 2026-12-23
+
+### Changed
+- **Faster start-up**: the first-run seed marker (`seeded_at`) is written only once, so a normal launch no longer marks the database dirty and forces a full save. Case attachments and audit history load right after first paint instead of before it. The database integrity scan runs once per start (deferred to idle) instead of twice.
+
+## [2.48.8] - 2026-12-22
+
+### Fixed
+- **Sync no longer aborts on duplicate journal numbers**: `syncCore` now heals colliding `journal_number` values (first keeps its number, later duplicates get the next free `JE-` number) instead of failing the whole save transaction.
+- **Orphan journal references cleaned**: migration 047 removes journals whose referenced invoice/payment/advance/adjustment is gone; `syncCore` also skips such journals so they cannot reappear.
+- **Hardened journal number generation** in `financeDomain` against same-millisecond collisions.
+
+## [2.48.7] - 2026-12-22
+
+### Fixed
+- **Backup verification test**: corrupting a single byte no longer happens to leave the database readable; the test now truncates the payload so the page-count check rejects it.
+
+## [2.48.6] - 2026-12-22
+
+### Removed
+- **Two-way sync**: removed the Drive change-package exchange, sync settings, conflict log and sync status banner. The local database save (collection mirror) remains, so the app still persists normally. Migration 046 drops the sync change-log triggers, so writes are no longer recorded and the database stops growing.
+
+### Fixed
+- **Doc drift**: DATABASE.md now states 46 applied migrations.
+
+## [2.48.5] - 2026-12-22
+
+### Fixed
+- **Database file grows without limit under two-way sync**: the `__sync_log` change log and the `sync_archive` Conflict Log were append-only, and the collection mirror rewrites rows on every save, so the database passed 100 MB in days. Migration 045 keeps one log entry per row (the newest stamp or the delete tombstone), caps the Conflict Log at 500 newest entries, and the post-migration VACUUM returns freed pages to the file. Each sync cycle now runs the same trim after export.
+- **Stale-save test**: `tests/db/persistenceStaleSave.test.ts` now stubs seal and decrypt instead of polling with `vi.waitFor`.
+
+## [2.48.4] - 2026-12-22
+
+### Fixed
+- **Flaky stale-save timing test**: `tests/db/persistenceStaleSave.test.ts` now waits with `vi.waitFor` instead of a fixed loop of `advanceTimersByTimeAsync(0)`. Sealing uses real WebCrypto, so the fixed loop could give up before the IPC save started under CI load.
+
+## [2.48.3] - 2026-12-22
+
+### Fixed
+- **jsdom 29 storage shims in tests**: `window.localStorage` and `sessionStorage` are getter-only in jsdom 29, so test files that install a storage shim threw `TypeError` in CI. A Vitest setup file now makes those globals writable again, so the db and backup suites pass.
+
+## [2.48.2] - 2026-12-22
+
+### Fixed
+- **Receipt journal missing on invoice slices**: payment slices are now stamped with their journal ID before the invoice state update, so moving a clinic or reassigning lab records keeps receipt journals.
+
+### Changed
+- Updated `jsdom` dev dependency to 29.1.1 to clear the `parse5` security advisory.
+
+## [2.48.1] - 2026-12-22
+
+### Fixed
+- **Large sealed DB crash on unlock (STATUS_BREAKPOINT / "page having a problem")**: after unlocking an existing sealed-at-rest database, the app immediately re-exported and rewrote it as plaintext while the boot screen was still showing. On large databases that memory spike crashed WebView2. The plaintext conversion is now deferred (and the normal autosave/close flush also converts it because sealing is off), so the UI comes up first.
+
+## [2.48.0] - 2026-12-21
+
+### Added
+- **Two-way sync** (from v2.46-2.47): change log, device identity, LWW with archive, tombstones, manifest-gated retention, Drive transport and the sync UI.
+- **Database security toggle**: at-rest sealing is opt-in; the app boots without a password stage when it is off.
+
+### Changed
+- Raw binary database transfer over IPC (base64 fallback), gzip backup payloads, raw snapshot bytes in IndexedDB, incremental sync row apply.
+- Bundle split: the app shell is a lazy chunk; entry JS 878 kB → 286 kB.
+- AppContext split into five memoized slices; case queue virtualized.
+
+### Fixed
+- Pre-production audit remediation across money, RBAC, data durability, clinical workflow, voice, print and Rust IPC (see `.planning/audits/2026-12-07/MASTER-REMEDIATION-PLAN.md`): wallet settlement, receipt reversal, credit-note unwind, clinic scoping, session revocation, append-only audit, QC gate, prompt-injection containment, save-path validation, opener plugin, key-store durability, CSP narrowing and more.
+- Backup undo path: real manifest checksum, refused restores no longer discard the safety copy, and the pre-restore copy stays readable after a reload when sealing is off.
+- Scheduled backup no longer gzips sealed (incompressible) payloads: 11.9 s → 5.2 s.
+- Leaf-only autosaves issue 30 SQL statements instead of 2,563.
+
 ## [2.46.0] - 2026-12-16
 
 ### Changed

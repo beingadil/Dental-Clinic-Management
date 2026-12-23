@@ -32,7 +32,7 @@ vulnerability would fit.
 | SQL | Parameterised queries throughout. Table names are validated against an allow-list. |
 | Database | Foreign keys enforced on every connection. `CHECK` constraints on all enums and money. `UNIQUE` on every document number. |
 | Transport | Strict Content-Security-Policy — no remote scripts, no frames, no form posts, `object-src 'none'`. The same policy ships in the web build and the desktop shell. |
-| Network | Zero runtime third-party requests after load. The SQLite engine and fonts are bundled locally. Patient data never leaves the machine. |
+| Network | Offline-first: running the app needs no third-party request, and the SQLite engine and fonts are bundled locally. Runtime network access is limited to opt-in features: the update check (GitHub releases API), cloud backup to the operator's own bucket, and the Jarvis AI/voice assistant when enabled. **Patient data stays on the machine by default.** Enabling Jarvis sends the prompt context — which can include clinic, case and patient fields returned by its tools — to the configured AI provider, and cloud transcription sends the recorded audio to Groq; clinical detail is behind an explicit Super-Admin opt-in, and provider retention is governed by that provider's terms. |
 | Files | Attachment validation (MIME allow-list, 8 MB per file, 32 MB per entity). Desktop file access is path-guarded. |
 | Supply chain | Native binaries are verified against the SHA-256 published in the official npm tarball. `npm audit` and `cargo audit` both gate the release. |
 | Data hygiene | `.gitignore` excludes every database, backup, `.dentalbackup`, `.dentalupdate` and `.env` variant. No real patient or payment record is committed. |

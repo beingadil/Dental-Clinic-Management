@@ -13,6 +13,7 @@ import {
   loadInvoiceSectionsAdoptingSummary,
   setInvoiceSummaryExcluded,
   isInvoiceSummaryExcluded,
+  recordSectionMarkers,
   DEFAULT_PRINT_SETTINGS,
   type PrintSettings,
 } from '../../src/services/printSettings';
@@ -67,6 +68,32 @@ describe('printSettings persistence (B1/F1)', () => {
 
   it('corrupt JSON falls back to defaults without throwing', () => {
     getDatabase().run(`INSERT INTO settings (namespace, key, value, updated_at) VALUES ('print', 'settings', '{not-json', '2026-01-01')`, []);
+    expect(loadPrintSettings()).toEqual(DEFAULT_PRINT_SETTINGS);
+  });
+
+  it('drops values outside each field’s known set instead of rendering them (08-009)', () => {
+    // A spoken/legacy write can store "A3" or "huge"; PrintTab then indexes its
+    // maps with them and renders undefined/NaN. The reader keeps only values
+    // its own type allows, per field.
+    getDatabase().run(`INSERT INTO settings (namespace, key, value, updated_at) VALUES ('print', 'settings', ?, '2026-01-01')`, [
+      JSON.stringify({
+        paper: 'A3',
+        margin: 'huge',
+        fontSize: 'giant',
+        showLogo: 'yes',
+        logoPosition: 'top',
+        jobSlipStyle: 'mini',
+      }),
+    ]);
+    expect(loadPrintSettings()).toEqual(DEFAULT_PRINT_SETTINGS);
+  });
+
+  it('sanitizes on save, so a bad write never reaches the row (08-009)', () => {
+    savePrintSettings({
+      ...DEFAULT_PRINT_SETTINGS,
+      paper: 'A3',
+      margin: 'huge',
+    } as unknown as PrintSettings);
     expect(loadPrintSettings()).toEqual(DEFAULT_PRINT_SETTINGS);
   });
 
@@ -258,5 +285,71 @@ describe('account summary migration (retired single id)', () => {
     // Either legacy id alone is enough - the net covers both.
     saveDocumentSections('invoice', ['brand', 'totals', 'debitNotes', 'closingBalance']);
     expect(loadDocumentSections('invoice', modern)).toEqual(modern);
+  });
+});
+
+/**
+ * 08-004: Settings -> Print edits the same lists the statement prints from,
+ * so a section unticked there must record the SAME deliberate-exclusion
+ * marker the print dialogs write. Without it, the next statement load
+ * re-adopts the row whenever a bank name exists and the untick appears saved
+ * but is not.
+ */
+describe('section exclusion markers from a settings edit (08-004)', () => {
+  const STATEMENT = [
+    'brand', 'docTitle', 'statementFor', 'period', 'invoiceTable',
+    'openingBalance', 'invoiceAmount', 'cashPaid', 'advanceReceived',
+    'adjustments', 'netMovement', 'closingBalance', 'bank', 'footer',
+  ];
+
+  const readMarker = (key: string): string | null => {
+    const row = getDatabase().get<{ value: string }>(
+      'SELECT value FROM settings WHERE namespace = ? AND key = ?',
+      ['print', key],
+    );
+    if (!row) return null;
+    try { return String(JSON.parse(row.value)); } catch { return String(row.value); }
+  };
+
+  it('records a bank exclusion so the next statement load does not re-adopt it', () => {
+    const next = STATEMENT.filter((s) => s !== 'bank');
+    saveDocumentSections('statement', [...STATEMENT]);
+
+    recordSectionMarkers('statement', [...STATEMENT], next);
+    saveDocumentSections('statement', next);
+
+    expect(isStatementBankExcluded()).toBe(true);
+    expect(readMarker('sections_statement_bank')).toBe('off');
+    // Reload (Settings) and the next statement print both agree: no bank.
+    expect(loadStatementSectionsAdoptingBank(STATEMENT, true)).toEqual(next);
+  });
+
+  it('clears the marker when the bank row is ticked back on', () => {
+    setStatementBankExcluded(true);
+    recordSectionMarkers('statement', STATEMENT.filter((s) => s !== 'bank'), [...STATEMENT]);
+    expect(isStatementBankExcluded()).toBe(false);
+    expect(readMarker('sections_statement_bank')).toBe('on');
+  });
+
+  it('records the advance-received row marker the same way', () => {
+    const next = STATEMENT.filter((s) => s !== 'advanceReceived');
+    saveDocumentSections('statement', [...STATEMENT]);
+
+    recordSectionMarkers('statement', [...STATEMENT], next);
+    saveDocumentSections('statement', next);
+
+    expect(readMarker('sections_statement_advanceReceived')).toBe('off');
+    // cashPaid is still printed, but the deliberately unticked row stays off.
+    expect(loadStatementSectionsAdoptingBank(STATEMENT, false)).toEqual(next);
+  });
+
+  it('records the invoice summary exclusion when the last summary row is unticked', () => {
+    const rows = ['openingBalance', 'invoiceAmount', 'cashPaid', 'closingBalance'];
+    const prev = ['brand', 'totals', ...rows];
+    recordSectionMarkers('invoice', prev, ['brand', 'totals']);
+    expect(isInvoiceSummaryExcluded()).toBe(true);
+    // And ticking any row back clears it.
+    recordSectionMarkers('invoice', ['brand', 'totals'], ['brand', 'totals', 'closingBalance']);
+    expect(isInvoiceSummaryExcluded()).toBe(false);
   });
 });

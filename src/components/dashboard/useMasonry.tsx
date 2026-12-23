@@ -26,6 +26,26 @@ export interface MasonryItem {
 }
 
 /**
+ * Where one panel sits in the rendered grid.
+ *
+ * The packer works in columns and pixel heights; CSS grid works in rows. Panels
+ * are placed on a fine row unit so a measured pixel height becomes a whole
+ * number of rows, and a wide panel gets an explicit `grid-column: span N` -
+ * the reservation the packer already made for it.
+ */
+interface GridCell {
+  column: number; // 0-based
+  span: number;
+  row: number; // 1-based, CSS grid lines
+  rowSpan: number;
+}
+
+/** Height of one grid row. Small enough that a panel's real height rounds to
+ *  the nearest few pixels, large enough that a 5,000px column is 625 rows - not
+ *  tens of thousands of DOM-free grid lines. */
+const ROW_UNIT = 8;
+
+/**
  * Assigns each key to a column index.
  *
  * Exported for testing: it is pure, and the balancing guarantee is the whole
@@ -175,7 +195,6 @@ export const Masonry: React.FC<{
 
   const [columnCount, setColumnCount] = React.useState(3);
   const [heights, setHeights] = React.useState<Record<string, number>>({});
-
   // Column count tracks the container, not the viewport: the sidebar is fixed,
   // so the usable width is what decides how many columns actually fit.
   React.useEffect(() => {
@@ -256,24 +275,66 @@ export const Masonry: React.FC<{
     [heights, columnCount, measureKey],
   );
 
-  const columns: MasonryItem[][] = Array.from({ length: columnCount }, () => []);
-  for (const item of items) columns[placement[item.key] ?? 0].push(item);
+  /**
+   * Turn the packer's column assignment into concrete grid cells.
+   *
+   * Each column keeps a cursor (in pixels). A panel starts at the lowest
+   * cursor among the columns it spans and advances all of them - so a wide
+   * panel really occupies both columns, and nothing can be placed underneath
+   * it in either one. The row unit converts the measured pixel height into
+   * whole rows; before the first measurement every height is 0 and panels
+   * stack one below another, which is a sane first paint rather than an
+   * overlap.
+   */
+  const grid = React.useMemo(() => {
+    const cursors = new Array(columnCount).fill(0) as number[];
+    const cells: Record<string, GridCell> = {};
+    // Same tallest-first walk as the packer, so vertical order inside a
+    // column matches the model that balanced it.
+    const ordered = [...items].sort(
+      (a, b) => (heights[b.key] ?? 0) - (heights[a.key] ?? 0),
+    );
+    for (const item of ordered) {
+      const span = Math.max(1, Math.min(item.span ?? 1, columnCount));
+      const column = Math.min(placement[item.key] ?? 0, columnCount - span);
+      const top = Math.max(...cursors.slice(column, column + span));
+      const rowSpan = Math.max(1, Math.ceil(((heights[item.key] ?? 0) + gap) / ROW_UNIT));
+      cells[item.key] = { column, span, row: Math.round(top / ROW_UNIT) + 1, rowSpan };
+      for (let i = 0; i < span; i++) cursors[column + i] = top + rowSpan * ROW_UNIT;
+    }
+    return cells;
+  }, [items, heights, columnCount, placement, gap]);
 
   return (
-    <div ref={containerRef} className="flex items-start" style={{ gap }} data-masonry="true">
-      {columns.map((column, i) => (
-        <div key={i} className="min-w-0 flex-1" style={{ marginBottom: i < columns.length - 1 ? gap : 0 }}>
-          {/* marginBottom on the panel itself, not the column: the last panel in
-              a column must not leave a trailing gap that unbalances the row. */}
-          <div className="flex flex-col" style={{ gap }}>
-            {column.map((item) => (
-              <div key={item.key} ref={refFor(item.key)}>
-                {item.children}
-              </div>
-            ))}
+    <div
+      ref={containerRef}
+      data-masonry="true"
+      style={{
+        display: 'grid',
+        gridTemplateColumns: `repeat(${columnCount}, minmax(0, 1fr))`,
+        columnGap: gap,
+        rowGap: 0,
+        gridAutoRows: ROW_UNIT,
+        // Panels must keep their content height: a stretched wrapper would
+        // report the row span back as its own height and grow every pass.
+        alignItems: 'start',
+      }}
+    >
+      {items.map((item) => {
+        const cell = grid[item.key];
+        return (
+          <div
+            key={item.key}
+            ref={refFor(item.key)}
+            style={{
+              gridColumn: `${cell.column + 1} / span ${cell.span}`,
+              gridRow: `${cell.row} / span ${cell.rowSpan}`,
+            }}
+          >
+            {item.children}
           </div>
-        </div>
-      ))}
+        );
+      })}
     </div>
   );
 };

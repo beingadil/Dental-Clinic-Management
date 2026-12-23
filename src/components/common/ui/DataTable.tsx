@@ -332,6 +332,22 @@ function DataTableInner<T>({
                   data-index={windowed ? dataIndex : undefined}
                   aria-rowindex={windowed ? dataIndex + 2 : undefined}
                   onClick={onRowClick ? () => onRowClick(row) : undefined}
+                  /* A clickable row is an interaction, so it must be reachable
+                     and operable without a mouse. Enter/Space are handled only
+                     when the row itself has focus - a key pressed inside a
+                     cell's own button must not also open the row. */
+                  tabIndex={onRowClick ? 0 : undefined}
+                  onKeyDown={
+                    onRowClick
+                      ? (event) => {
+                          if (event.target !== event.currentTarget) return;
+                          if (event.key === 'Enter' || event.key === ' ') {
+                            event.preventDefault();
+                            onRowClick(row);
+                          }
+                        }
+                      : undefined
+                  }
                   /* v3: `.ds-data-row` owns the hover, the selected tint and the
                      row height (from --ds-row-h), so a table's rhythm follows
                      the density switch instead of a per-view py-2. */

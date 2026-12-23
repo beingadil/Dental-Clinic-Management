@@ -12,6 +12,7 @@
  */
 import { isDesktop } from '../db/persistence';
 import { withPdfCapture } from '../utils/pdfCapture';
+import { safeFileBase } from './saveFile';
 // Static, unlike the dialog below: `@tauri-apps/api/core` is already in the
 // entry chunk because window.js re-exports it statically, so the dynamic form
 // deferred nothing. The dialog plugin stays lazy — it is a genuine split point.
@@ -67,10 +68,14 @@ export async function saveAsPdf(
   const ok = await loadTauriApis();
   if (!ok || !dialogApi || !invokeFn) return { status: 'unsupported' };
 
+  // Same sanitizer as every other export: this name is built from a clinic
+  // name too ("Statement_<clinic>_<date>.pdf").
+  const safeName = safeFileBase(suggestedName || DEFAULT_FILE_NAME);
+
   try {
     const path = await dialogApi.save({
       title: 'Save as PDF',
-      defaultPath: suggestedName,
+      defaultPath: safeName,
       filters: [{ name: 'PDF document', extensions: ['pdf'] }],
     });
     if (!path) return { status: 'cancelled' };

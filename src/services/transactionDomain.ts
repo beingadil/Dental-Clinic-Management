@@ -7,7 +7,7 @@ import type {
   AccountAdjustment,
   AuditEvent,
 } from '../types';
-import { deriveInvoiceStatus, formatPKR } from './financeDomain';
+import { advanceRemaining, deriveInvoiceStatus, formatPKR, requireMoney } from './financeDomain';
 import { maxDocumentSeq } from './ledgerDomain';
 import { getNowStamp } from '../utils/dateUtils';
 
@@ -18,12 +18,23 @@ import { getNowStamp } from '../utils/dateUtils';
  * No React, no state, no DB.
  */
 
+/** Monotonic counter inside the id: two events minted in the same millisecond
+ *  (one handler builds several) must never share an id, because syncCore
+ *  dedupes `audit_events` by id and would silently drop the second line. */
+let auditSequence = 0;
+
+/** One collision-free audit id per event. */
+export const nextAuditId = (): string => {
+  auditSequence = (auditSequence + 1) % 1_000_000;
+  return `aud-${Date.now()}-${auditSequence}-${Math.random().toString(36).slice(2, 8)}`;
+};
+
 /** The one shape for audit events posted by the transaction flows. */
 export const buildAuditEvent = (
   event: Omit<AuditEvent, 'id' | 'timestamp'>,
   identity?: { id?: string; at?: string },
 ): AuditEvent => ({
-  id: identity?.id ?? `aud-${Date.now()}`,
+  id: identity?.id ?? nextAuditId(),
   timestamp: identity?.at ?? getNowStamp(),
   ...event,
 });
@@ -72,6 +83,48 @@ export interface PreparedTransaction {
 }
 
 /**
+ * Every allocation target must be a real, unique, live invoice of the clinic
+ * whose money is being spent.
+ *
+ * These targets are caller input - the cashier modal, a Jarvis tool call, a
+ * restored backup - and the service used to trust all of it: only the SUM was
+ * compared with the payment. An allocation to another clinic's invoice marked
+ * that clinic paid while the receipt and journal were written against this
+ * one; a duplicate allocation applied only its first slice (the invoice
+ * lookup finds one) while the journal credited both; a negative amount
+ * inflated the unapplied remainder. The UI caps are a convenience, not the
+ * invariant.
+ */
+export const validateAllocationTargets = (
+  allocations: { invoiceId: string; amount: number }[],
+  invoices: Invoice[],
+  clinicId: string,
+): void => {
+  const seen = new Set<string>();
+  allocations.forEach((alloc, index) => {
+    const label = `Allocation ${index + 1}`;
+    if (!alloc || !alloc.invoiceId) {
+      throw new Error(`${label} does not name an invoice.`);
+    }
+    if (seen.has(alloc.invoiceId)) {
+      throw new Error(`${label} targets invoice ${alloc.invoiceId} more than once.`);
+    }
+    seen.add(alloc.invoiceId);
+    requireMoney(alloc.amount, `${label} amount`);
+    const invoice = invoices.find((i) => i.id === alloc.invoiceId);
+    if (!invoice) {
+      throw new Error(`${label} targets an invoice that does not exist.`);
+    }
+    if (clinicId && invoice.lab_id !== clinicId) {
+      throw new Error(`${label} targets an invoice from another clinic.`);
+    }
+    if (invoice.status_v2 === 'voided') {
+      throw new Error(`${label} targets a voided invoice.`);
+    }
+  });
+};
+
+/**
  * Builds every record a `recordTransactionV2` command must persist. Throws on
  * the over-allocation invariant (a payment can never be allocated beyond what
  * was received) — callers surface that error to the UI.
@@ -101,8 +154,28 @@ export const prepareTransaction = (input: {
   paymentId: string;
 }): PreparedTransaction => {
   const { command, invoices, existingPaymentNumbers, existingAdvanceNumbers, existingReceiptNumbers, labName, actor, paymentId } = input;
+  /* The Clinic Credit Wallet is not a cash channel. Settling an invoice with
+     held advance credit goes through `applyAdvanceCreditV2`, which deducts the
+     wallet FIFO and posts the 0/0 memo. Recorded as a receipt it marked the
+     invoice paid without spending any credit (and debited Cash for money that
+     was never received), so the same credit could be spent twice. */
+  if (command.method === 'advance') {
+    throw new Error(
+      'Clinic Credit Wallet cannot be recorded as a payment. Apply the credit from the invoice drawer (Apply clinic advance credit).'
+    );
+  }
+  /* Money must belong to a clinic. The picker is marked required, but nothing
+     enforced it, so a receipt could post against an empty clinic id. */
+  if (!command.clinicId) {
+    throw new Error('Select the clinic this money belongs to before recording it.');
+  }
   const nowStr = nowStamp();
   const currentYear = new Date().getFullYear();
+  /* Money enters here: a non-finite or negative amount is refused before a
+     single document is numbered, and every allocation target is checked
+     against the clinic's live invoices. */
+  const amount = requireMoney(command.amount, 'Payment amount');
+  validateAllocationTargets(command.allocations, invoices, command.clinicId);
   /* Max-scan, not count: deletions, reversals and legacy 4-digit numbers must
      never let the sequence hand out a number that already exists (a single
      duplicate aborts the whole SQLite sync transaction). */
@@ -115,13 +188,25 @@ export const prepareTransaction = (input: {
   /* Money invariant: a payment can never be allocated beyond what was
      actually received. Callers validate first (the record modal blocks it
      and explains why); this is the last-line guard. */
-  if (totalAllocated > command.amount + 0.001) {
+  if (totalAllocated > amount + 0.001) {
     throw new Error(
-      `Payment allocation error: PKR ${totalAllocated.toLocaleString()} allocated from a payment of PKR ${command.amount.toLocaleString()}.`
+      `Payment allocation error: PKR ${totalAllocated.toLocaleString()} allocated from a payment of PKR ${amount.toLocaleString()}.`
     );
   }
 
-  const unappliedAmount = Math.max(0, command.amount - totalAllocated);
+  const unappliedAmount = Math.max(0, amount - totalAllocated);
+
+  /* The journal credits CUSTOMER_ADVANCES for whatever is not allocated, so
+     an unapplied remainder that is not saved as an advance exists only as a
+     liability with no document behind it: it can never be spent, refunded or
+     reconciled. The payment and the advance document have to be decided
+     together, never one without the other. */
+  if (unappliedAmount > 0 && command.saveRemainingAsAdvance !== true) {
+    throw new Error(
+      `PKR ${unappliedAmount.toLocaleString()} of this payment is not applied to any invoice. ` +
+      'Allocate it to an invoice, or keep it as clinic advance credit (save it to the wallet).'
+    );
+  }
 
   const allocations: PaymentAllocation[] = command.allocations.map((alloc, idx) => {
     const targetInv = invoices.find((i) => i.id === alloc.invoiceId);
@@ -153,7 +238,7 @@ export const prepareTransaction = (input: {
     case_number: primaryInvoice?.case_number,
     lab_id: command.clinicId,
     lab_name: labName,
-    amount: command.amount,
+    amount,
     payment_method: command.method,
     payment_date: command.date || nowStr.split(' ')[0],
     reference_number: command.referenceNumber,
@@ -201,7 +286,7 @@ export const prepareTransaction = (input: {
           amount: unappliedAmount,
           allocated_amount: 0,
           remaining_amount: unappliedAmount,
-          payment_method: command.method === 'advance' ? 'bank' : command.method,
+          payment_method: command.method,
           payment_date: command.date || nowStr.split(' ')[0],
           reference_number: command.referenceNumber || paymentNumber,
           notes: `Unapplied remainder from payment ${paymentNumber}`,
@@ -218,7 +303,7 @@ export const prepareTransaction = (input: {
           payment_id: paymentId,
           reference_number: command.referenceNumber || paymentNumber,
           method: command.method,
-          amount: command.amount,
+          amount,
           date: command.date || nowStr.split(' ')[0],
           lab_id: command.clinicId,
           lab_name: labName,
@@ -238,7 +323,7 @@ export const prepareTransaction = (input: {
     entity_type: 'payment',
     entity_id: paymentId,
     entity_ref: paymentNumber,
-    notes: `Collected ${formatPKR(command.amount)} from ${labName} via ${command.method.toUpperCase()}. Allocated: ${formatPKR(totalAllocated)}, Unapplied Credit: ${formatPKR(unappliedAmount)}.`
+    notes: `Collected ${formatPKR(amount)} from ${labName} via ${command.method.toUpperCase()}. Allocated: ${formatPKR(totalAllocated)}, Unapplied Credit: ${formatPKR(unappliedAmount)}.`
   });
 
   return {
@@ -293,6 +378,7 @@ export const prepareAdvanceDeposit = (input: {
   const { command, existingAdvanceNumbers, existingReceiptNumbers, labName, actor, advanceId } = input;
   const nowStr = nowStamp();
   const currentYear = new Date().getFullYear();
+  const amount = requireMoney(command.amount, 'Advance deposit amount');
   const seq = maxDocumentSeq(existingAdvanceNumbers, 'ADV') + 1;
   const advNum = `ADV-${currentYear}-${String(seq).padStart(4, '0')}`;
   const receiptNumber = `REC-${currentYear}-${String(maxDocumentSeq(existingReceiptNumbers, 'REC') + 1).padStart(4, '0')}`;
@@ -303,9 +389,9 @@ export const prepareAdvanceDeposit = (input: {
     receipt_number: receiptNumber,
     lab_id: command.clinicId,
     lab_name: labName,
-    amount: command.amount,
+    amount,
     allocated_amount: 0,
-    remaining_amount: command.amount,
+    remaining_amount: amount,
     payment_method: command.method,
     payment_date: command.date || nowStr.split(' ')[0],
     reference_number: command.referenceNumber,
@@ -323,7 +409,7 @@ export const prepareAdvanceDeposit = (input: {
           payment_id: advanceId,
           reference_number: command.referenceNumber || advNum,
           method: command.method,
-          amount: command.amount,
+          amount,
           date: command.date || nowStr.split(' ')[0],
           lab_id: command.clinicId,
           lab_name: labName,
@@ -341,13 +427,29 @@ export const prepareAdvanceDeposit = (input: {
     entity_type: 'advance_payment',
     entity_id: advanceId,
     entity_ref: advNum,
-    notes: `Recorded advance deposit of ${formatPKR(command.amount)} from ${labName} via ${command.method.toUpperCase()}. Available in clinic credit wallet.`
+    notes: `Recorded advance deposit of ${formatPKR(amount)} from ${labName} via ${command.method.toUpperCase()}. Available in clinic credit wallet.`
   });
 
   return { advance, receiptNumber, reconciliationItem, auditEvent };
 };
 
 // ────────────────────────────────────────────── advance credit (V2)
+
+/**
+ * True when a payment row is an application of held advance credit, not new
+ * cash.
+ *
+ * The deposit was the cash; applying it against an invoice posts a 0/0 memo.
+ * Every money total has to skip it or the same rupees are counted twice (the
+ * daily report summed both the deposit and its application). One helper, so
+ * the register, the report and the exports cannot disagree about which rows
+ * are memos.
+ */
+export const isAdvanceAllocation = (payment: {
+  payment_method?: string;
+  payment_type?: string;
+}): boolean =>
+  payment.payment_method === 'advance' || payment.payment_type === 'advance_allocation';
 
 export const buildAdvanceAllocationPayment = (input: {
   invoice: Invoice;
@@ -384,28 +486,54 @@ export const allocateAdvancesFifo = (
   advances: AdvancePayment[],
   clinicId: string,
   needed: number,
-): { advances: AdvancePayment[]; usedRefs: string[]; applied: number } => {
-  let unallocatedNeeded = needed;
+): { advances: AdvancePayment[]; usedRefs: string[]; used: { id: string; payment_number: string; amount: number }[]; applied: number } => {
+  let unallocatedNeeded = Number.isFinite(needed) ? Math.max(0, needed) : 0;
+  const requested = unallocatedNeeded;
+
+  /* The register is stored newest-first, but credit is consumed oldest-first:
+     the oldest money is the money an old unpaid invoice is most likely
+     missing. Rows with no usable amount are skipped, never turned into NaN. */
+  const eligible = advances
+    .map((adv, index) => ({ adv, index, remaining: advanceRemaining(adv) }))
+    .filter((row) => row.adv.lab_id === clinicId && row.remaining > 0)
+    .sort((a, b) => {
+      const aDay = a.adv.payment_date || a.adv.created_at || '';
+      const bDay = b.adv.payment_date || b.adv.created_at || '';
+      return aDay.localeCompare(bDay) || a.index - b.index;
+    });
+
   const usedRefs: string[] = [];
-  const next = advances.map((adv) => {
-    if (adv.lab_id !== clinicId || adv.remaining_amount <= 0 || unallocatedNeeded <= 0) {
-      return adv;
-    }
-    const take = Math.min(adv.remaining_amount, unallocatedNeeded);
+  const used: { id: string; payment_number: string; amount: number }[] = [];
+  const takeById = new Map<string, number>();
+  for (const row of eligible) {
+    if (unallocatedNeeded <= 0) break;
+    const take = Math.min(row.remaining, unallocatedNeeded);
     unallocatedNeeded -= take;
-    usedRefs.push(adv.payment_number);
+    takeById.set(row.adv.id, take);
+    usedRefs.push(row.adv.payment_number);
+    used.push({ id: row.adv.id, payment_number: row.adv.payment_number, amount: take });
+  }
 
-    const newRemaining = adv.remaining_amount - take;
-    const newStatus = newRemaining <= 0 ? 'fully_allocated' : 'partially_allocated';
-
+  const next = advances.map((adv) => {
+    const take = takeById.get(adv.id) || 0;
+    const safeRemaining = advanceRemaining(adv);
+    // Heal legacy/non-finite rows even when nothing is taken from them: a NaN
+    // left in the wallet poisons every later total.
+    const broken = !Number.isFinite(adv.remaining_amount) || !Number.isFinite(adv.allocated_amount);
+    if (!take && !broken) return adv;
+    const allocated = Number.isFinite(adv.allocated_amount) ? adv.allocated_amount : 0;
+    const remainingAmount = Math.max(0, safeRemaining - take);
     return {
       ...adv,
-      allocated_amount: adv.allocated_amount + take,
-      remaining_amount: newRemaining,
-      status: newStatus as AdvancePayment['status']
+      allocated_amount: allocated + take,
+      remaining_amount: remainingAmount,
+      status: take > 0
+        ? ((remainingAmount <= 0 ? 'fully_allocated' : 'partially_allocated') as AdvancePayment['status'])
+        : adv.status,
     };
   });
-  return { advances: next, usedRefs, applied: needed - Math.max(0, unallocatedNeeded) };
+
+  return { advances: next, usedRefs, used, applied: requested - unallocatedNeeded };
 };
 
 /** Invoice update when advance credit is applied to it. */

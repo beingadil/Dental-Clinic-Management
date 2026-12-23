@@ -2,7 +2,7 @@ import React from 'react';
 import { DentalCase } from '../../types';
 import { QRCodeSVG } from 'qrcode.react';
 import { slipBandFor, guessCategory } from '../../lib/slipBanding';
-import { receivedDateFor } from '../../utils/dateUtils';
+import { businessTimestamp, receivedDateFor } from '../../utils/dateUtils';
 import { formatDoctorName } from '../../utils/doctorName';
 import { caseHasChartedTeeth } from '../../utils/catalogToothRequirement';
 
@@ -23,11 +23,28 @@ import { caseHasChartedTeeth } from '../../utils/catalogToothRequirement';
  * Long values wrap; optional fields render nothing when absent.
  */
 
+/* A stored business date is not an instant. `new Date('2026-12-07')` reads a
+   bare day as UTC midnight, which prints as the 6th anywhere west of UTC - a
+   wrong queue order on a physical tag. `businessTimestamp` is the app's one
+   local-day reader: it places a bare day on the operator's calendar and keeps
+   real timestamps (and explicitly zoned values) as the instants they are. */
 const fmtDate = (d?: string | null): string => {
   if (!d) return '';
-  const parsed = new Date(d);
-  if (isNaN(parsed.getTime())) return d;
-  return parsed.toLocaleDateString('en-GB', { day: '2-digit', month: '2-digit', year: 'numeric' }).replace(/\//g, '-');
+  const stamp = businessTimestamp(d);
+  if (Number.isNaN(stamp)) return String(d);
+  return new Date(stamp).toLocaleDateString('en-GB', { day: '2-digit', month: '2-digit', year: 'numeric' }).replace(/\//g, '-');
+};
+
+/* The received value is a date, not a clock reading. A time is printed only
+   when the stored string actually carries one - never a made-up "05:00 PM". */
+const fmtTime = (d?: string | null): string => {
+  const match = String(d ?? '').match(/[ T](\d{2}):(\d{2})/);
+  if (!match) return '';
+  const hours = Number(match[1]);
+  if (hours > 23 || Number(match[2]) > 59) return '';
+  const suffix = hours >= 12 ? 'PM' : 'AM';
+  const hour12 = hours % 12 === 0 ? 12 : hours % 12;
+  return `${String(hour12).padStart(2, '0')}:${match[2]} ${suffix}`;
 };
 
 interface JobSlipCardProps {
@@ -43,6 +60,7 @@ export const JobSlipCard: React.FC<JobSlipCardProps> = ({ caseData: c, labName, 
   // The tag carries the day the lab received the job, not the future promised
   // delivery date — a bag in a pile is sorted by when it arrived.
   const receivedDate = receivedDateFor(c);
+  const receivedTime = fmtTime(receivedDate);
   const instructions = (c.instructions || '').trim();
   const band = slipBandFor(guessCategory(c.case_type_name));
 
@@ -142,7 +160,7 @@ export const JobSlipCard: React.FC<JobSlipCardProps> = ({ caseData: c, labName, 
       <div className="js-due">
         <span className="js-due-k">RECEIVED</span>
         <span className="js-due-v">{fmtDate(receivedDate) || receivedDate}</span>
-        <span className="js-due-t">05:00 PM</span>
+        {receivedTime && <span className="js-due-t">{receivedTime}</span>}
       </div>
 
       {/* Workstation instructions — wrap within the slip, never overlap */}

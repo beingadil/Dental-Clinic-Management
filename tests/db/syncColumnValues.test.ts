@@ -2,7 +2,7 @@ import { describe, it, expect, beforeAll, vi } from 'vitest';
 import initSqlJs from 'sql.js';
 import { SqliteEngine } from '../../src/db/engine';
 import { setDatabase } from '../../src/db/core';
-import { syncCollectionsToDb, getLastSyncError, type SyncCollections } from '../../src/db/syncCore';
+import { syncCollectionsToDb, type SyncCollections } from '../../src/db/syncCore';
 
 /**
  * The values behind syncSchemaCoverage's column-count audit.
@@ -76,7 +76,6 @@ function flush(collections: SyncCollections): void {
   } finally {
     vi.useRealTimers();
   }
-  expect(getLastSyncError()).toBeNull();
 }
 
 beforeAll(async () => {

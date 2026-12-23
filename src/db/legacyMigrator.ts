@@ -1,10 +1,11 @@
 import { getDatabase } from './index';
 import { appMetaRepo, usersRepo, labsRepo, caseTypesRepo, casesRepo, invoicesRepo, advancePaymentsRepo, journalRepo, notificationsRepo, settingsRepo, notificationConfigRepo, emailTemplatesRepo, clinicalSpecsRepo, chairsideRepo, caseNotesRepo, attachmentsRepo, vouchersRepo } from './repos';
-import { ensureSequenceTable, ensureCounterAtLeast, SEQ_KEYS } from './sequences';
+import { ensureSequenceTable, realignSequences } from './sequences';
 import { hashPassword } from './crypto';
 import { DEFAULT_MATERIALS, DEFAULT_PREP_TYPES, DEFAULT_SHADE_GUIDES, DEFAULT_IMPLANT_BRANDS } from '../services/clinicalSpecsService';
 import { DEFAULT_BRANDING_SETTINGS } from './defaults';
 import { getNowStamp } from '../utils/dateUtils';
+import { mapLegacyRole } from './migrations';
 
 /**
  * Phase 3 — one-time migration of pre-existing browser localStorage records
@@ -49,6 +50,8 @@ class ReportBuilder {
   warnings: string[] = [];
   current = '';
   counts = { imported: 0, skipped: 0, problems: [] as string[] };
+  /** Records preserved in legacy_backup, i.e. skipped records a human must review. */
+  private quarantined = 0;
 
   start(table: string) {
     this.flush();
@@ -61,7 +64,13 @@ class ReportBuilder {
   skip(reason: string, record?: any) {
     this.counts.skipped += 1;
     this.counts.problems.push(reason);
-    if (record !== undefined) this.preserve(this.current, record);
+    if (record !== undefined) {
+      this.quarantined += 1;
+      this.preserve(this.current, record);
+    }
+  }
+  hasQuarantine(): boolean {
+    return this.quarantined > 0;
   }
   preserve(tableName: string, record: any) {
     try {
@@ -107,9 +116,13 @@ function requireString(value: any, field: string, ctx: string): string {
 async function importLegacyUser(u: any, report: ReportBuilder): Promise<void> {
   try {
     const username = requireString(u.username, 'username', `user ${u.id}`);
+    // A legacy user without an email gets the same local placeholder the app
+    // itself uses for accounts created without one. It must never be a domain
+    // a purge or a real clinic could own - the old `@dentalsolutions.pk`
+    // fabrication matched the demo-account purge exactly (SCH-15).
     const email = typeof u.email === 'string' && u.email.includes('@')
       ? u.email
-      : `${username}@dentalsolutions.pk`;
+      : `${username}@localhost`;
     if (usersRepo.byUsername(username)) {
       report.skip(`duplicate username ${username}`);
       return;
@@ -122,15 +135,20 @@ async function importLegacyUser(u: any, report: ReportBuilder): Promise<void> {
       return;
     }
     const hash = await hashPassword(u.password);
+    // Never promote an unknown legacy role: the shared map keeps this path and
+    // migration 026 on the same least-privilege rule. The old super flag is
+    // only honoured on a legacy Super Admin - on a demoted role it would
+    // silently re-grant everything.
+    const role = mapLegacyRole(u.role);
     usersRepo.insert({
       id: String(u.id),
       username,
       email,
       name: requireString(u.name, 'name', `user ${username}`),
-      role: ['Super Admin', 'Clinic Entry Manager', 'Audit Checker'].includes(u.role) ? u.role : 'Super Admin',
+      role,
       password_hash: hash,
       password_salt: hash.split('$')[2] ?? '',
-      is_super_admin: u.isSuperAdmin || u.role === 'Super Admin' ? 1 : 0,
+      is_super_admin: role === 'Super Admin' && u.isSuperAdmin ? 1 : 0,
       created_at: u.created_at,
     });
     report.imported();
@@ -221,7 +239,14 @@ export async function runLegacyMigration(): Promise<LegacyMigrationReport> {
   ];
   const seenUsernames = new Set<string>();
   for (const u of legacyUsers) {
-    if (!u?.username || seenUsernames.has(String(u.username).toLowerCase())) continue;
+    if (!u?.username) {
+      report.skip('user record without username', u);
+      continue;
+    }
+    if (seenUsernames.has(String(u.username).toLowerCase())) {
+      report.skip(`duplicate username ${u.username}`);
+      continue;
+    }
     seenUsernames.add(String(u.username).toLowerCase());
     await importLegacyUser(u, report);
   }
@@ -233,7 +258,14 @@ export async function runLegacyMigration(): Promise<LegacyMigrationReport> {
   const legacyLabs = [...safeParse<any[]>(readKey('dsw_sqlite_labs'), []), ...safeParse<any[]>(readKey('dsw_labs'), [])];
   const seenLabs = new Set<string>();
   for (const l of legacyLabs) {
-    if (!l?.name || seenLabs.has(String(l.name).toLowerCase()) || labsRepo.byName(String(l.name))) continue;
+    if (!l?.name) {
+      report.skip('lab record without name', l);
+      continue;
+    }
+    if (seenLabs.has(String(l.name).toLowerCase()) || labsRepo.byName(String(l.name))) {
+      report.skip(`duplicate lab ${l.name}`);
+      continue;
+    }
     seenLabs.add(String(l.name).toLowerCase());
     try {
       labsRepo.insert({ ...l, id: String(l.id), name: String(l.name) });
@@ -248,9 +280,19 @@ export async function runLegacyMigration(): Promise<LegacyMigrationReport> {
   const legacyTypes = [...safeParse<any[]>(readKey('dsw_sqlite_case_types'), []), ...safeParse<any[]>(readKey('dsw_casetypes'), [])];
   const seenTypes = new Set<string>();
   for (const ct of legacyTypes) {
-    if (!ct?.name || seenTypes.has(String(ct.name).toLowerCase())) continue;
+    if (!ct?.name) {
+      report.skip('case type record without name', ct);
+      continue;
+    }
+    if (seenTypes.has(String(ct.name).toLowerCase())) {
+      report.skip(`duplicate case type ${ct.name}`);
+      continue;
+    }
     seenTypes.add(String(ct.name).toLowerCase());
-    if (db.get('SELECT 1 FROM case_types WHERE name = ? COLLATE NOCASE', [String(ct.name)])) continue;
+    if (db.get('SELECT 1 FROM case_types WHERE name = ? COLLATE NOCASE', [String(ct.name)])) {
+      report.skip(`case type ${ct.name} already exists`);
+      continue;
+    }
     try {
       caseTypesRepo.insert({ ...ct, id: String(ct.id), name: String(ct.name), base_price: Number(ct.base_price) || 0 });
       report.imported();
@@ -265,7 +307,14 @@ export async function runLegacyMigration(): Promise<LegacyMigrationReport> {
   const seenCases = new Set<string>();
   for (const c of legacyCases) {
     const num = c?.case_number ? String(c.case_number).toLowerCase() : null;
-    if (!num || seenCases.has(num)) continue;
+    if (!num) {
+      report.skip(c?.case_number === undefined ? 'case record without case_number' : 'case record with an empty case_number', c);
+      continue;
+    }
+    if (seenCases.has(num)) {
+      report.skip(`duplicate case_number ${c.case_number}`);
+      continue;
+    }
     seenCases.add(num);
     importLegacyCase(c, report);
   }
@@ -316,7 +365,14 @@ export async function runLegacyMigration(): Promise<LegacyMigrationReport> {
   const embeddedPayments: any[] = [];
   for (const inv of legacyInvoices) {
     const num = inv?.invoice_number ? String(inv.invoice_number).toLowerCase() : null;
-    if (!num || seenInvoices.has(num)) continue;
+    if (!num) {
+      report.skip('invoice record without invoice_number', inv);
+      continue;
+    }
+    if (seenInvoices.has(num)) {
+      report.skip(`duplicate invoice_number ${inv.invoice_number}`);
+      continue;
+    }
     seenInvoices.add(num);
     importLegacyInvoice(inv, report);
     if (Array.isArray(inv.payments)) {
@@ -328,7 +384,14 @@ export async function runLegacyMigration(): Promise<LegacyMigrationReport> {
   const seenPayments = new Set<string>();
   for (const p of embeddedPayments) {
     const pid = p?.id ? String(p.id) : null;
-    if (!pid || seenPayments.has(pid)) continue;
+    if (!pid) {
+      report.skip('payment record without id', p);
+      continue;
+    }
+    if (seenPayments.has(pid)) {
+      report.skip(`duplicate payment id ${pid}`);
+      continue;
+    }
     seenPayments.add(pid);
     try {
       const amount = Number(p.amount);
@@ -365,7 +428,14 @@ export async function runLegacyMigration(): Promise<LegacyMigrationReport> {
   const seenAdv = new Set<string>();
   for (const a of legacyAdvances) {
     const key = a?.id ? String(a.id) : a?.payment_number ? String(a.payment_number) : null;
-    if (!key || seenAdv.has(key)) continue;
+    if (!key) {
+      report.skip('advance record without id or payment_number', a);
+      continue;
+    }
+    if (seenAdv.has(key)) {
+      report.skip(`duplicate advance ${key}`);
+      continue;
+    }
     seenAdv.add(key);
     try {
       const amount = Number(a.amount);
@@ -392,7 +462,14 @@ export async function runLegacyMigration(): Promise<LegacyMigrationReport> {
   const seenAdj = new Set<string>();
   for (const a of legacyAdjustments) {
     const key = a?.id ? String(a.id) : a?.adjustment_number ? String(a.adjustment_number) : null;
-    if (!key || seenAdj.has(key)) continue;
+    if (!key) {
+      report.skip('adjustment record without id or adjustment_number', a);
+      continue;
+    }
+    if (seenAdj.has(key)) {
+      report.skip(`duplicate adjustment ${key}`);
+      continue;
+    }
     seenAdj.add(key);
     try {
       const amount = Number(a.amount);
@@ -432,7 +509,14 @@ export async function runLegacyMigration(): Promise<LegacyMigrationReport> {
   const seenJe = new Set<string>();
   for (const j of legacyJournal) {
     const key = j?.id ? String(j.id) : j?.journal_number ? String(j.journal_number) : null;
-    if (!key || seenJe.has(key)) continue;
+    if (!key) {
+      report.skip('journal record without id or journal_number', j);
+      continue;
+    }
+    if (seenJe.has(key)) {
+      report.skip(`duplicate journal ${key}`);
+      continue;
+    }
     seenJe.add(key);
     try {
       requireString(j.journal_number, 'journal_number', `journal ${key}`);
@@ -458,7 +542,14 @@ export async function runLegacyMigration(): Promise<LegacyMigrationReport> {
   const seenNotif = new Set<string>();
   for (const n of legacyNotifs) {
     const key = n?.id ? String(n.id) : null;
-    if (!key || seenNotif.has(key)) continue;
+    if (!key) {
+      report.skip('notification record without id', n);
+      continue;
+    }
+    if (seenNotif.has(key)) {
+      report.skip(`duplicate notification ${key}`);
+      continue;
+    }
     seenNotif.add(key);
     try {
       requireString(n.title, 'title', `notification ${key}`);
@@ -648,21 +739,21 @@ export async function runLegacyMigration(): Promise<LegacyMigrationReport> {
   }
 
   // ---------------- re-align document counters ----------------
-  const maxCaseNum = Number(
-    db.scalar(`SELECT MAX(CAST(REPLACE(case_number, 'DS-', '') AS INTEGER)) FROM cases`) ?? 0
-  );
-  const maxInvNum = Number(
-    db.scalar(`SELECT MAX(CAST(REPLACE(invoice_number, 'INV-', '') AS INTEGER)) FROM invoices`) ?? 0
-  );
-  const maxPayNum = Number(
-    db.scalar(`SELECT MAX(CAST(REPLACE(payment_number, 'PAY-', '') AS INTEGER)) FROM payments WHERE payment_number LIKE 'PAY-%'`) ?? 0
-  );
-  ensureCounterAtLeast(db, SEQ_KEYS.case, maxCaseNum + 1);
-  ensureCounterAtLeast(db, SEQ_KEYS.invoice, maxInvNum + 1);
-  ensureCounterAtLeast(db, SEQ_KEYS.payment, maxPayNum + 1);
+  // Every series the import can touch, not only case/invoice/payment: a
+  // counter that lags its documents hands out numbers that already exist.
+  realignSequences(db);
 
-  appMetaRepo.set('legacy_import_done', 'true');
   const finished = report.finish();
+  if (report.hasQuarantine()) {
+    // Something was preserved for review rather than imported. Claiming the
+    // import is complete would make that record invisible forever (DATA-15).
+    finished.warnings.push(
+      'Some records could not be imported and were preserved in legacy_backup. ' +
+        'Review them in Settings; the import will keep retrying until they are resolved.',
+    );
+  } else {
+    appMetaRepo.set('legacy_import_done', 'true');
+  }
   appMetaRepo.set('legacy_import_report', JSON.stringify(finished));
   lastReport = finished;
   return finished;

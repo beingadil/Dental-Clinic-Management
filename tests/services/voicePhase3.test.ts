@@ -2,7 +2,7 @@ import { describe, it, expect, beforeEach } from 'vitest';
 import { VOICE_TOOLS } from '../../src/services/voiceRegistry';
 import { draftOutcomeText, makeDraft } from '../../src/services/voiceDraft';
 import {
-  APPROVAL_THRESHOLD_PKR, clearApprovals, enqueueApproval, listApprovals, needsApproval,
+  APPROVAL_THRESHOLD_PKR, clearApprovals, enqueueApproval, listApprovals, needsApproval, settleApproval,
 } from '../../src/services/voiceApprovals';
 import { clearAppliedWrite, inverseOf, lastAppliedWrite, rememberAppliedWrite } from '../../src/services/voiceUndo';
 import type { WriteCommand } from '../../src/services/voiceWrite';
@@ -84,6 +84,9 @@ describe('approval queue — above the risk threshold', () => {
     expect((listed as { text: string }).text).toContain('Payment of PKR 60,000');
     const approved = await run('approve_queued', {}, { id: 'Mir Dental' });
     expect(approved).toMatchObject({ kind: 'action', risk: 'write' });
+    // The proposal stays held until the gate resolves (J-24): a cancel keeps it.
+    expect(listApprovals()).toHaveLength(1);
+    settleApproval((approved as { pending: WriteCommand }).pending);
     expect(listApprovals()).toHaveLength(0);
   });
 });

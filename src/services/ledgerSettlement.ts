@@ -13,19 +13,20 @@ export interface InvoiceSettlement {
   paid: number;
   /** Credit notes applied to the invoice. */
   credited: number;
-  /** Date of the latest receipt, when the invoice is settled. */
+  /**
+   * The day the invoice became settled, when that day can be known. Never the
+   * latest receipt date if something else settled it later.
+   */
   paidOn?: string;
 }
 
 const day = (value?: string): string => String(value || '').slice(0, 10);
 
-/** The newest date among the receipts against an invoice. */
-const latestPaymentDay = (
-  payments: Pick<PaymentRecord, 'payment_date'>[],
-): string | undefined =>
-  payments
-    .map((payment) => day(payment.payment_date))
-    .filter(Boolean)
+/** The newest real day in a list, ignoring blanks and malformed values. */
+const latestDay = (values: (string | undefined)[]): string | undefined =>
+  values
+    .map(day)
+    .filter((value) => /^\d{4}-\d{2}-\d{2}$/.test(value))
     .sort()
     .pop();
 
@@ -41,17 +42,39 @@ const latestPaymentDay = (
  *
  * The stored `payment_status` is still not read: it drifts after a credit note
  * or a corrected payment, while the balance does not.
+ *
+ * `paidOn` dates the SETTLEMENT, not the newest document on file: the latest
+ * paying receipt, or a later credit application that actually closed the
+ * balance. A receipt that paid nothing does not date it, and when credit
+ * settled the invoice but its application date is not on file, no date is
+ * claimed at all rather than a payment date weeks earlier.
  */
 export function settlementOf(
   invoice: Pick<Invoice, 'final_amount' | 'amount_paid' | 'credit_notes_total'> & {
-    payments?: Pick<PaymentRecord, 'payment_date'>[];
+    payments?: Pick<PaymentRecord, 'payment_date' | 'amount'>[];
+    /** Credit-note applications against this invoice (a note's `allocations`). */
+    creditAllocations?: { amount?: number; allocated_at?: string }[];
   },
 ): InvoiceSettlement {
   const balance = invoiceBalanceDue(invoice);
   const paid = invoice.amount_paid || 0;
   const credited = invoice.credit_notes_total || 0;
   const status = invoiceSettlementStatus(invoice);
-  const paidOn = balance <= 0 ? latestPaymentDay(invoice.payments || []) : undefined;
+
+  const paymentDays = (invoice.payments || [])
+    .filter((p) => typeof p.amount !== 'number' || p.amount > 0)
+    .map((p) => p.payment_date);
+  const creditDays = (invoice.creditAllocations || [])
+    .filter((a) => typeof a.amount !== 'number' || a.amount > 0)
+    .map((a) => a.allocated_at);
+
+  /* If credit contributed to settling it and no credit date is known, the
+     settlement date cannot be known: the last receipt is not it. */
+  const creditNeeded = credited > 0 && paid < (invoice.final_amount || 0);
+  const paidOn =
+    balance <= 0 && (!creditNeeded || creditDays.some(Boolean))
+      ? latestDay([...paymentDays, ...creditDays])
+      : undefined;
 
   return { status, balance, paid, credited, paidOn };
 }

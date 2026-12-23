@@ -7,7 +7,6 @@ import {
   wasLastSnapshotEncrypted,
 } from './persistence';
 import { setDatabase, getDatabase, isDatabaseReady, exportDatabaseBytes } from './core';
-import { runIntegrityCheck } from './integrityCheck';
 import { AtRestLockedError } from './atRest';
 
 export { getDatabase, isDatabaseReady, exportDatabaseBytes };
@@ -187,49 +186,11 @@ export async function initEngineFromBytes(
       (applied.length ? ` (applied: ${applied.join(', ')})` : '')
   );
   setDatabase(engine);
-  // Boot-time integrity self-check. Advisory, never fatal: the findings are
-  // logged and the same verdict is re-runnable on demand from
-  // Settings > Persistence Health. It does NOT throw, including on a restore —
-  // backupService.ts already gates a swap on its own structural validation
-  // (schema_migrations present + PRAGMA integrity_check ok), and this
-  // referential pass would otherwise reject a valid older database that simply
-  // predates one of the invariants.
-  //
-  // Deferred to idle: these are full-table scans (foreign_key_check, a GROUP BY
-  // over journal_lines, NOT IN per child table) whose only consumer is a
-  // console warning, so running them inline delayed first paint in proportion
-  // to the database size. Same report, same log line, just after the UI is up.
-  scheduleIntegrityReport(engine);
+  /* The advisory integrity self-check runs once, in the app shell after
+     hydration (AppContext, deferred to idle). A second full-table scan used to
+     be scheduled here too, so every boot paid for the same work twice. */
   installAutoPersistence(engine);
   return engine;
-}
-
-/**
- * Runs the advisory integrity scan off the boot path (see initEngineFromBytes).
- *
- * `requestIdleCallback` where the browser has it, a macrotask otherwise
- * (Node/jsdom tests, older WebViews). The verdict is advisory, so a database
- * closed or swapped by a restore before the callback fires must not surface
- * as an unhandled error.
- */
-function scheduleIntegrityReport(engine: SqliteEngine): void {
-  const run = () => {
-    try {
-      const integrity = runIntegrityCheck(engine);
-      if (!integrity.ok) {
-        const bad = integrity.findings
-          .filter((f) => !f.ok)
-          .map((f) => `${f.check}: ${f.detail}`)
-          .join('; ');
-        // eslint-disable-next-line no-console
-        console.error(`[db] INTEGRITY CHECK WARNING at ${integrity.ranAt}: ${bad}`, integrity.findings);
-      }
-    } catch {
-      /* Advisory only — never let a late scan break the app or the test run. */
-    }
-  };
-  if (typeof requestIdleCallback === 'function') requestIdleCallback(run, { timeout: 2000 });
-  else setTimeout(run, 0);
 }
 
 export type { SqliteEngine };

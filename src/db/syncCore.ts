@@ -2,6 +2,8 @@ import { getDatabase, isDatabaseReady } from './core';
 import { getFailureSummary, recordFailure, recordSuccess } from './failureLog';
 import { encodeAuditState } from './auditState';
 import { toStoredNeedsTeeth } from '../utils/catalogToothRequirement';
+import { nextFreeNumber, realignSequences, SEQ_KEYS, storedDocumentNumber } from './sequences';
+import { normalizeTimestamp } from '../utils/dateUtils';
 import { IncrementalTx } from './incrementalTx';
 
 /**
@@ -14,6 +16,9 @@ import { IncrementalTx } from './incrementalTx';
  * Users are intentionally NOT synced here — credential rows are managed
  * exclusively through usersRepo with proper async hashing.
  */
+
+/** Read/archived notifications kept by the sync retention pass (O6). */
+export const NOTIFICATION_CAP = 500;
 
 export interface SyncCollections {
   cases: any[];
@@ -39,21 +44,54 @@ export interface SyncCollections {
 }
 
 let syncTimer: ReturnType<typeof setTimeout> | null = null;
-let lastError: string | null = null;
-/**
- * When this session last synced successfully. Kept in memory rather than only
- * in the failure journal because the journal deliberately skips its storage
- * write while healthy — without this, a healthy app reported "last sync never".
- */
-let lastSyncAt: string | null = null;
+const SYNC_DEBOUNCE_MS = 150;
 
-export function getLastSyncError(): string | null {
-  return lastError;
+/* Pending collections: the latest mirror that has not yet reached SQLite.
+   Kept so a failed sync keeps the dirty flag set and the restore path can
+   re-arm the newest mirror (DATA-02). */
+let pendingCollections: SyncCollections | null = null;
+
+/* ---- sync control (DATA-02) ----
+   A restore swaps the engine while React still mirrors the PRE-restore
+   collections. A debounced sync - or an armed retry - firing in that window
+   deletes the restored rows, re-inserts the old ones, and autosave persists
+   them: the restore reports success and the clinic is back on the old
+   database. backupService suspends the syncer around the swap and resumes it
+   only when the restore was refused (the previous database is live again). */
+let syncSuspended = false;
+
+/** Drops the debounced sync. Pending collections stay pending - they are
+ *  still not in SQLite, so hasPendingSync() must keep reporting them. */
+export function cancelPendingSync(): void {
+  if (syncTimer) { clearTimeout(syncTimer); syncTimer = null; }
 }
 
-/** When this session last wrote the collections to SQLite; null before then. */
-export function getLastSyncSuccessAt(): string | null {
-  return lastSyncAt;
+/** Stops the syncer for the duration of a restore. */
+export function suspendSync(): void {
+  syncSuspended = true;
+  cancelPendingSync();
+}
+
+/** Re-arms the newest mirror after a refused restore. A successful restore
+ *  stays suspended until the page reloads: the React mirror is stale then. */
+export function resumeSync(): void {
+  syncSuspended = false;
+  if (!pendingCollections || !isDatabaseReady()) return;
+  if (syncTimer) return; // already armed
+  syncTimer = setTimeout(() => {
+    syncTimer = null;
+    if (syncSuspended || !pendingCollections) return;
+    attemptSync(pendingCollections);
+  }, SYNC_DEBOUNCE_MS);
+}
+
+/**
+ * True while the latest collections have NOT reached SQLite (a sync is
+ * scheduled, or the last attempt failed). Callers that decide whether pending
+ * state is safe to discard (dirty flag, close path) must treat this as dirty.
+ */
+export function hasPendingSync(): boolean {
+  return pendingCollections !== null;
 }
 
 /** Debounced entry point (called from a useEffect on every state change). */
@@ -87,41 +125,65 @@ export function primeSyncedCollections(collections: SyncCollections): void {
   if (!lastSyncedCollections) lastSyncedCollections = collections;
 }
 
+/**
+ * Adopts freshly hydrated collections into the synced baseline without
+ * writing them back. Used for collections that load after first paint (audit
+ * events, case attachments): the rows came straight from SQLite, so treating
+ * them as already persisted keeps the load from triggering a full save.
+ */
+export function markCollectionsSynced(patch: Partial<SyncCollections>): void {
+  if (!lastSyncedCollections) return;
+  lastSyncedCollections = { ...lastSyncedCollections, ...patch };
+}
+
 export function syncCollectionsToDb(collections: SyncCollections): void {
   if (!isDatabaseReady()) return;
-  if (lastSyncedCollections && sameCollections(collections, lastSyncedCollections)) return;
+  if (lastSyncedCollections && sameCollections(collections, lastSyncedCollections)) {
+    // The mirror is back at the last persisted state.
+    pendingCollections = null;
+    return;
+  }
+  // A newer mirror supersedes whatever failed before: React state still holds
+  // the unsaved rows, so retrying THIS state (not the stale failed one) is
+  // what eventually persists them.
+  pendingCollections = collections;
+  // While a restore owns the database, record the newest mirror but arm
+  // nothing: resumeSync() re-arms it if the restore is refused.
+  if (syncSuspended) return;
   if (syncTimer) clearTimeout(syncTimer);
-  const previous = lastSyncedCollections;
   syncTimer = setTimeout(() => {
     syncTimer = null;
-    try {
-      syncNow(collections, previous);
-      lastSyncedCollections = collections;
-      lastError = null;
-      lastSyncAt = new Date().toISOString();
-      // Only touch the journal when there is a streak to clear. This runs on
-      // every debounced state change, and a localStorage write per tick would
-      // be a real cost for a counter that is normally already zero.
-      if (getFailureSummary().sync.streak > 0) recordSuccess('sync');
-    } catch (e: any) {
-      lastError = e?.message || String(e);
-      // The message from SqliteEngine already carries SQLite's own wording plus
-      // the offending statement ([sql: INSERT INTO …]), which is exactly what
-      // is needed to find the one row that aborted the whole transaction.
-      recordFailure('sync', e, {
-        cause: e?.code === 'CONSTRAINT' ? 'data-constraint' : undefined,
-        detail:
-          `rows cases=${collections.cases.length} labs=${collections.labs.length} ` +
-          `invoices=${collections.invoices.length} journal=${collections.journalEntries.length} ` +
-          `notes=${Object.values(collections.caseNotes ?? {}).reduce((n, a) => n + a.length, 0)}`,
-      });
-      // eslint-disable-next-line no-console
-      console.error('[sync] SQLite collection sync failed:', lastError);
-    }
-    // Always notify: success clears any error banner, failure raises one.
-    // A failed sync means the UI keeps running on unsaved state — never silent.
-    try { window.dispatchEvent(new CustomEvent('sync:status')); } catch { /* non-browser */ }
-  }, 150);
+    attemptSync(collections);
+  }, SYNC_DEBOUNCE_MS);
+}
+
+/** One sync attempt; on failure keeps the collections pending and re-arms. */
+function attemptSync(collections: SyncCollections): void {
+  try {
+    syncNow(collections, lastSyncedCollections);
+    lastSyncedCollections = collections;
+    pendingCollections = null;
+    // Only touch the journal when there is a streak to clear. This runs on
+    // every debounced state change, and a localStorage write per tick would
+    // be a real cost for a counter that is normally already zero.
+    if (getFailureSummary().sync.streak > 0) recordSuccess('sync');
+  } catch (e: any) {
+    // Keep the data pending: the next autosave must not look like a successful
+    // save of this rolled-back state.
+    pendingCollections = collections;
+    // The message from SqliteEngine already carries SQLite's own wording plus
+    // the offending statement ([sql: INSERT INTO …]), which is exactly what
+    // is needed to find the one row that aborted the whole transaction.
+    recordFailure('sync', e, {
+      cause: e?.code === 'CONSTRAINT' ? 'data-constraint' : undefined,
+      detail:
+        `rows cases=${collections.cases.length} labs=${collections.labs.length} ` +
+        `invoices=${collections.invoices.length} journal=${collections.journalEntries.length} ` +
+        `notes=${Object.values(collections.caseNotes ?? {}).reduce((n, a) => n + a.length, 0)}`,
+    });
+    // eslint-disable-next-line no-console
+    console.error('[sync] SQLite collection sync failed:', e?.message || e);
+  }
 }
 
 function genId(prefix: string): string {
@@ -153,13 +215,29 @@ function syncNow(c: SyncCollections, prev?: SyncCollections | null): void {
   const changed = (key: keyof SyncCollections): boolean =>
     !prev || (prev as unknown as Record<string, unknown>)[key as string]
       !== (c as unknown as Record<string, unknown>)[key as string];
+  /* case_teeth rows are a pure function of the cases collection (they are
+     built from each case's selected_teeth / tooth_details), and the table has
+     a composite PK instead of an id, so the incremental diff cannot collapse
+     its rewrite: every sync re-inserted all teeth rows one by one. When the
+     cases reference is unchanged the rows on disk are already exact - the
+     same immutable-replacement assumption `changed()` and the whole-sync skip
+     above already rest on - so the delete and the re-insert are skipped too.
+     Any case change (add, edit, delete) still rebuilds the whole table. */
+  const casesChanged = changed('cases');
+  /* Attachments load after first paint, and their rows dominate the database
+     size. The table is deleted and rebuilt from the mirror only when that
+     mirror actually changed - otherwise a sync triggered by any other
+     collection (or before the deferred load finished) would wipe the rows. */
+  const attachmentsChanged = changed('caseAttachments');
+  const notificationsChanged = changed('notifications');
 
   /* Duplicate-document-number healer. Pre-fix state can contain two payments
      sharing one PAY- number (one receipt split across several invoices) or two
      advances sharing one ADV- number (count-based generation after a
      deletion). A single duplicate aborts this whole transaction and silently
      stops ALL persistence, so the first occurrence keeps its number and later
-     ones get a deterministic -D2/-D3 suffix instead of blocking the save. */
+     ones are re-numbered from the series itself (see healDocumentNumber below)
+     instead of blocking the save. */
   const usedPaymentNumbers = new Set<string>();
   const usedAdvanceNumbers = new Set<string>();
   const usedPaymentIds = new Set<string>();
@@ -178,6 +256,7 @@ function syncNow(c: SyncCollections, prev?: SyncCollections | null): void {
   const usedCaseNumbers = new Set<string>();
   const usedInvoiceNumbers = new Set<string>();
   const usedHistoryIds = new Set<string>();
+  const usedJournalNumbers = new Set<string>();
   const usedNoteIds = new Set<string>();
   const usedQcIds = new Set<string>();
   const usedQcKeys = new Set<string>();
@@ -192,8 +271,13 @@ function syncNow(c: SyncCollections, prev?: SyncCollections | null): void {
   const liveLabIds = new Set<string>(c.labs.map((l: any) => l.id));
   const liveCaseIds = new Set<string>(c.cases.map((x: any) => x.id));
   const liveInvoiceIds = new Set<string>(c.invoices.map((i: any) => i.id));
+  const livePaymentIds = new Set<string>();
+  for (const inv of c.invoices || []) for (const p of inv.payments || []) livePaymentIds.add(p.id);
+  const liveAdvanceIds = new Set<string>((c.advancePayments || []).map((a: any) => a.id));
+  const liveAdjustmentIds = new Set<string>((c.accountAdjustments || []).map((a: any) => a.id));
   const liveCaseTypeIds = new Set<string>(c.caseTypes.map((t: any) => t.id));
-  const uniqueNumber = (value: string, used: Set<string>): string => {
+  /** Dedupe keys (QC inspections) are not document numbers; a suffixed key is fine there. */
+  const uniqueKey = (value: string, used: Set<string>): string => {
     if (!used.has(value)) { used.add(value); return value; }
     let n = 2;
     while (used.has(`${value}-D${n}`)) n++;
@@ -208,10 +292,43 @@ function syncNow(c: SyncCollections, prev?: SyncCollections | null): void {
        DDL and upserts still execute immediately. */
     const inc = new IncrementalTx(realTx);
     const tx = inc as unknown as typeof realTx;
+    /* Document-number collisions healed in this sync, surfaced through
+       app_meta below. A collision used to be renamed to a synthetic -D2 in
+       SQLite only: the UI, the printed receipt and the audit log kept the
+       original number while the stored row carried a second identity nobody
+       could see (DATA-13). */
+    const documentCollisions: Array<{ series: string; row_id: string; original: string; healed: string }> = [];
+    /**
+     * Returns a number no other document of the series carries. A duplicate is
+     * re-numbered from the series (doc_sequences is raised past it), never by
+     * appending a suffix. The allocation is stable for a stable mirror, so the
+     * same row keeps the same number on every autosave.
+     */
+    const healDocumentNumber = (
+      value: string,
+      used: Set<string>,
+      series: string,
+      key: string,
+      prefix: string,
+      rowId: string,
+    ): string => {
+      if (!used.has(value)) { used.add(value); return value; }
+      /* A previous sync may already have healed this row. Keep that number:
+         the incoming mirror still carries the duplicate, so re-allocating
+         would rename the document on every autosave. */
+      const stored = storedDocumentNumber(tx, key, rowId);
+      if (stored && stored !== value && !used.has(stored)) { used.add(stored); return stored; }
+      const healed = nextFreeNumber(tx, key, prefix, used);
+      used.add(healed);
+      documentCollisions.push({ series, row_id: rowId, original: value, healed });
+      return healed;
+    };
     // FK-aware delete order: children BEFORE parents. With PRAGMA
     // foreign_keys ON (enforced since the export() reset fix), deleting the
     // labs parent while case/invoice rows still reference it fails outright.
-    tx.run('DELETE FROM case_teeth');
+    // case_teeth is skipped when the cases collection is unchanged: the rows
+    // are rebuilt from that collection and would be identical.
+    if (casesChanged) tx.run('DELETE FROM case_teeth');
     tx.run('DELETE FROM case_status_history');
     tx.run('DELETE FROM case_notes');
     tx.run('DELETE FROM qc_inspections');
@@ -227,6 +344,21 @@ function syncNow(c: SyncCollections, prev?: SyncCollections | null): void {
     // advance_payments/account_adjustments reference labs (no cascade) and are
     // re-synced later in this transaction, so clear them before labs.
     tx.run('DELETE FROM advance_allocations');
+    /* invoice_items is owned by invoicesRepo, not by the React mirror: no
+       SyncCollection carries the lines, and this rebuild used to DELETE them
+       without ever writing one back, so every itemized invoice lost its lines
+       (description, teeth, quantity, price) within one debounce window and the
+       next autosave persisted the loss. Snapshot them first - the invoices
+       DELETE below would cascade them anyway - and restore the ones whose
+       invoice still exists afterwards. */
+    const savedInvoiceItems = (() => {
+      try {
+        return tx.all<{
+          id: string; invoice_id: string; description: string; teeth_numbers: string | null;
+          quantity: number; unit_price: number; total_price: number;
+        }>('SELECT id, invoice_id, description, teeth_numbers, quantity, unit_price, total_price FROM invoice_items');
+      } catch { return []; } // pre-001 snapshot: no invoice_items table yet
+    })();
     tx.run('DELETE FROM invoice_items');
     tx.run('DELETE FROM advance_payments');
     tx.run('DELETE FROM account_adjustments');
@@ -237,7 +369,7 @@ function syncNow(c: SyncCollections, prev?: SyncCollections | null): void {
     // dies on `UNIQUE constraint failed: attachments.id`, the SAVEPOINT rolls
     // back, and ALL persistence in the app stops (audit F1). Case attachments
     // are the only entity type this table carries.
-    tx.run('DELETE FROM attachments');
+    if (attachmentsChanged) tx.run('DELETE FROM attachments');
     tx.run('DELETE FROM cases');
     tx.run('DELETE FROM doctor_preferred_labs');
     tx.run('DELETE FROM lab_contacts');
@@ -257,26 +389,49 @@ function syncNow(c: SyncCollections, prev?: SyncCollections | null): void {
         'SELECT id, person_id, commission_rate FROM labs',
       )) savedAssignment.set(row.id, row);
     } catch { /* pre-032 snapshot: the columns are added below */ }
+    /* user_clinics.lab_id is ON DELETE CASCADE and this rebuild deletes every
+       lab: without this snapshot the next debounced save silently wiped every
+       clinic scope, and an empty scope means "unrestricted" (RBAC v2). Keep
+       the assignments whose user still exists; ones pointing at a clinic that
+       is genuinely gone are dropped below like the cascade would. */
+    const savedClinicScopes = (() => {
+      try {
+        return tx.all<{ user_id: string; lab_id: string; created_at: string }>(
+          `SELECT uc.user_id, uc.lab_id, uc.created_at
+             FROM user_clinics uc JOIN users u ON u.id = uc.user_id`,
+        );
+      } catch { return []; } // pre-026 snapshot: no user_clinics table yet
+    })();
     tx.run('DELETE FROM labs');
     // Ensure the labs table has the opening_balance columns. The browser's
     // IndexedDB may carry a snapshot from a code version where the labs table
     // predates migration 025. In that case, add the columns inline before
     // syncing so the data is never silently dropped.
-    const hasOpeningCols = ((): boolean => {
+    //
+    // One PRAGMA decides every ALTER: an `ADD COLUMN` for a column that already
+    // exists throws, and the throw used to be the normal path on every sync
+    // (two guaranteed-failing ALTERs per autosave). The columns are checked
+    // individually, so an old snapshot still gets exactly the missing ones.
+    const labColumns = ((): Set<string> => {
       try {
-        const info = tx.all<{ name: string }>('PRAGMA table_info("labs")');
-        return info.some((c) => c.name === 'opening_balance_type');
+        return new Set(tx.all<{ name: string }>('PRAGMA table_info("labs")').map((c) => c.name));
       } catch {
-        return false;
+        return new Set();
       }
     })();
-    if (!hasOpeningCols) {
+    if (!labColumns.has('opening_balance')) {
       try { tx.run('ALTER TABLE labs ADD COLUMN opening_balance REAL NOT NULL DEFAULT 0'); } catch { /* already exists */ }
+    }
+    if (!labColumns.has('opening_balance_type')) {
       try { tx.run("ALTER TABLE labs ADD COLUMN opening_balance_type TEXT NOT NULL DEFAULT 'debit'"); } catch { /* already exists */ }
     }
     // Ensure the person columns exist (migration 032) for older snapshots.
-    try { tx.run('ALTER TABLE labs ADD COLUMN person_id TEXT'); } catch { /* already exists */ }
-    try { tx.run('ALTER TABLE labs ADD COLUMN commission_rate REAL'); } catch { /* already exists */ }
+    if (!labColumns.has('person_id')) {
+      try { tx.run('ALTER TABLE labs ADD COLUMN person_id TEXT'); } catch { /* already exists */ }
+    }
+    if (!labColumns.has('commission_rate')) {
+      try { tx.run('ALTER TABLE labs ADD COLUMN commission_rate REAL'); } catch { /* already exists */ }
+    }
 
     for (const l of c.labs) {
       const saved = savedAssignment.get(l.id);
@@ -320,8 +475,20 @@ function syncNow(c: SyncCollections, prev?: SyncCollections | null): void {
         );
       }
     }
+    // Re-insert the clinic scopes the labs rebuild cascade-deleted. A scope
+    // for a clinic no longer in the mirror is a real deletion and stays gone.
+    for (const s of savedClinicScopes) {
+      if (!liveLabIds.has(s.lab_id)) continue;
+      tx.run(
+        'INSERT OR REPLACE INTO user_clinics (user_id, lab_id, created_at) VALUES (?, ?, ?)',
+        [s.user_id, s.lab_id, s.created_at],
+      );
+    }
     // (doctor_preferred_labs already emptied up front for FK-safe ordering)
     for (const d of c.doctorPreferences) {
+      // REAL FK to labs (ON DELETE CASCADE): a preference whose lab is not in
+      // state aborts the one sync transaction and stops ALL persistence.
+      if (!liveLabIds.has(d.lab_id)) continue;
       tx.run(
         `INSERT OR REPLACE INTO doctor_preferred_labs (id, doctor_name, lab_id, lab_name, created_at) VALUES (?, ?, ?, ?, ?)`,
         [d.id, d.doctor_name ?? '', d.lab_id, d.lab_name ?? '', d.created_at ?? now]
@@ -369,7 +536,9 @@ function syncNow(c: SyncCollections, prev?: SyncCollections | null): void {
     // (children already emptied up front for FK-safe ordering)
     for (const cse of c.cases) {
       if (!liveLabIds.has(cse.lab_id)) continue; // cases.lab_id FK -> labs
-      const caseNumber = uniqueNumber(String(cse.case_number || 'DS-LEGACY'), usedCaseNumbers);
+      const caseNumber = healDocumentNumber(
+        String(cse.case_number || 'DS-LEGACY'), usedCaseNumbers, 'case', SEQ_KEYS.case, 'DS', cse.id,
+      );
       tx.run(
         // `department` was added to the schema in migration 015 and is written
         // by casesRepo, but this rebuild omitted it: the bench-department panel
@@ -390,18 +559,24 @@ function syncNow(c: SyncCollections, prev?: SyncCollections | null): void {
          cse.price ?? 0, cse.discount ?? 0, cse.final_price ?? 0, cse.instructions ?? null,
          cse.photo_url ?? null, cse.status ?? 'received', cse.archived_at ?? null, cse.created_at ?? now, cse.updated_at ?? now]
       );
-      const details = cse.tooth_details || {};
-      const seenTeeth = new Set<number>();
-      for (const tooth of cse.selected_teeth || []) {
-        if (seenTeeth.has(tooth)) continue; // PK (case_id, tooth_number): one row per tooth
-        seenTeeth.add(tooth);
-        const d = details[tooth] || {};
-        tx.run(
-          `INSERT INTO case_teeth (case_id, tooth_number, shade, prep_type, material, notes, implant_brand, implant_size)
-           VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
-          [cse.id, tooth, d.shade ?? null, d.prep_type ?? null, d.material ?? null,
-           d.notes ?? null, d.implant_brand ?? null, d.implant_size ?? null]
-        );
+      if (casesChanged) {
+        const details = cse.tooth_details || {};
+        const seenTeeth = new Set<number>();
+        for (const rawTooth of cse.selected_teeth || []) {
+          // case_teeth.tooth_number is INTEGER with CHECK (11..48): a string
+          // "18" from an import or a stray 99 aborted the whole sync.
+          const tooth = Number(rawTooth);
+          if (!Number.isInteger(tooth) || tooth < 11 || tooth > 48) continue;
+          if (seenTeeth.has(tooth)) continue; // PK (case_id, tooth_number): one row per tooth
+          seenTeeth.add(tooth);
+          const d = details[tooth] || {};
+          tx.run(
+            `INSERT INTO case_teeth (case_id, tooth_number, shade, prep_type, material, notes, implant_brand, implant_size)
+             VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
+            [cse.id, tooth, d.shade ?? null, d.prep_type ?? null, d.material ?? null,
+             d.notes ?? null, d.implant_brand ?? null, d.implant_size ?? null]
+          );
+        }
       }
       for (const h of cse.history || []) {
         let hid = h.id || genId('h');
@@ -423,7 +598,7 @@ function syncNow(c: SyncCollections, prev?: SyncCollections | null): void {
           [nid, cse.id, n.note_text ?? '', n.author ?? 'System', n.created_at ?? now, n.updated_at ?? null]
         );
       }
-      for (const a of c.caseAttachments[cse.id] || []) {
+      if (attachmentsChanged) for (const a of c.caseAttachments[cse.id] || []) {
         // The table has real `size_bytes` (INTEGER) and `checksum` columns.
         // This block used to write NULL into both and park the human-readable
         // size in `description`, which meant: quota/dedupe features (attachment
@@ -448,19 +623,27 @@ function syncNow(c: SyncCollections, prev?: SyncCollections | null): void {
     // Rows are never updated: the rebuild deletes and re-inserts every event so
     // the quality history (and every derived KPI) survives a boot sync.
     // (qc_inspections already emptied up front for FK-safe ordering)
+    const QC_RESULTS = new Set(['pass', 'fail']);
     for (const qc of c.qcInspections || []) {
       // A QC row whose case is gone (deleted/wiped/restored away) would trip the
       // case FK and abort this whole transaction — the case is its parent, skip it.
       if (!liveCaseIds.has(qc.case_id)) continue;
+      // The schema CHECKs result IN ('pass','fail'), inspection_no >= 1 and
+      // kind IN ('inspection','correction'). A doubtful result is not stored
+      // as either outcome (skip); counter and kind are coerced.
+      if (!QC_RESULTS.has(qc.result)) continue;
+      const inspectionNo =
+        Number.isInteger(qc.inspection_no) && qc.inspection_no >= 1 ? qc.inspection_no : 1;
+      const kind = qc.kind === 'correction' ? 'correction' : 'inspection';
       let qcId = qc.id || genId('qc');
       if (usedQcIds.has(qcId)) qcId = genId('qc');
       usedQcIds.add(qcId);
-      const qcKey = uniqueNumber(String(qc.dedupe_key || genId('qc-key')), usedQcKeys);
+      const qcKey = uniqueKey(String(qc.dedupe_key || genId('qc-key')), usedQcKeys);
       tx.run(
         `INSERT INTO qc_inspections (id, case_id, case_number, inspection_no, kind, result, reason_code, reason_text,
                                      checklist, inspector, notes, supersedes_id, dedupe_key, created_at)
          VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-        [qcId, qc.case_id, qc.case_number ?? null, qc.inspection_no ?? 1, qc.kind ?? 'inspection',
+        [qcId, qc.case_id, qc.case_number ?? null, inspectionNo, kind,
          qc.result, qc.reason_code ?? null, qc.reason_text ?? null, qc.checklist ?? null,
          qc.inspector ?? 'System', qc.notes ?? null, qc.supersedes_id ?? null, qcKey, qc.created_at ?? now]
       );
@@ -499,11 +682,28 @@ function syncNow(c: SyncCollections, prev?: SyncCollections | null): void {
   const seenJournalEntryIds = new Set<string>();
     for (const j of c.journalEntries) {
       if (seenJournalEntryIds.has(j.id)) continue;
+      // Drop journals whose referenced money document is gone: keeping them
+      // leaves orphan reference targets (integrity check) and stale ledger
+      // rows. The source document is the owner of the posting.
+      if (j.reference_id) {
+        const rt = j.reference_type;
+        const rid = j.reference_id;
+        const orphan =
+          (rt === 'invoice' && liveInvoiceIds.size > 0 && !liveInvoiceIds.has(rid)) ||
+          (rt === 'payment' && livePaymentIds.size > 0 && !livePaymentIds.has(rid)) ||
+          (rt === 'advance_payment' && liveAdvanceIds.size > 0 && !liveAdvanceIds.has(rid)) ||
+          (rt === 'advance_allocation' && liveInvoiceIds.size > 0 && !liveInvoiceIds.has(rid)) ||
+          (rt === 'adjustment' && liveAdjustmentIds.size > 0 && !liveAdjustmentIds.has(rid));
+        if (orphan) continue;
+      }
       seenJournalEntryIds.add(j.id);
+      const healedJournalNumber = healDocumentNumber(
+        String(j.journal_number || `JRN-${j.id}`), usedJournalNumbers, 'journal', SEQ_KEYS.journal, 'JE', j.id,
+      );
       tx.run(
         `INSERT INTO journal_entries (id, journal_number, date, event_type, reference_type, reference_id, reference_number, lab_id, lab_name, case_id, case_number, description, created_at, created_by)
          VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-        [j.id, j.journal_number, j.date, j.event_type, j.reference_type || null, j.reference_id || null,
+        [j.id, healedJournalNumber, j.date, j.event_type, j.reference_type || null, j.reference_id || null,
          j.reference_number || null, j.lab_id || null, j.lab_name || null,
          j.case_id || null, j.case_number || null, j.description,
          j.created_at ?? now, j.created_by]
@@ -547,9 +747,12 @@ function syncNow(c: SyncCollections, prev?: SyncCollections | null): void {
 
     // ── invoices (+ payments + proof attachments) — after labs, cases & journal ──
     // (invoices/payments/attachments already emptied up front for FK-safe ordering)
+    const writtenInvoiceIds = new Set<string>();
     for (const inv of c.invoices) {
       if (!liveLabIds.has(inv.lab_id)) continue; // invoices.lab_id FK -> labs
-      const invoiceNumber = uniqueNumber(String(inv.invoice_number || 'INV-LEGACY'), usedInvoiceNumbers);
+      const invoiceNumber = healDocumentNumber(
+        String(inv.invoice_number || 'INV-LEGACY'), usedInvoiceNumbers, 'invoice', SEQ_KEYS.invoice, 'INV', inv.id,
+      );
       const journalId =
         inv.journal_id && knownJournalIds.has(inv.journal_id)
           ? inv.journal_id
@@ -565,11 +768,14 @@ function syncNow(c: SyncCollections, prev?: SyncCollections | null): void {
          inv.due_date || null, journalId, inv.credit_notes_total ?? 0,
          inv.created_at ?? now, now]
       );
+      writtenInvoiceIds.add(inv.id);
       (inv.payments || []).forEach((p: any, pIdx: number) => {
         let pid = p.id || `${inv.id}-p${pIdx}`;
         if (usedPaymentIds.has(pid)) pid = genId('pmt');
         usedPaymentIds.add(pid);
-        const payNum = p.payment_number ? uniqueNumber(String(p.payment_number), usedPaymentNumbers) : null;
+        const payNum = p.payment_number
+          ? healDocumentNumber(String(p.payment_number), usedPaymentNumbers, 'payment', SEQ_KEYS.payment, 'PAY', pid)
+          : null;
         tx.run(
           // journal_id is stamped on every payment by useTransactionCommands.
           // Omitting it here unlinked each payment from its double-entry record
@@ -623,6 +829,17 @@ function syncNow(c: SyncCollections, prev?: SyncCollections | null): void {
         }
       });
     }
+    // Write the itemized lines back for invoices that were actually rebuilt.
+    // An invoice deleted from state must take its items with it: re-inserting
+    // them would violate invoice_items.invoice_id -> invoices.id.
+    for (const it of savedInvoiceItems) {
+      if (!writtenInvoiceIds.has(it.invoice_id)) continue;
+      tx.run(
+        `INSERT OR REPLACE INTO invoice_items (id, invoice_id, description, teeth_numbers, quantity, unit_price, total_price)
+         VALUES (?, ?, ?, ?, ?, ?, ?)`,
+        [it.id, it.invoice_id, it.description, it.teeth_numbers, it.quantity, it.unit_price, it.total_price]
+      );
+    }
 
     // ── advances ──
     tx.run('DELETE FROM advance_payments');
@@ -631,7 +848,9 @@ function syncNow(c: SyncCollections, prev?: SyncCollections | null): void {
       let advId = adv.id || genId('adv');
       if (usedAdvanceIds.has(advId)) advId = genId('adv');
       usedAdvanceIds.add(advId);
-      const advNum = uniqueNumber(String(adv.payment_number || genId('ADV')), usedAdvanceNumbers);
+      const advNum = healDocumentNumber(
+        String(adv.payment_number || genId('ADV')), usedAdvanceNumbers, 'advance', SEQ_KEYS.advance, 'ADV', advId,
+      );
       tx.run(
         `INSERT INTO advance_payments (id, payment_number, receipt_number, lab_id, lab_name, amount, allocated_amount, remaining_amount,
                                        payment_method, payment_date, reference_number, notes, recorded_by, status,
@@ -731,7 +950,7 @@ function syncNow(c: SyncCollections, prev?: SyncCollections | null): void {
     // generation: one duplicate would abort this entire transaction and
     // silently stop ALL persistence for the profile (no saves at all).
     // First occurrence wins; later duplicates are dropped.
-    if (changed('notifications')) {
+    if (notificationsChanged) {
       const seenNotificationIds = new Set<string>();
       // Enum healer. `notifications.type` is a CHECK list, and state can hold a
       // type the schema no longer accepts (a retired kind, or an import that
@@ -763,39 +982,64 @@ function syncNow(c: SyncCollections, prev?: SyncCollections | null): void {
        them silently, including module locks, auth events and month-close rows,
        and invoice-number retirement depends on intact INVOICE_VOIDED rows.
 
-       Merge instead: keep DB-only rows, upsert the mirrored ones.
+       Merge instead: keep DB-only rows, and insert mirrored ones that are
+       missing. A mirrored row that already exists is left exactly as stored.
 
-       The table is append-only and unbounded, so rewriting every row on every
-       save made the cost of a save grow with the whole audit history. The
-       WHERE below turns an upsert whose stored payload already matches into a
-       true no-op (no row version, no index churn), while a row that actually
-       diverged - e.g. a legacy double-encoded old_state - still heals. */
+       The table is append-only (migration 043 enforces it with triggers), so
+       the merge may never rewrite history: ON CONFLICT DO NOTHING means a
+       diverged React row cannot change the actor, action or before/after
+       state of an event that was already recorded. It also keeps the save
+       cost flat - rewriting every matching row made a save grow with the
+       whole audit history. Rows a legacy bug stored double-encoded are
+       repaired by the audit-state codec on read, not by rewriting the row. */
     if (changed('auditEvents')) {
-      for (const a of c.auditEvents) {
-        if (seenAuditEventIds.has(a.id)) continue; // dedup: one row per event
-        seenAuditEventIds.add(a.id);
-        tx.run(
-          `INSERT INTO audit_events (id, timestamp, actor, action, entity_type, entity_id, entity_ref, reason, old_state, new_state, notes)
-           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-           ON CONFLICT(id) DO UPDATE SET timestamp=excluded.timestamp, actor=excluded.actor, action=excluded.action,
-             entity_type=excluded.entity_type, entity_id=excluded.entity_id, entity_ref=excluded.entity_ref,
-             reason=excluded.reason, old_state=excluded.old_state, new_state=excluded.new_state, notes=excluded.notes
-           WHERE audit_events.timestamp IS NOT excluded.timestamp
-              OR audit_events.actor IS NOT excluded.actor
-              OR audit_events.action IS NOT excluded.action
-              OR audit_events.entity_type IS NOT excluded.entity_type
-              OR audit_events.entity_id IS NOT excluded.entity_id
-              OR audit_events.entity_ref IS NOT excluded.entity_ref
-              OR audit_events.reason IS NOT excluded.reason
-              OR audit_events.old_state IS NOT excluded.old_state
-              OR audit_events.new_state IS NOT excluded.new_state
-              OR audit_events.notes IS NOT excluded.notes`,
-          [a.id, a.timestamp, a.actor, a.action, a.entity_type, a.entity_id, a.entity_ref || null,
-           a.reason || null, encodeAuditState(a.old_state),
-           encodeAuditState(a.new_state), a.notes || null]
-        );
-      }
+    for (const a of c.auditEvents) {
+      if (seenAuditEventIds.has(a.id)) continue; // dedup: one row per event
+      seenAuditEventIds.add(a.id);
+      tx.run(
+        `INSERT INTO audit_events (id, timestamp, actor, action, entity_type, entity_id, entity_ref, reason, old_state, new_state, notes)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+         ON CONFLICT(id) DO NOTHING`,
+        [a.id, normalizeTimestamp(a.timestamp) || now, a.actor, a.action, a.entity_type, a.entity_id, a.entity_ref || null,
+         a.reason || null, encodeAuditState(a.old_state),
+         encodeAuditState(a.new_state), a.notes || null]
+      );
+    }
+    }
+
+    /* Surface every healed collision instead of renaming silently, and leave
+       the counters aligned with the documents this rebuild just wrote so the
+       next allocation can never reissue a live number (DATA-13).
+
+       Both are gated on an actual collision because this runs at the end of
+       EVERY sync: realignSequences is nine full table scans (cases, invoices,
+       payments, advances, the four adjustment series, journal entries) plus
+       its counter upserts, and on a large database that is pure overhead when
+       nothing was healed. The gate is safe by construction: nextFreeNumber
+       already raises the counter of the series it heals, and nextNumber
+       re-derives its floor from the documents before allocating - so a sync
+       that healed nothing has nothing to align. realignSequences stays in
+       place for imports/restores that carry documents without their counters
+       (legacyMigrator). */
+    if (documentCollisions.length > 0) {
+      tx.run(
+        `INSERT OR REPLACE INTO app_meta (key, value) VALUES ('document_number_collisions', ?)`,
+        [JSON.stringify(documentCollisions)],
+      );
+      realignSequences(tx);
     }
     inc.apply(now);
+    /* O6 retention: unread alerts are never dropped, but read/archived ones
+       beyond the newest NOTIFICATION_CAP are pruned so the table cannot grow
+       forever. Runs AFTER apply on the real transaction: the statement carries
+       a WHERE clause, so the recording proxy executes it immediately, and
+       before apply it would prune the old rows only for the pending inserts
+       to put them back. */
+    if (notificationsChanged) {
+      realTx.run(
+        `DELETE FROM notifications WHERE read = 1 AND id NOT IN ` +
+        `(SELECT id FROM notifications WHERE read = 1 ORDER BY created_at DESC, id DESC LIMIT ${NOTIFICATION_CAP})`,
+      );
+    }
   });
 }

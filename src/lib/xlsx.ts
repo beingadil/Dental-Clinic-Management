@@ -78,10 +78,32 @@ const colName = (index: number): string => {
   return name;
 };
 
-/** A tab name Excel will accept: no illegal characters, 31 characters max. */
+/** A tab name Excel will accept: no illegal characters, 31 characters max,
+ *  and no leading/trailing apostrophe or period (Excel rejects both edges). */
 const safeSheetName = (name: string, index: number): string => {
-  const cleaned = String(name || `Sheet${index + 1}`).replace(/[\\/?*[\]:]/g, ' ').slice(0, 31);
-  return cleaned.trim() || `Sheet${index + 1}`;
+  const fallback = `Sheet${index + 1}`;
+  const cleaned = String(name || fallback)
+    .replace(/[\\/?*[\]:]/g, ' ')
+    .replace(/^['.]+|['.]+$/g, '')
+    .slice(0, 31)
+    .replace(/['.\s]+$/g, '');
+  return cleaned.trim() || fallback;
+};
+
+/**
+ * Excel compares tab names case-insensitively and silently discards a
+ * duplicate - the workbook opens with a "repair" prompt and one sheet is
+ * gone. Truncation to 31 characters makes collisions easy, so every name
+ * gets a numeric suffix until it is unique in this workbook.
+ */
+const uniqueSheetName = (base: string, used: Set<string>): string => {
+  let name = base;
+  for (let n = 2; used.has(name.toLowerCase()); n++) {
+    const suffix = ` (${n})`;
+    name = `${base.slice(0, 31 - suffix.length).replace(/['.\s]+$/g, '')}${suffix}`;
+  }
+  used.add(name.toLowerCase());
+  return name;
 };
 
 const sheetXml = (sheet: XlsxSheet): string => {
@@ -272,7 +294,8 @@ function zip(entries: ZipEntry[]): Uint8Array {
  */
 export function buildXlsx(sheets: XlsxSheet[]): Uint8Array {
   const list = sheets.length ? sheets : [{ name: 'Sheet1', rows: [[{ value: '' }]] }];
-  const names = list.map((s, i) => safeSheetName(s.name, i));
+  const usedNames = new Set<string>();
+  const names = list.map((s, i) => uniqueSheetName(safeSheetName(s.name, i), usedNames));
 
   const contentTypes =
     '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>' +

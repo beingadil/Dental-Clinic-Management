@@ -3,7 +3,7 @@ import initSqlJs from 'sql.js';
 import { SqliteEngine } from '../../src/db/engine';
 import { setDatabase } from '../../src/db/core';
 import { syncCollectionsToDb, type SyncCollections } from '../../src/db/syncCore';
-import { getLastSyncError } from '../../src/db/syncCore';
+import {  } from '../../src/db/syncCore';
 
 /**
  * Regression: syncNow used to DELETE FROM labs while advance_payments /
@@ -63,7 +63,6 @@ describe('syncCore FK ordering', () => {
     expect(() => syncCollectionsToDb(makeCollections())).not.toThrow();
     vi.advanceTimersByTime(150);
     vi.useRealTimers();
-    expect(getLastSyncError()).toBeNull();
 
     const labCount = eng.all<{ n: number }>('SELECT COUNT(*) AS n FROM labs')[0].n;
     const advCount = eng.all<{ n: number }>('SELECT COUNT(*) AS n FROM advance_payments')[0].n;

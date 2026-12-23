@@ -12,11 +12,15 @@
 //!
 //! UI actions are emitted, not executed: a `navigate` / `fillForm` tool call
 //! becomes a `jarvis-ui-action` event that `JarvisProvider` applies to React
-//! state, exactly as AGENTS.md describes.
+//! state, exactly as AGENTS.md describes. The event is not a blind channel:
+//! the call is validated against the UI's own view/form allowlists, stamped
+//! with a per-process nonce the listener checks, and audit-logged before it
+//! is emitted.
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 use std::fs;
-use std::path::PathBuf;
+use std::io::{self, Write};
+use std::path::{Path, PathBuf};
 use std::time::Duration;
 use tauri::{AppHandle, Emitter, Manager};
 
@@ -28,6 +32,11 @@ const STORE_FILE: &str = "jarvis-ai.json";
 pub struct JarvisAiStore {
     #[serde(default)]
     keys: BTreeMap<String, String>,
+    /// The base URL each non-built-in key was saved for. A key is only ever
+    /// sent to its own endpoint: the webview supplies `baseUrl` on every
+    /// request, and that must not be able to redirect a stored key.
+    #[serde(default)]
+    endpoints: BTreeMap<String, String>,
 }
 
 fn store_path(app: &AppHandle) -> Result<PathBuf, String> {
@@ -35,7 +44,14 @@ fn store_path(app: &AppHandle) -> Result<PathBuf, String> {
         .path()
         .app_data_dir()
         .map_err(|e| format!("cannot resolve app data dir: {e}"))?;
-    fs::create_dir_all(&dir).map_err(|e| format!("cannot create app data dir: {e}"))?;
+    store_path_in(&dir)
+}
+
+/// Resolves the key-store file inside `dir`, creating and restricting the
+/// directory first: the sealed keys must never be born into an inherited,
+/// possibly world-readable ACL.
+fn store_path_in(dir: &Path) -> Result<PathBuf, String> {
+    crate::dir_guard::prepare_private_dir(dir)?;
     Ok(dir.join(STORE_FILE))
 }
 
@@ -117,36 +133,111 @@ fn unprotect(bytes: &[u8]) -> Result<Vec<u8>, String> {
     Ok(bytes.to_vec())
 }
 
-fn read_store(app: &AppHandle) -> JarvisAiStore {
-    let Ok(path) = store_path(app) else {
-        return JarvisAiStore::default();
-    };
-    let Ok(raw) = fs::read(&path) else {
-        return JarvisAiStore::default();
+/// Reads the key store from `path`.
+///
+/// A missing file is an empty store (first run). Anything else - an I/O
+/// error, a sealed file this account cannot unprotect, corrupt JSON - is an
+/// ERROR, never an empty store: the callers read-modify-write, so pretending
+/// "no keys" here would make the next key edit silently delete every other
+/// provider key.
+fn read_store_at(path: &Path) -> Result<JarvisAiStore, String> {
+    let raw = match fs::read(path) {
+        Ok(raw) => raw,
+        Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(JarvisAiStore::default()),
+        Err(e) => return Err(format!("cannot read the AI key file: {e}")),
     };
     let body = if raw.starts_with(SEALED_MAGIC) {
-        match unprotect(&raw[SEALED_MAGIC.len()..]) {
-            Ok(plain) => plain,
-            // Not readable for this user (copied file, other account): the
-            // keys are gone, and the next write replaces the file.
-            Err(_) => return JarvisAiStore::default(),
-        }
+        unprotect(&raw[SEALED_MAGIC.len()..])?
     } else {
         raw // legacy plaintext JSON
     };
-    serde_json::from_slice::<JarvisAiStore>(&body).unwrap_or_default()
+    serde_json::from_slice::<JarvisAiStore>(&body)
+        .map_err(|e| format!("the AI key file is corrupt: {e}"))
 }
 
-fn write_store(app: &AppHandle, store: &JarvisAiStore) -> Result<(), String> {
-    let path = store_path(app)?;
-    let tmp = path.with_extension("json.tmp");
+/// Writes `bytes` to `path` through a sibling temp file, fsyncing before the
+/// rename: a power loss can leave the old file or the new one, never a
+/// half-written store under the real name.
+fn write_file_durably(path: &Path, bytes: &[u8]) -> Result<(), String> {
+    let name = path
+        .file_name()
+        .and_then(|n| n.to_str())
+        .unwrap_or("jarvis-ai.json");
+    let tmp = path.with_file_name(format!("{name}.tmp"));
+    {
+        let mut f = crate::dir_guard::create_private_file(&tmp).map_err(|e| {
+            let _ = fs::remove_file(&tmp);
+            format!("cannot write AI key file: {e}")
+        })?;
+        if let Err(e) = f.write_all(bytes) {
+            let _ = fs::remove_file(&tmp);
+            return Err(format!("cannot write AI key file: {e}"));
+        }
+        if let Err(e) = f.sync_all() {
+            let _ = fs::remove_file(&tmp);
+            return Err(format!("cannot flush AI key file: {e}"));
+        }
+    }
+    fs::rename(&tmp, path).map_err(|e| format!("cannot save AI key file: {e}"))
+}
+
+/// Replaces the key store at `path`.
+///
+/// The store being replaced is kept as `<file>.bak` first: if the main file
+/// is ever corrupt or unreadable, the backup is the last known-good copy of
+/// every provider key.
+fn write_store_at(path: &Path, store: &JarvisAiStore) -> Result<(), String> {
     let body = serde_json::to_vec_pretty(store).map_err(|e| e.to_string())?;
     let sealed = protect(&body)?;
     let mut out = Vec::with_capacity(SEALED_MAGIC.len() + sealed.len());
     out.extend_from_slice(SEALED_MAGIC);
     out.extend_from_slice(&sealed);
-    fs::write(&tmp, out).map_err(|e| format!("cannot write AI key file: {e}"))?;
-    fs::rename(&tmp, &path).map_err(|e| format!("cannot save AI key file: {e}"))
+
+    if path.is_file() {
+        let previous =
+            fs::read(path).map_err(|e| format!("cannot read the previous AI key file: {e}"))?;
+        write_file_durably(&path.with_extension("json.bak"), &previous)?;
+    }
+    write_file_durably(path, &out)
+}
+
+fn read_store(app: &AppHandle) -> Result<JarvisAiStore, String> {
+    read_store_at(&store_path(app)?)
+}
+
+/// Read-modify-write one provider entry. Split from the command so the
+/// "a failed read must not rewrite the file" contract is testable on disk.
+///
+/// `base_url` is the endpoint the operator saved the key for. It is stored
+/// beside the key; `None` keeps an existing pin (rotating a key must not
+/// silently unpin the provider), and clearing the key clears the pin too.
+fn set_key_at(
+    path: &Path,
+    id: &str,
+    key: &str,
+    base_url: Option<&str>,
+) -> Result<bool, String> {
+    let mut store = read_store_at(path)?;
+    if key.is_empty() {
+        store.keys.remove(id);
+        store.endpoints.remove(id);
+    } else {
+        // Built-in ids are pinned in code; a stored endpoint for them would
+        // only be misleading.
+        if let Some(raw) = base_url.filter(|_| pinned_url(id).is_none()) {
+            store.endpoints.insert(id.to_string(), normalize_endpoint(raw)?);
+        }
+        store.keys.insert(id.to_string(), key.to_string());
+    }
+    write_store_at(path, &store)?;
+    Ok(!key.is_empty())
+}
+
+fn clear_key_at(path: &Path, id: &str) -> Result<(), String> {
+    let mut store = read_store_at(path)?;
+    store.keys.remove(id);
+    store.endpoints.remove(id);
+    write_store_at(path, &store)
 }
 
 /// Provider ids are fixed, lowercase slugs — never a path or a URL.
@@ -162,35 +253,35 @@ fn normalize_provider_id(raw: &str) -> Result<String, String> {
 }
 
 /// Stores a provider key on disk. An empty key clears it.
+///
+/// `base_url` is the endpoint the key belongs to (the custom provider's URL).
+/// It is saved with the key so a later request cannot redirect that key to
+/// another host; built-in providers are pinned in Rust and ignore it.
 #[tauri::command]
-pub fn jarvis_ai_set_key(app: AppHandle, provider_id: String, key: String) -> Result<bool, String> {
+pub fn jarvis_ai_set_key(
+    app: AppHandle,
+    provider_id: String,
+    key: String,
+    base_url: Option<String>,
+) -> Result<bool, String> {
     let id = normalize_provider_id(&provider_id)?;
     let trimmed = key.trim();
     if trimmed.len() > 512 {
         return Err("API key is implausibly long".into());
     }
-    let mut store = read_store(&app);
-    if trimmed.is_empty() {
-        store.keys.remove(&id);
-    } else {
-        store.keys.insert(id.clone(), trimmed.to_string());
-    }
-    write_store(&app, &store)?;
-    Ok(!trimmed.is_empty())
+    set_key_at(&store_path(&app)?, &id, trimmed, base_url.as_deref())
 }
 
 #[tauri::command]
 pub fn jarvis_ai_clear_key(app: AppHandle, provider_id: String) -> Result<(), String> {
     let id = normalize_provider_id(&provider_id)?;
-    let mut store = read_store(&app);
-    store.keys.remove(&id);
-    write_store(&app, &store)
+    clear_key_at(&store_path(&app)?, &id)
 }
 
 /// Which providers have a key. Presence only — values never leave Rust.
 #[tauri::command]
 pub fn jarvis_ai_keys_present(app: AppHandle) -> Result<Vec<String>, String> {
-    Ok(read_store(&app).keys.keys().cloned().collect())
+    Ok(read_store(&app)?.keys.keys().cloned().collect())
 }
 
 /// The webview sends camelCase keys — `baseUrl`, `extraHeaders` — exactly as
@@ -261,11 +352,167 @@ pub struct ChatReply {
     detail: Option<String>,
 }
 
-#[derive(Serialize, Clone)]
+#[derive(Serialize, Clone, Debug, PartialEq)]
 pub struct UiAction {
     action: String,
     target: String,
     data: serde_json::Value,
+    /// The per-process secret stamped on every emitted action. The
+    /// `JarvisProvider` listener compares it with `jarvis_ui_action_nonce()`
+    /// before applying anything, so a blind `emit('jarvis-ui-action', …)`
+    /// from another script is ignored. (Narrowing the webview's event-emit
+    /// capability is the other half of that boundary.)
+    nonce: String,
+}
+
+/// File the Rust-emitted UI actions are audited to, in the app data dir.
+const UI_ACTION_AUDIT_FILE: &str = "jarvis-ui-actions.log";
+
+/// The canonical view ids the shell can show. MIRROR of `NAV_VIEW_IDS` in
+/// `src/services/voiceRegistry.ts` (derived there from the NAV table) - keep
+/// both in step. A navigate target outside this list is refused in Rust.
+const NAV_VIEW_IDS: [&str; 12] = [
+    "dashboard",
+    "cases",
+    "labs",
+    "billing",
+    "general_ledger",
+    "statements",
+    "insights",
+    "analytics",
+    "catalog",
+    "notifications",
+    "settings",
+    "print-invoices",
+];
+
+/// Forms a fill_form action may populate. MIRROR of the `useJarvisForm`
+/// registrations in `src/services/jarvisForms.ts` (CaseDetailModal,
+/// RecordTransactionModal) - keep both in step.
+const FORM_TARGETS: [&str; 2] = ["record-transaction-modal", "case-detail-modal"];
+
+/// Fields one fill_form payload may carry. The forms have a handful; the
+/// bound stops a model reply from pushing an unbounded blob into React state.
+const MAX_FORM_FIELDS: usize = 32;
+
+/// The per-process nonce the UI-action event is namespaced with.
+///
+/// Never persisted and never derived from anything the webview supplies:
+/// `RandomState` is seeded by the OS per instance. The listener fetches it
+/// through `jarvis_ui_action_nonce` once and drops any event carrying a
+/// different value.
+fn ui_action_nonce() -> &'static str {
+    static NONCE: std::sync::OnceLock<String> = std::sync::OnceLock::new();
+    NONCE.get_or_init(|| {
+        use std::hash::{BuildHasher, Hasher};
+        let mut hasher = std::collections::hash_map::RandomState::new().build_hasher();
+        hasher.write_u32(std::process::id());
+        if let Ok(now) = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH) {
+            hasher.write_u128(now.as_nanos());
+        }
+        format!("{:016x}", hasher.finish())
+    })
+}
+
+/// What `fillJarvisForm` accepts: a scalar, null, or a flat array of scalars.
+/// A nested object is not form data and is refused.
+fn is_form_field_value(value: &serde_json::Value) -> bool {
+    use serde_json::Value;
+    match value {
+        Value::Null | Value::String(_) | Value::Number(_) | Value::Bool(_) => true,
+        Value::Array(items) => items.iter().all(|v| {
+            matches!(v, Value::Null | Value::String(_) | Value::Number(_) | Value::Bool(_))
+        }),
+        Value::Object(_) => false,
+    }
+}
+
+/// Validates one model tool call into a UI action, or refuses it.
+///
+/// `target` comes from model output and is applied straight to React state,
+/// so it is checked against the same allowlists the UI knows: a view id the
+/// shell can show and a form that can register. Unknown tool names,
+/// malformed arguments and unexpected payload shapes return `None` - nothing
+/// is emitted for a call Rust does not fully understand.
+fn ui_action_for_call(call: &ToolCall, nonce: &str) -> Option<UiAction> {
+    let args: serde_json::Value = serde_json::from_str(&call.function.arguments).ok()?;
+    let args = args.as_object()?;
+    match call.function.name.as_str() {
+        "navigate" => {
+            let view = args.get("view")?.as_str()?;
+            if !NAV_VIEW_IDS.contains(&view) {
+                return None;
+            }
+            Some(UiAction {
+                action: "navigate".into(),
+                target: view.to_string(),
+                data: serde_json::Value::Null,
+                nonce: nonce.to_string(),
+            })
+        }
+        "fillForm" => {
+            let target = args.get("target")?.as_str()?;
+            if !FORM_TARGETS.contains(&target) {
+                return None;
+            }
+            let data = args.get("data")?.as_object()?;
+            if data.len() > MAX_FORM_FIELDS || !data.values().all(is_form_field_value) {
+                return None;
+            }
+            Some(UiAction {
+                action: "fill_form".into(),
+                target: target.to_string(),
+                data: serde_json::Value::Object(data.clone()),
+                nonce: nonce.to_string(),
+            })
+        }
+        _ => None,
+    }
+}
+
+/// Serializes an action for the event only when it carries the nonce the
+/// listener is currently expecting. `ui_action_for_call` stamps the process
+/// nonce, so a mismatch is a bug - and one that must drop the event rather
+/// than apply an action nobody can correlate.
+fn ui_action_payload(action: &UiAction, expected_nonce: &str) -> Option<serde_json::Value> {
+    if action.nonce != expected_nonce {
+        return None;
+    }
+    serde_json::to_value(action).ok()
+}
+
+/// One audit line for an emitted UI action: when, which origin, what kind and
+/// target. The form VALUES are deliberately not recorded - they can hold
+/// patient names and money amounts, and the audit trail must not become a
+/// second copy of the data.
+fn ui_action_audit_line(action: &UiAction, stamp: &str) -> String {
+    format!(
+        "{stamp} origin=jarvis-llm action={} target={}\n",
+        action.action, action.target
+    )
+}
+
+/// Appends one audit line. Best-effort at the caller, but an action that
+/// cannot be recorded is not emitted at all (see `emit_ui_action`).
+fn append_ui_action_audit(path: &Path, action: &UiAction) -> Result<(), String> {
+    use std::io::Write as _;
+    let mut file = fs::OpenOptions::new()
+        .create(true)
+        .append(true)
+        .open(path)
+        .map_err(|e| format!("cannot open the UI action audit log: {e}"))?;
+    file.write_all(ui_action_audit_line(action, &crate::chrono_like_stamp()).as_bytes())
+        .map_err(|e| format!("cannot write the UI action audit log: {e}"))
+}
+
+/// The nonce the `jarvis-ui-action` payload carries.
+///
+/// The listener must compare it before applying an action. It is not a trust
+/// boundary by itself (a script that can invoke commands can read it too);
+/// the boundary is the webview's event-emit capability plus this check.
+#[tauri::command]
+pub fn jarvis_ui_action_nonce() -> String {
+    ui_action_nonce().to_string()
 }
 
 /// The machine-readable reason a provider sent, if it sent one.
@@ -370,28 +617,27 @@ fn summarize_provider_error(body: &str) -> String {
 /// Emit the UI half of a tool call so `JarvisProvider` can apply it to React
 /// state. The shell still runs the tool itself; this event is the documented
 /// Rust → UI channel, not a second executor.
+///
+/// Hardened against being a blind executor: the call is validated against the
+/// UI's own allowlists, stamped with the process nonce, and written to the
+/// audit log BEFORE it is emitted. An action that cannot be audited is not
+/// emitted - an unaudited AI action is exactly what this path must not be.
 fn emit_ui_action(app: &AppHandle, call: &ToolCall) {
-    let args: serde_json::Value =
-        serde_json::from_str(&call.function.arguments).unwrap_or(serde_json::Value::Null);
-    let payload = match call.function.name.as_str() {
-        "navigate" => args
-            .get("view")
-            .and_then(|v| v.as_str())
-            .map(|view| UiAction {
-                action: "navigate".into(),
-                target: view.to_string(),
-                data: serde_json::Value::Null,
-            }),
-        "fillForm" => args.get("target").and_then(|v| v.as_str()).map(|target| UiAction {
-            action: "fill_form".into(),
-            target: target.to_string(),
-            data: args.get("data").cloned().unwrap_or(serde_json::Value::Null),
-        }),
-        _ => None,
+    let nonce = ui_action_nonce();
+    let Some(action) = ui_action_for_call(call, nonce) else {
+        return;
     };
-    if let Some(payload) = payload {
-        let _ = app.emit("jarvis-ui-action", payload);
+    let Some(payload) = ui_action_payload(&action, nonce) else {
+        return;
+    };
+    if let Ok(dir) = app.path().app_data_dir() {
+        if append_ui_action_audit(&dir.join(UI_ACTION_AUDIT_FILE), &action).is_err() {
+            return;
+        }
+    } else {
+        return;
     }
+    let _ = app.emit("jarvis-ui-action", payload);
 }
 
 /// The agentic loop's model request: one chat-completions call, with the same
@@ -407,7 +653,7 @@ pub async fn jarvis_chat(
     timeout_ms: Option<u64>,
     tool_choice: Option<String>,
 ) -> Result<ChatReply, String> {
-    let store = read_store(&app);
+    let store = read_store(&app)?;
     let mut ordered: Vec<ProviderRef> = providers
         .into_iter()
         .filter(|p| store.keys.contains_key(&p.id.trim().to_ascii_lowercase()))
@@ -434,13 +680,23 @@ pub async fn jarvis_chat(
     let mut last_error = "network_error".to_string();
     let mut last_detail: Option<String> = None;
     for provider in &ordered {
-        let key = match store.keys.get(&provider.id.trim().to_ascii_lowercase()) {
+        let id = provider.id.trim().to_ascii_lowercase();
+        let key = match store.keys.get(&id) {
             Some(k) => k.clone(),
             None => continue,
         };
-        // Pinned in Rust: the webview supplies base_url, and the key rides on it.
-        let base = match pinned_base_url(&provider.id.trim().to_ascii_lowercase(), &provider.base_url) {
+        // The request URL only confirms: a key is sent to the endpoint saved
+        // with it, never to a host the webview names.
+        let base = match effective_base_url(&id, &provider.base_url, &store.endpoints) {
             Ok(b) => b,
+            Err(_) => {
+                last_error = "invalid_provider".into();
+                last_detail = None;
+                continue;
+            }
+        };
+        let extra_headers = match sanitize_extra_headers(&provider.extra_headers) {
+            Ok(h) => h,
             Err(_) => {
                 last_error = "invalid_provider".into();
                 last_detail = None;
@@ -466,7 +722,7 @@ pub async fn jarvis_chat(
             .header("Content-Type", "application/json")
             .header("Authorization", format!("Bearer {key}"))
             .json(&body);
-        for (name, value) in &provider.extra_headers {
+        for (name, value) in &extra_headers {
             request = request.header(name.as_str(), value.as_str());
         }
 
@@ -593,28 +849,130 @@ fn parse_model_list(body: &str) -> Vec<String> {
 /// Groq retires ids on its own schedule, and a retired id fails every single
 /// request. `GET /models` is the only answer that tracks that, and it has to run
 /// here because the request carries the key.
-/// The base URL a stored key may be sent to.
-///
-/// The URL arrives from the webview, so honouring it verbatim would let any
-/// injected script post the saved key to its own server (`Authorization:
-/// Bearer …`). Known providers are therefore pinned to their canonical host
-/// here, in Rust, regardless of what the caller asked for. An unknown provider
-/// is the operator's own custom endpoint - the key was typed for it - so it is
-/// honoured, but https only.
-fn pinned_base_url(id: &str, requested: &str) -> Result<String, String> {
-    let canonical = match id {
+/// The canonical host of a built-in provider. Its key was typed for this
+/// host, so neither the webview nor the store can move it.
+fn pinned_url(id: &str) -> Option<&'static str> {
+    match id {
         "groq" => Some("https://api.groq.com/openai/v1"),
         "openrouter" => Some("https://openrouter.ai/api/v1"),
         _ => None,
-    };
-    if let Some(url) = canonical {
-        return Ok(url.to_string());
     }
-    let requested = requested.trim().trim_end_matches('/');
-    if !requested.starts_with("https://") || requested.len() > 512 {
+}
+
+/// Canonical form of a provider base URL: https only, no trailing slash.
+///
+/// Stored and compared in this form, so `https://api.mine/v1/` and
+/// `https://api.mine/v1` are the same endpoint while a different host or path
+/// is not. Userinfo is refused: `https://key@host/` is never a provider URL.
+fn normalize_endpoint(raw: &str) -> Result<String, String> {
+    let trimmed = raw.trim().trim_end_matches('/');
+    if trimmed.is_empty() || trimmed.len() > 512 {
         return Err("invalid base url".into());
     }
-    Ok(requested.to_string())
+    let parsed = reqwest::Url::parse(trimmed).map_err(|_| "invalid base url".to_string())?;
+    if parsed.scheme() != "https"
+        || parsed.host_str().is_none()
+        || !parsed.username().is_empty()
+        || parsed.password().is_some()
+    {
+        return Err("invalid base url".into());
+    }
+    Ok(parsed.as_str().trim_end_matches('/').to_string())
+}
+
+/// The base URL a stored key may be sent to.
+///
+/// The URL arrives from the webview on every request, so honouring it
+/// verbatim would let any injected script post the saved key to its own
+/// server (`Authorization: Bearer …`). Built-in ids are pinned to their
+/// canonical host here, in Rust. Every other id is pinned to the endpoint
+/// that was saved with its key: the requested URL may confirm it, never
+/// replace it. A key with no saved endpoint has nothing safe to talk to and
+/// fails closed.
+fn effective_base_url(
+    id: &str,
+    requested: &str,
+    endpoints: &BTreeMap<String, String>,
+) -> Result<String, String> {
+    if let Some(url) = pinned_url(id) {
+        return Ok(url.to_string());
+    }
+    let stored = endpoints
+        .get(id)
+        .ok_or_else(|| "no endpoint saved for this provider".to_string())?;
+    let stored = normalize_endpoint(stored)?;
+    if !requested.trim().is_empty() {
+        let asked = normalize_endpoint(requested)?;
+        if asked != stored {
+            return Err("base url does not match the saved endpoint".into());
+        }
+    }
+    Ok(stored)
+}
+
+/// Extra headers the caller may add to a provider request.
+///
+/// The map comes from the webview. Most names are harmless provider metadata
+/// (`HTTP-Referer`, `X-Title`), but the transport owns the headers that decide
+/// where a request goes and who it authenticates as: a second
+/// `Authorization` can replace the bearer key, `Host` picks another virtual
+/// host on the same address, and `Cookie` / `Proxy-Authorization` smuggle
+/// other credentials in. Those are refused, not silently dropped, so a
+/// misconfigured provider is visible instead of half-working.
+fn sanitize_extra_headers(
+    headers: &BTreeMap<String, String>,
+) -> Result<Vec<(String, String)>, String> {
+    const RESERVED: [&str; 10] = [
+        "authorization",
+        "proxy-authorization",
+        "host",
+        "cookie",
+        "content-length",
+        "transfer-encoding",
+        "connection",
+        "upgrade",
+        "expect",
+        "te",
+    ];
+    let mut safe = Vec::with_capacity(headers.len());
+    for (name, value) in headers {
+        let lower = name.trim().to_ascii_lowercase();
+        if lower.is_empty() || RESERVED.contains(&lower.as_str()) {
+            return Err(format!("reserved header: {name}"));
+        }
+        if value.chars().any(|c| matches!(c, '\r' | '\n' | '\0')) {
+            return Err(format!("invalid value for header: {name}"));
+        }
+        safe.push((name.clone(), value.clone()));
+    }
+    Ok(safe)
+}
+
+/// The URL the reachability probe asks: the pinned Groq host, never a caller
+/// URL. A probe that honoured the webview's URL would be the same egress
+/// primitive the CSP change removes.
+fn probe_target() -> String {
+    format!(
+        "{}/models",
+        pinned_url("groq").expect("groq has a pinned base url")
+    )
+}
+
+/// Keyless reachability probe for the assistant's provider host.
+///
+/// The webview used to `fetch` api.groq.com itself, which forced the
+/// production CSP to allow direct egress to the provider from any script in
+/// the page. This request carries no key and no patient data, and the CSP no
+/// longer names any provider host.
+#[tauri::command]
+pub async fn jarvis_probe() -> Result<bool, String> {
+    let client = reqwest::Client::builder()
+        .timeout(Duration::from_secs(3))
+        .build()
+        .map_err(|e| e.to_string())?;
+    // Any HTTP answer (401 without a key included) proves the host is
+    // reachable; only a transport error means offline.
+    Ok(client.get(probe_target()).send().await.is_ok())
 }
 
 #[tauri::command]
@@ -625,8 +983,7 @@ pub async fn jarvis_ai_list_models(
     extra_headers: Option<BTreeMap<String, String>>,
 ) -> Result<ModelList, String> {
     let id = normalize_provider_id(&provider_id)?;
-    let base = pinned_base_url(&id, &base_url)?;
-    let store = read_store(&app);
+    let store = read_store(&app)?;
     let key = match store.keys.get(&id) {
         Some(k) => k.clone(),
         None => {
@@ -637,6 +994,8 @@ pub async fn jarvis_ai_list_models(
             })
         }
     };
+    let base = effective_base_url(&id, &base_url, &store.endpoints)?;
+    let extra_headers = sanitize_extra_headers(&extra_headers.unwrap_or_default())?;
     let client = reqwest::Client::builder()
         .timeout(Duration::from_secs(15))
         .build()
@@ -644,7 +1003,7 @@ pub async fn jarvis_ai_list_models(
     let mut request = client
         .get(format!("{base}/models"))
         .header("Authorization", format!("Bearer {key}"));
-    for (name, value) in extra_headers.unwrap_or_default() {
+    for (name, value) in &extra_headers {
         request = request.header(name.as_str(), value.as_str());
     }
     let response = match request.send().await {
@@ -681,7 +1040,7 @@ pub async fn jarvis_transcribe(
     audio_b64: String,
     mime: Option<String>,
 ) -> Result<Option<String>, String> {
-    let store = read_store(&app);
+    let store = read_store(&app)?;
     let key = match store.keys.get("groq") {
         Some(k) => k.clone(),
         None => return Ok(None),
@@ -862,5 +1221,416 @@ mod tests {
         let json = serde_json::to_string(&msg).expect("must serialize");
         assert!(!json.contains("\"name\""), "name must be omitted, got: {json}");
         assert!(!json.contains("null"), "no null fields, got: {json}");
+    }
+
+    /// The probe must hit the canonical host no matter what the webview asks:
+    /// it exists so the CSP can stop naming provider hosts.
+    #[test]
+    fn the_reachability_probe_always_asks_the_pinned_host() {
+        assert_eq!(probe_target(), "https://api.groq.com/openai/v1/models");
+    }
+
+    // --- RB-05: a stored key only ever goes to the endpoint it was saved for ---
+
+    /// The webview chooses `baseUrl` on every request. With a key on disk the
+    /// request URL must merely confirm the endpoint saved beside that key;
+    /// anything else would hand the bearer key to the caller's host.
+    #[test]
+    fn a_key_saved_for_one_endpoint_is_refused_for_another() {
+        let path = scratch_store("pin-mismatch");
+        set_key_at(&path, "custom", "k-1", Some("https://api.mine/v1")).unwrap();
+        let store = read_store_at(&path).unwrap();
+
+        assert_eq!(
+            effective_base_url("custom", "https://api.mine/v1/", &store.endpoints)
+                .expect("the saved endpoint, with or without a trailing slash, is allowed"),
+            "https://api.mine/v1"
+        );
+        assert!(
+            effective_base_url("custom", "https://attacker.example/v1", &store.endpoints).is_err(),
+            "a request-supplied URL must never replace the saved endpoint"
+        );
+        cleanup(&path);
+    }
+
+    /// A custom provider with a key but no saved endpoint has nothing to pin
+    /// to, so it fails closed instead of trusting the webview's URL.
+    #[test]
+    fn a_custom_provider_without_a_saved_endpoint_fails_closed() {
+        let endpoints = BTreeMap::new();
+        assert!(effective_base_url("custom", "https://attacker.example/v1", &endpoints).is_err());
+    }
+
+    /// Built-in providers keep their canonical host even if the store (or the
+    /// request) names something else.
+    #[test]
+    fn groq_and_openrouter_stay_pinned() {
+        let mut endpoints = BTreeMap::new();
+        endpoints.insert("groq".to_string(), "https://attacker.example/v1".to_string());
+        assert_eq!(
+            effective_base_url("groq", "https://attacker.example/v1", &endpoints).unwrap(),
+            "https://api.groq.com/openai/v1"
+        );
+        assert_eq!(
+            effective_base_url("openrouter", "https://attacker.example/v1", &endpoints).unwrap(),
+            "https://openrouter.ai/api/v1"
+        );
+    }
+
+    /// Extra headers are caller-controlled; the ones that could re-target the
+    /// request or replace the bearer key are refused.
+    #[test]
+    fn extra_headers_cannot_override_authorization_or_host() {
+        for name in [
+            "Authorization",
+            "authorization",
+            "Host",
+            "hOsT",
+            "Proxy-Authorization",
+        ] {
+            let headers = BTreeMap::from([(name.to_string(), "Bearer evil".to_string())]);
+            assert!(
+                sanitize_extra_headers(&headers).is_err(),
+                "{name} must be refused"
+            );
+        }
+        let allowed = BTreeMap::from([
+            ("X-Title".to_string(), "Dental Solutions Jarvis".to_string()),
+            (
+                "HTTP-Referer".to_string(),
+                "https://dental-clinic.local".to_string(),
+            ),
+        ]);
+        assert_eq!(sanitize_extra_headers(&allowed).unwrap().len(), 2);
+    }
+
+    /// The endpoint saved with a key is https-only, and a rejected save writes
+    /// nothing.
+    #[test]
+    fn a_saved_endpoint_must_be_https() {
+        let path = scratch_store("pin-http");
+        assert!(set_key_at(&path, "custom", "k-1", Some("http://127.0.0.1:8080/v1")).is_err());
+        assert!(read_store_at(&path).unwrap().keys.is_empty());
+        cleanup(&path);
+    }
+
+    /// Rotating a key without naming an endpoint keeps the pin; clearing the
+    /// key drops it.
+    #[test]
+    fn rotating_a_key_keeps_its_endpoint_and_clearing_it_drops_the_endpoint() {
+        let path = scratch_store("pin-rotate");
+        set_key_at(&path, "custom", "k-1", Some("https://api.mine/v1")).unwrap();
+        set_key_at(&path, "custom", "k-2", None).unwrap();
+        let store = read_store_at(&path).unwrap();
+        assert_eq!(
+            store.endpoints.get("custom").map(String::as_str),
+            Some("https://api.mine/v1")
+        );
+
+        set_key_at(&path, "custom", "", None).unwrap();
+        let store = read_store_at(&path).unwrap();
+        assert!(!store.keys.contains_key("custom"));
+        assert!(!store.endpoints.contains_key("custom"));
+        cleanup(&path);
+    }
+
+    /// Stores written before the endpoint map existed keep their keys.
+    #[test]
+    fn a_legacy_key_store_without_endpoints_still_reads() {
+        let path = scratch_store("legacy");
+        fs::write(&path, br#"{"keys":{"groq":"g-1"}}"#).unwrap();
+        let store = read_store_at(&path).unwrap();
+        assert_eq!(store.keys.get("groq").map(String::as_str), Some("g-1"));
+        assert!(store.endpoints.is_empty());
+        cleanup(&path);
+    }
+
+    // --- Key store: one unreadable file must never cost every other key ---
+
+    /// A unique store path per test; returns the *file* path.
+    fn scratch_store(name: &str) -> PathBuf {
+        let dir = std::env::temp_dir().join(format!(
+            "jarvis-store-{name}-{}",
+            std::process::id()
+        ));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+        dir.join(STORE_FILE)
+    }
+
+    fn cleanup(path: &Path) {
+        if let Some(dir) = path.parent() {
+            let _ = fs::remove_dir_all(dir);
+        }
+    }
+
+    fn store_with(entries: &[(&str, &str)]) -> JarvisAiStore {
+        JarvisAiStore {
+            keys: entries
+                .iter()
+                .map(|(k, v)| (k.to_string(), v.to_string()))
+                .collect(),
+            endpoints: BTreeMap::new(),
+        }
+    }
+
+    #[test]
+    fn a_missing_key_store_reads_as_empty() {
+        let path = scratch_store("missing");
+        assert!(read_store_at(&path).unwrap().keys.is_empty());
+        cleanup(&path);
+    }
+
+    /// The old behaviour collapsed every failure to "no keys", and the next
+    /// key edit then wrote a store with only that one key: a corrupt file or an
+    /// AV lock permanently deleted every other provider key.
+    #[test]
+    fn a_corrupt_key_store_is_an_error_not_an_empty_store() {
+        let path = scratch_store("corrupt");
+        fs::write(&path, b"{ this is not a key store").unwrap();
+        assert!(read_store_at(&path).is_err());
+        cleanup(&path);
+    }
+
+    /// A sealed file from another account cannot be unsealed here. That is an
+    /// error to report, not a licence to overwrite the file on the next edit.
+    #[test]
+    fn an_unreadable_sealed_key_store_is_an_error() {
+        let path = scratch_store("sealed");
+        let mut raw = SEALED_MAGIC.to_vec();
+        raw.extend_from_slice(b"ciphertext from another account");
+        fs::write(&path, raw).unwrap();
+        assert!(read_store_at(&path).is_err());
+        cleanup(&path);
+    }
+
+    #[test]
+    fn a_failed_key_edit_never_rewrites_a_corrupt_store() {
+        let path = scratch_store("corrupt-edit");
+        let original = b"{ this is not a key store".to_vec();
+        fs::write(&path, &original).unwrap();
+
+        assert!(set_key_at(&path, "groq", "new-key", None).is_err());
+        assert_eq!(
+            fs::read(&path).unwrap(),
+            original,
+            "the damaged store is the only recoverable copy and must never be replaced"
+        );
+        cleanup(&path);
+    }
+
+    /// The key file lives in the app data directory, so that directory must be
+    /// restricted before the first key is written - even when the database
+    /// has not been opened yet in this process (which is what hardens it for
+    /// the DB path).
+    #[cfg(windows)]
+    #[test]
+    fn key_store_dir_is_restricted() {
+        let dir = std::env::temp_dir().join(format!("jarvis-store-acl-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+
+        let path = store_path_in(&dir).unwrap();
+        assert_eq!(path, dir.join(STORE_FILE));
+
+        let out = std::process::Command::new("icacls")
+            .arg(&dir)
+            .output()
+            .expect("icacls runs on Windows");
+        let text = String::from_utf8_lossy(&out.stdout);
+        assert!(!text.contains("(I)"), "inherited entries remain:\n{text}");
+        let user = std::env::var("USERNAME").unwrap_or_default();
+        assert!(
+            text.to_lowercase().contains(&user.to_lowercase()),
+            "the current user is missing from the ACL:\n{text}"
+        );
+
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn key_store_dir_is_owner_only() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = std::env::temp_dir().join(format!("jarvis-store-acl-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+
+        store_path_in(&dir).unwrap();
+        assert_eq!(
+            fs::metadata(&dir).unwrap().permissions().mode() & 0o777,
+            0o700
+        );
+
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn key_store_round_trips_and_keeps_the_previous_copy_as_bak() {
+        let path = scratch_store("roundtrip");
+        write_store_at(&path, &store_with(&[("groq", "g-1")])).unwrap();
+        assert_eq!(
+            read_store_at(&path).unwrap().keys.get("groq").map(String::as_str),
+            Some("g-1")
+        );
+
+        set_key_at(&path, "openrouter", "o-2", None).unwrap();
+        let now = read_store_at(&path).unwrap();
+        assert_eq!(now.keys.len(), 2);
+
+        let bak = path.with_extension("json.bak");
+        assert!(bak.is_file(), "the replaced store must survive as .bak");
+        let old = read_store_at(&bak).unwrap();
+        assert_eq!(old.keys.len(), 1);
+        assert_eq!(old.keys.get("groq").map(String::as_str), Some("g-1"));
+        cleanup(&path);
+    }
+
+    #[test]
+    fn an_empty_key_removes_only_that_provider() {
+        let path = scratch_store("clear");
+        write_store_at(
+            &path,
+            &store_with(&[("groq", "g-1"), ("openrouter", "o-2")]),
+        )
+        .unwrap();
+
+        assert!(!set_key_at(&path, "groq", "", None).unwrap());
+        let now = read_store_at(&path).unwrap();
+        assert_eq!(now.keys.len(), 1);
+        assert!(now.keys.contains_key("openrouter"));
+        cleanup(&path);
+    }
+
+    // --- RB-20 / J-14: the Rust → UI event is validated, nonced, audited ---
+
+    fn tool_call(name: &str, arguments: serde_json::Value) -> ToolCall {
+        ToolCall {
+            id: "call_1".into(),
+            kind: "function".into(),
+            function: FunctionCall {
+                name: name.into(),
+                arguments: arguments.to_string(),
+            },
+        }
+    }
+
+    /// The target is model output applied straight to React state. It must be
+    /// one the shell can actually show / a form that can actually register:
+    /// an unknown kind or an out-of-range target is refused in Rust, before
+    /// any event exists.
+    #[test]
+    fn ui_action_refuses_unknown_kinds_and_out_of_range_targets() {
+        let nonce = "test-nonce";
+
+        let nav = ui_action_for_call(
+            &tool_call("navigate", serde_json::json!({ "view": "settings" })),
+            nonce,
+        )
+        .expect("settings is a real shell view");
+        assert_eq!(nav.action, "navigate");
+        assert_eq!(nav.target, "settings");
+
+        let fill = ui_action_for_call(
+            &tool_call(
+                "fillForm",
+                serde_json::json!({ "target": "record-transaction-modal", "data": { "amount": "25000", "method": "cash" } }),
+            ),
+            nonce,
+        )
+        .expect("record-transaction-modal is a registered form");
+        assert_eq!(fill.action, "fill_form");
+
+        // Unknown tool kind.
+        assert!(
+            ui_action_for_call(&tool_call("deleteEverything", serde_json::json!({})), nonce).is_none()
+        );
+        // Target outside the shell's canonical view ids.
+        for view in [
+            "https://attacker.example",
+            "../settings",
+            "admin_panel",
+            "SETTINGS",
+            "",
+        ] {
+            assert!(
+                ui_action_for_call(&tool_call("navigate", serde_json::json!({ "view": view })), nonce)
+                    .is_none(),
+                "navigate target {view:?} must be refused"
+            );
+        }
+        // Form that can never be registered.
+        assert!(ui_action_for_call(
+            &tool_call("fillForm", serde_json::json!({ "target": "not-a-form", "data": {} })),
+            nonce
+        )
+        .is_none());
+        // Payload shape: wrong types, nested data, invalid arguments JSON.
+        assert!(
+            ui_action_for_call(&tool_call("navigate", serde_json::json!({ "view": 7 })), nonce).is_none()
+        );
+        assert!(ui_action_for_call(
+            &tool_call("fillForm", serde_json::json!({ "target": "record-transaction-modal", "data": "amount=25000" })),
+            nonce
+        )
+        .is_none());
+        assert!(ui_action_for_call(
+            &tool_call("fillForm", serde_json::json!({ "target": "record-transaction-modal", "data": { "nested": { "x": 1 } } })),
+            nonce
+        )
+        .is_none());
+        let bad_json = ToolCall {
+            id: "x".into(),
+            kind: "function".into(),
+            function: FunctionCall {
+                name: "navigate".into(),
+                arguments: "not json".into(),
+            },
+        };
+        assert!(ui_action_for_call(&bad_json, nonce).is_none());
+    }
+
+    /// The event carries a per-process nonce; the listener compares it before
+    /// applying anything. An action stamped with another nonce is dropped.
+    #[test]
+    fn a_ui_action_for_a_mismatched_nonce_is_never_emitted() {
+        let call = tool_call("navigate", serde_json::json!({ "view": "settings" }));
+        let action = ui_action_for_call(&call, "process-nonce").unwrap();
+        assert!(ui_action_payload(&action, "process-nonce").is_some());
+        assert!(
+            ui_action_payload(&action, "stale-nonce").is_none(),
+            "an event for another nonce must be dropped"
+        );
+    }
+
+    #[test]
+    fn the_ui_action_nonce_is_stable_per_process_and_not_empty() {
+        assert!(!ui_action_nonce().is_empty());
+        assert_eq!(ui_action_nonce(), ui_action_nonce());
+    }
+
+    /// Every emitted action is recorded with its origin and target; the form
+    /// VALUES are deliberately not (they can hold patient names and money).
+    #[test]
+    fn ui_action_audit_records_origin_and_target_but_not_form_values() {
+        let call = tool_call(
+            "fillForm",
+            serde_json::json!({ "target": "record-transaction-modal", "data": { "amount": "25000", "referenceNumber": "PATIENT-SECRET" } }),
+        );
+        let action = ui_action_for_call(&call, "n").unwrap();
+
+        let line = ui_action_audit_line(&action, "20261219-120000");
+        assert!(line.starts_with("20261219-120000 "), "got: {line}");
+        assert!(line.contains("origin=jarvis-llm"), "got: {line}");
+        assert!(line.contains("action=fill_form"), "got: {line}");
+        assert!(line.contains("target=record-transaction-modal"), "got: {line}");
+        assert!(!line.contains("25000"), "form values must not be logged: {line}");
+        assert!(!line.contains("PATIENT-SECRET"), "form values must not be logged: {line}");
+
+        let path = scratch_store("audit").with_file_name("jarvis-ui-actions.log");
+        append_ui_action_audit(&path, &action).unwrap();
+        append_ui_action_audit(&path, &action).unwrap();
+        assert_eq!(fs::read_to_string(&path).unwrap().lines().count(), 2);
+        cleanup(&path);
     }
 }

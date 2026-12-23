@@ -10,7 +10,29 @@ interface State {
   error: Error | null;
   errorInfo: ErrorInfo | null;
   copied: boolean;
+  /** The destructive cache reset is armed but not yet confirmed. */
+  confirmingClear: boolean;
+  /** Typed confirmation; the reset only runs on the exact word. */
+  clearConfirmText: string;
 }
+
+/**
+ * Keys the cache reset must never touch.
+ *
+ * `dsw_sqlite_snapshot` / `.premigration` are the SQLite fallback copies used
+ * when IndexedDB is unavailable or mid-migration - on such a deployment they
+ * are the database. `dsw_auth_index` is the sign-in index (deleting it locks
+ * every account out), and the session/safety/backup keys are not "cache"
+ * either. Everything else under `dsw_*` is disposable.
+ */
+const PRESERVED_ON_CLEAR = new Set([
+  'dsw_sqlite_snapshot',
+  'dsw_sqlite_snapshot.premigration',
+  'dsw_auth_index',
+  'dsw_session_token',
+  'dsw_pre_restore_snapshot',
+  'dsw_autobackup_latest',
+]);
 
 /**
  * ErrorBoundary with a "copy error details" button.
@@ -32,7 +54,9 @@ export class ErrorBoundary extends React.Component<Props, State> {
       hasError: false,
       error: null,
       errorInfo: null,
-      copied: false
+      copied: false,
+      confirmingClear: false,
+      clearConfirmText: '',
     };
   }
 
@@ -53,14 +77,26 @@ export class ErrorBoundary extends React.Component<Props, State> {
     this.setState({ hasError: false, error: null, errorInfo: null, copied: false });
   };
 
+  /**
+   * Arm the destructive reset. The wipe used to run on the first click, and it
+   * deleted the database snapshot / auth index along with real cache - on a
+   * deployment without IndexedDB that is the only copy of the database.
+   */
+  private armClearData = () => {
+    this.setState({ confirmingClear: true, clearConfirmText: '' });
+  };
+
+  private cancelClearData = () => {
+    this.setState({ confirmingClear: false, clearConfirmText: '' });
+  };
+
   private handleClearData = () => {
+    if (this.state.clearConfirmText !== 'RESET') return;
     try {
       if (typeof window !== 'undefined' && window.localStorage) {
-        Object.keys(localStorage).forEach((key) => {
-          if (key && key.startsWith('dsw_')) {
-            localStorage.removeItem(key);
-          }
-        });
+        Object.keys(localStorage)
+          .filter((key) => key && key.startsWith('dsw_') && !PRESERVED_ON_CLEAR.has(key))
+          .forEach((key) => localStorage.removeItem(key));
       }
     } catch (e) {
       console.warn('Error clearing storage:', e);
@@ -139,12 +175,47 @@ export class ErrorBoundary extends React.Component<Props, State> {
               </button>
             </div>
             <div className="mt-4 pt-4 border-t border-slate-100">
-              <button
-                onClick={this.handleClearData}
-                className="text-xs text-ink-muted hover:text-ink-danger font-medium transition-colors cursor-pointer"
-              >
-                Reset workstation local storage cache
-              </button>
+              {this.state.confirmingClear ? (
+                <div className="text-left rounded-xl border border-rose-200 bg-rose-50/60 p-3 space-y-2">
+                  <p className="text-xs text-rose-900 leading-relaxed">
+                    This clears local preferences and cached values. The database snapshot, the
+                    sign-in index and the session are kept. The app reloads afterwards.
+                  </p>
+                  <label className="block text-[11px] font-semibold text-rose-900" htmlFor="error-boundary-reset-confirm">
+                    Type <span className="font-mono">RESET</span> to confirm
+                  </label>
+                  <input
+                    id="error-boundary-reset-confirm"
+                    value={this.state.clearConfirmText}
+                    onChange={(e) => this.setState({ clearConfirmText: e.target.value })}
+                    aria-label="Type RESET to confirm"
+                    autoComplete="off"
+                    className="w-full rounded-lg border border-rose-200 bg-white px-2.5 py-1.5 text-xs text-slate-800 focus:outline-none focus:border-rose-400"
+                  />
+                  <div className="flex items-center justify-end gap-2">
+                    <button
+                      onClick={this.cancelClearData}
+                      className="px-2.5 py-1.5 text-xs font-medium text-slate-600 hover:bg-slate-100 rounded-lg transition-colors cursor-pointer"
+                    >
+                      Cancel
+                    </button>
+                    <button
+                      onClick={this.handleClearData}
+                      disabled={this.state.clearConfirmText !== 'RESET'}
+                      className="px-2.5 py-1.5 text-xs font-semibold text-white bg-rose-600 hover:bg-rose-700 disabled:opacity-40 disabled:cursor-not-allowed rounded-lg transition-colors cursor-pointer"
+                    >
+                      Delete cache and reload
+                    </button>
+                  </div>
+                </div>
+              ) : (
+                <button
+                  onClick={this.armClearData}
+                  className="text-xs text-ink-muted hover:text-ink-danger font-medium transition-colors cursor-pointer"
+                >
+                  Reset workstation local storage cache…
+                </button>
+              )}
             </div>
           </div>
         </div>

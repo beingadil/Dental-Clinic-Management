@@ -1,9 +1,12 @@
 import React, { useEffect, useRef, useState } from 'react';
+import { createPortal } from 'react-dom';
 import { useApp } from '../../context/AppContext';
 import { verifyPassword } from '../../db/crypto';
 import { usersRepo, auditRepo } from '../../db/repos';
 import { backoffStore, backoffWaitMs, recordAttempt } from '../../context/hooks/loginBackoff';
 import { ensureUserKey, lockAtRest, unlockAtRest } from '../../db/atRestSession';
+import { useDialogBehavior } from './ui/useDialogBehavior';
+import { cancelSpeech } from '../../services/voiceUtterance';
 
 /** Idle window before the lock screen appears. */
 const IDLE_MS = 15 * 60 * 1000;
@@ -33,6 +36,22 @@ const writeLockFlag = (locked: boolean): void => {
 };
 
 /**
+ * Same-document lock signal. The lock lives in this component, but the
+ * microphone lives in VoiceShell, a sibling in the same window: it needs to
+ * hear the lock engage (and lift) to stop always-on listening, push-to-talk
+ * capture and speech. The sessionStorage flag stays the reload-safe truth;
+ * the event is only the live hint.
+ */
+const announceLock = (locked: boolean): void => {
+  writeLockFlag(locked);
+  try {
+    window.dispatchEvent(new CustomEvent('dsw-session-lock', { detail: { locked } }));
+  } catch {
+    /* the flag already carries it */
+  }
+};
+
+/**
  * Unlock failures follow the same doubling policy as login (see
  * loginBackoff). Kept module-level so remounting the overlay cannot reset the
  * penalty, and keyed by user so one operator's failures never lock another out.
@@ -57,6 +76,36 @@ export const LockScreen: React.FC = () => {
   const [blockedUntil, setBlockedUntil] = useState(0);
   const [, setTick] = useState(0);
   const timerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const dialogRef = useRef<HTMLFormElement>(null);
+  const isLocked = !!user && locked;
+
+  /* The shell behind the lock must be unreachable, not just painted over:
+     `inert` removes it from the tab order and hit testing, `aria-hidden`
+     from the screen-reader cursor. The lock is portaled to <body>, outside
+     #root, so it is not part of the hidden subtree. Speech output is
+     cancelled as the lock engages; pausing the always-on mic belongs to
+     VoiceShell, which this overlay does not own.
+
+     Declared BEFORE the dialog hook so its cleanup (lifting inert) runs
+     before the hook's cleanup restores focus into the shell on unlock. */
+  useEffect(() => {
+    if (!isLocked) return;
+    cancelSpeech();
+    const root = document.getElementById('root');
+    if (!root) return;
+    root.setAttribute('inert', '');
+    root.setAttribute('aria-hidden', 'true');
+    return () => {
+      root.removeAttribute('inert');
+      root.removeAttribute('aria-hidden');
+    };
+  }, [isLocked]);
+
+  /* Modal behaviour while the lock is up: focus moves in, Tab cycles inside
+     the form, and Escape is deliberately left unwired - there is nothing to
+     close, the password is the only way out. Registering in the shared
+     dialog stack also means no dialog underneath reacts to keys any more. */
+  useDialogBehavior(dialogRef, isLocked);
 
   // Idle detection — only while signed in and unlocked.
   useEffect(() => {
@@ -69,7 +118,7 @@ export const LockScreen: React.FC = () => {
         // the database is unreadable until this user's password returns it.
         lockAtRest();
         setLocked(true);
-        writeLockFlag(true);
+        announceLock(true);
       }, IDLE_MS);
     };
     const events = ['mousemove', 'mousedown', 'keydown', 'touchstart', 'scroll', 'wheel'];
@@ -86,8 +135,11 @@ export const LockScreen: React.FC = () => {
   // acts once a user exists, so the boot frame where `user` is still null
   // cannot erase a lock that a reload is supposed to restore.
   useEffect(() => {
-    if (user && !readLockFlag()) setLocked(false);
-  }, [user]);
+    if (user && locked && !readLockFlag()) {
+      setLocked(false);
+      announceLock(false);
+    }
+  }, [user, locked]);
 
   // Reset the form whenever the lock engages.
   useEffect(() => {
@@ -124,6 +176,25 @@ export const LockScreen: React.FC = () => {
     setError(null);
     try {
       const row = usersRepo.byId(user.id);
+      /* A disabled account must not get past the lock. Login already refuses
+         this row, but the session behind the overlay would otherwise outlive
+         the disable until the next sign-in. Checked before the password so the
+         operator is told why, and no backoff is charged: this is a policy
+         refusal, not a guess. */
+      if (row && !row.is_active) {
+        setError('This account is disabled. Ask an administrator to re-enable it.');
+        try {
+          auditRepo.log({
+            actor: user.name,
+            action: 'auth.lock.failed',
+            entity_type: 'user',
+            entity_id: user.id,
+            entity_ref: user.username,
+            reason: 'inactive_account',
+          });
+        } catch { /* audit is best-effort */ }
+        return;
+      }
       if (!row || !(await verifyPassword(password, row.password_hash))) {
         const lockedMs = recordAttempt(unlockBackoff, `lock:${user.id}`, false);
         setBlockedUntil(Date.now() + lockedMs);
@@ -168,21 +239,25 @@ export const LockScreen: React.FC = () => {
       recordAttempt(unlockBackoff, `lock:${user.id}`, true);
       setBlockedUntil(0);
       setLocked(false);
-      writeLockFlag(false);
+      announceLock(false);
       setPassword('');
     } finally {
       setChecking(false);
     }
   };
 
-  return (
-    <div className="fixed inset-0 z-[100] flex items-center justify-center bg-slate-900/80 backdrop-blur-sm p-4">
+  return createPortal(
+    <div className="fixed inset-0 z-[10000] flex items-center justify-center bg-slate-900/80 backdrop-blur-sm p-4">
       <form
+        ref={dialogRef}
+        role="dialog"
+        aria-modal="true"
+        aria-labelledby="lock-screen-title"
         onSubmit={handleUnlock}
         className="w-full max-w-sm bg-white rounded-2xl border border-slate-200 shadow-2xl p-6 space-y-4"
       >
         <div className="text-center">
-          <h2 className="text-base font-bold text-slate-900">Session locked</h2>
+          <h2 id="lock-screen-title" className="text-base font-bold text-slate-900">Session locked</h2>
           <p className="text-xs text-slate-500 mt-1">
             Inactivity timeout reached. Enter your password to resume.
           </p>
@@ -209,6 +284,7 @@ export const LockScreen: React.FC = () => {
           {checking ? 'Checking…' : waitSec > 0 ? `Locked (${waitSec}s)` : 'Unlock'}
         </button>
       </form>
-    </div>
+    </div>,
+    document.body,
   );
 };

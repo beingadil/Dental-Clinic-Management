@@ -13,20 +13,27 @@
  *   · the Rust side keeps everything in ONE folder of the user's Drive
  *     ("Dental Solutions Backups"), created on first use - there is no bucket
  *     for the operator to name;
- *   · retention keeps the newest `CLOUD_RETENTION` files and is best-effort:
- *     a failed prune must never turn a successful upload into an error, and
- *     must never delete the file that was just uploaded.
+ *   · retention is tiered (a few copies per recent hour/day/week/month, the
+ *     newest always kept) and best-effort: a failed prune must never turn a
+ *     successful upload into an error, and must never delete the file that
+ *     was just uploaded.
  */
 import { invoke } from '@tauri-apps/api/core';
 import { CLOUD_OAUTH_CLIENT_ID, CLOUD_OAUTH_CLIENT_SECRET } from '../config/cloud';
 import { settingsRepo } from '../db/repos';
-import { createBackup, serializeBackup } from './backupService';
+import { createBackup, serializeBackup, type BackupPackage } from './backupService';
+import { DEFAULT_RETENTION_TIERS, selectRetentionKeep } from './backupPins';
 
-/** How many cloud backups are kept; older files are pruned after upload. */
+/** How many cloud backups a flat prune keeps; older files are pruned after upload. */
 export const CLOUD_RETENTION = 30;
 
 const SETTINGS_NAMESPACE = 'cloud_backup';
 const SETTINGS_KEY = 'config';
+/** Content-hash dedupe state (never shown or edited in Settings). */
+const UPLOAD_STATE_KEY = 'upload_state';
+
+/** Characters of the content hash appended to an object name. */
+const HASH_TAG_LENGTH = 8;
 
 export interface CloudBackupConfig {
   clientId: string;
@@ -141,10 +148,17 @@ function sanitizeDeviceLabel(label: string): string {
   return cleaned;
 }
 
-/** `<device>_<ISO timestamp, ':' -> '-'>.dentalbackup`. */
-function fileName(deviceLabel: string, at: Date): string {
+/**
+ * `<device>_<ISO timestamp, ':' -> '-'>[_<hash8>].dentalbackup`.
+ *
+ * The content-hash tag is the object's identity: a resumed upload can look
+ * for it in the folder and finish without sending the same bytes twice, even
+ * when the first attempt completed after we stopped waiting for it.
+ */
+function fileName(deviceLabel: string, at: Date, contentHash?: string | null): string {
   const stamp = at.toISOString().replace(/:/g, '-');
-  return `${sanitizeDeviceLabel(deviceLabel)}_${stamp}.dentalbackup`;
+  const tag = contentHash ? `_${contentHash.slice(0, HASH_TAG_LENGTH)}` : '';
+  return `${sanitizeDeviceLabel(deviceLabel)}_${stamp}${tag}.dentalbackup`;
 }
 
 // ---- bytes ----
@@ -196,38 +210,263 @@ function errorDetail(err: unknown): string {
   return 'The cloud backup request failed.';
 }
 
+// ---- upload state (content-hash dedupe) ----
+
+interface CloudUploadState {
+  lastHash: string | null;
+  lastUploadedAt: string | null;
+}
+
+function loadUploadState(): CloudUploadState {
+  try {
+    const raw = settingsRepo.get(SETTINGS_NAMESPACE, UPLOAD_STATE_KEY);
+    if (raw && typeof raw === 'object') {
+      const stored = raw as Record<string, unknown>;
+      return {
+        lastHash: typeof stored.lastHash === 'string' ? stored.lastHash : null,
+        lastUploadedAt: typeof stored.lastUploadedAt === 'string' ? stored.lastUploadedAt : null,
+      };
+    }
+  } catch {
+    /* settings not readable yet - no dedupe, which is always safe */
+  }
+  return { lastHash: null, lastUploadedAt: null };
+}
+
+function rememberUploaded(contentHash: string): void {
+  if (!contentHash) return;
+  try {
+    settingsRepo.set(SETTINGS_NAMESPACE, UPLOAD_STATE_KEY, {
+      lastHash: contentHash,
+      lastUploadedAt: new Date().toISOString(),
+    });
+  } catch {
+    /* dedupe is an optimisation, never a reason to fail an upload */
+  }
+}
+
+// ---- resumable upload queue ----
+
+/**
+ * A package queued for upload, stored durably before its first byte leaves.
+ *
+ * IndexedDB because a package is tens of megabytes - the same reason the
+ * safety snapshot lives there. One job at a time: an interrupted upload is
+ * finished before a newer one is queued, so an older copy is never lost.
+ */
+export interface PendingCloudUpload {
+  name: string;
+  contentHash: string;
+  text: string;
+  createdAt: string;
+  reason: CloudUploadReason;
+}
+
+const JOB_DB = 'dsw_cloud_upload';
+const JOB_STORE = 'jobs';
+const JOB_KEY = 'pending';
+
+function openJobDb(): Promise<IDBDatabase | null> {
+  return new Promise((resolve) => {
+    try {
+      const idb = (globalThis as { indexedDB?: IDBFactory }).indexedDB;
+      if (!idb) {
+        resolve(null);
+        return;
+      }
+      const req = idb.open(JOB_DB, 1);
+      req.onupgradeneeded = () => {
+        const db = req.result;
+        if (!db.objectStoreNames.contains(JOB_STORE)) db.createObjectStore(JOB_STORE);
+      };
+      req.onsuccess = () => resolve(req.result);
+      req.onerror = () => resolve(null);
+      req.onblocked = () => resolve(null);
+    } catch {
+      resolve(null);
+    }
+  });
+}
+
+async function jobRequest<T>(mode: IDBTransactionMode, fn: (store: IDBObjectStore) => IDBRequest): Promise<T | null> {
+  const db = await openJobDb();
+  if (!db) return null;
+  try {
+    return await new Promise<T | null>((resolve, reject) => {
+      const tx = db.transaction(JOB_STORE, mode);
+      const req = fn(tx.objectStore(JOB_STORE));
+      req.onsuccess = () => resolve((req.result as T) ?? null);
+      req.onerror = () => reject(req.error ?? new Error('IndexedDB request failed'));
+    });
+  } catch {
+    return null;
+  } finally {
+    db.close();
+  }
+}
+
+/** Queues a package; false when no durable store could hold it (upload still proceeds). */
+async function savePendingCloudUpload(job: PendingCloudUpload): Promise<boolean> {
+  const result = await jobRequest<string>('readwrite', (store) => store.put(job, JOB_KEY));
+  // put() resolves with the key on success; null means no store or a failure.
+  return result !== null;
+}
+
+/** The queued package, or null when the queue is empty or unreadable. */
+export async function loadPendingCloudUpload(): Promise<PendingCloudUpload | null> {
+  const job = await jobRequest<PendingCloudUpload>('readonly', (store) => store.get(JOB_KEY));
+  return job && typeof job.text === 'string' && job.text ? job : null;
+}
+
+/** Drops the queued package (after it uploaded, or when it is unusable). */
+export async function clearPendingCloudUpload(): Promise<void> {
+  await jobRequest<undefined>('readwrite', (store) => store.delete(JOB_KEY));
+}
+
 // ---- upload ----
+
+/** Most a close-time upload may add to shutting down. */
+export const CLOSE_UPLOAD_BUDGET_MS = 4_000;
+
+/** Settles with `onTimeout` after `ms` if the promise has not settled first. */
+function withDeadline<T>(promise: Promise<T>, ms: number, onTimeout: T): Promise<T> {
+  return new Promise((resolve) => {
+    const timer = setTimeout(() => resolve(onTimeout), ms);
+    promise.then(
+      (value) => {
+        clearTimeout(timer);
+        resolve(value);
+      },
+      () => {
+        clearTimeout(timer);
+        resolve(onTimeout);
+      },
+    );
+  });
+}
+
+/** True when an object with this content hash is already in the folder. */
+async function cloudHasContent(contentHash: string): Promise<boolean> {
+  if (!contentHash) return false;
+  try {
+    const listed = await invoke<{ files?: CloudBackupObject[] }>('gdrive_list');
+    const tag = `_${contentHash.slice(0, HASH_TAG_LENGTH)}.dentalbackup`;
+    return (Array.isArray(listed?.files) ? listed.files : []).some(
+      (file) => typeof file?.name === 'string' && file.name.includes(tag),
+    );
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * Uploads one queued package.
+ *
+ * `checkExisting` lists the folder first: a resumed job may have actually
+ * completed after we stopped waiting (a close tore the IPC down), and the
+ * hash in the object name is what identifies it. On failure the job stays
+ * queued - the next launch resumes it.
+ */
+async function finishUpload(
+  job: PendingCloudUpload,
+  reason: CloudUploadReason,
+  checkExisting: boolean,
+): Promise<CloudUploadResult> {
+  const work = (async (): Promise<CloudUploadResult> => {
+    if (checkExisting && (await cloudHasContent(job.contentHash))) {
+      await clearPendingCloudUpload();
+      rememberUploaded(job.contentHash);
+      return { ok: true, detail: 'That backup was already in Google Drive - the interrupted upload is complete.' };
+    }
+    try {
+      const payload = new TextEncoder().encode(job.text);
+      const uploaded = await invoke<{ id?: string; size?: number }>('gdrive_upload', {
+        name: job.name,
+        bytesB64: toBase64(payload),
+      });
+      /* The one server-confirmed fact about the copy: its size. A truncated
+         upload must not be remembered as good nor prune older backups. */
+      if (typeof uploaded?.size === 'number' && uploaded.size !== payload.length) {
+        return {
+          ok: false,
+          detail: `Google Drive stored ${uploaded.size} of ${payload.length} bytes - it will retry next time.`,
+        };
+      }
+      await clearPendingCloudUpload();
+      rememberUploaded(job.contentHash);
+      // Best effort: the upload already succeeded and pruning never throws.
+      await pruneObjects(tieredKeep(), uploaded?.id ?? null);
+      return { ok: true, detail: 'The backup was uploaded to Google Drive.' };
+    } catch (err) {
+      return { ok: false, detail: `${errorDetail(err)} - it will resume next time.` };
+    }
+  })();
+
+  if (reason !== 'close') return work;
+  /* Closing never waits on the network beyond this window (not even for the
+     folder listing): the job is already durable, so the next launch finishes
+     what this one could not. */
+  return withDeadline(work, CLOSE_UPLOAD_BUDGET_MS, {
+    ok: false,
+    detail: 'The upload did not finish before closing - it will resume next time.',
+  });
+}
 
 export async function uploadBackupNow(reason: CloudUploadReason): Promise<CloudUploadResult> {
   if (!isDesktopShell()) return { ok: false, detail: DESKTOP_ONLY };
-  const config = loadCloudBackupConfig();
 
+  /* An interrupted upload is finished first: it is older than anything this
+     run could create, and skipping it would lose that copy. */
+  const pending = await loadPendingCloudUpload();
+  if (pending) return finishUpload(pending, reason, true);
+
+  const config = loadCloudBackupConfig();
   // Built ONCE: the package is sealed (ciphertext + wrapped keys) before it
   // is named, and the same text is what gets uploaded.
-  let packageText: string;
+  let pkg: BackupPackage;
   try {
-    const pkg = await createBackup(`Cloud backup (${reason})`);
-    packageText = serializeBackup(pkg);
+    pkg = await createBackup(`Cloud backup (${reason})`);
   } catch (err) {
     if (isLocked(err)) return { ok: false, detail: 'Sign in to upload a backup.' };
     return { ok: false, detail: errorDetail(err) };
   }
 
-  const name = fileName(config.deviceLabel, new Date());
-  let uploadedId = '';
-  try {
-    const uploaded = await invoke<{ id?: string }>('gdrive_upload', {
-      name,
-      bytesB64: toBase64(new TextEncoder().encode(packageText)),
-    });
-    uploadedId = uploaded?.id ?? '';
-  } catch (err) {
-    return { ok: false, detail: errorDetail(err) };
+  /* Identical content is not uploaded twice (O3 item 6). The hash is of the
+     database content, so a re-sealed package of the same data still matches. */
+  const contentHash = pkg.manifest.content_hash ?? '';
+  if (contentHash && loadUploadState().lastHash === contentHash) {
+    return { ok: true, detail: 'No changes since the last cloud backup - nothing was uploaded.' };
   }
 
-  // Best effort: the upload already succeeded and pruning never throws.
-  await pruneObjects(CLOUD_RETENTION, uploadedId);
-  return { ok: true, detail: 'The backup was uploaded to Google Drive.' };
+  const job: PendingCloudUpload = {
+    name: fileName(config.deviceLabel, new Date(), contentHash),
+    contentHash,
+    text: serializeBackup(pkg),
+    createdAt: new Date().toISOString(),
+    reason,
+  };
+  // Durable before the first byte leaves: a close or a crash resumes it.
+  await savePendingCloudUpload(job);
+  return finishUpload(job, reason, false);
+}
+
+/**
+ * Boot hook: finishes a queued upload in the background.
+ *
+ * Never blocks startup (the caller does not await it) and never throws. When
+ * auto-upload was turned off after the job was queued the job is still
+ * finished - it represents an explicit earlier request, not the toggle.
+ */
+export async function resumePendingCloudUpload(): Promise<CloudUploadResult | null> {
+  try {
+    if (!isDesktopShell()) return null;
+    const pending = await loadPendingCloudUpload();
+    if (!pending) return null;
+    // No close budget here: nothing is waiting on the result.
+    return await finishUpload(pending, 'scheduled', true);
+  } catch {
+    return null;
+  }
 }
 
 // ---- listing / download ----
@@ -249,22 +488,20 @@ export async function downloadCloudBackup(fileId: string): Promise<string> {
 
 // ---- retention ----
 
+/** Picks the file ids a prune keeps out of the folder listing. */
+type KeepSelector = (files: CloudBackupObject[]) => Set<string>;
+
 /**
- * Deletes everything beyond `keep`, except `protect` (the file just
- * uploaded). Each failure is swallowed: one unreachable file must not stop
- * the rest, and retention must never fail an upload.
+ * Deletes every object the selector does not keep, except `protect` (the file
+ * just uploaded). Each failure is swallowed: one unreachable file must not
+ * stop the rest, and retention must never fail an upload.
  */
-async function pruneObjects(keep: number, protect: string | null): Promise<void> {
+async function pruneObjects(selectKeep: KeepSelector, protect: string | null): Promise<void> {
   try {
     if (!isDesktopShell()) return;
     const listed = await invoke<{ files?: CloudBackupObject[] }>('gdrive_list');
     const files = Array.isArray(listed?.files) ? listed.files : [];
-    const survivors = new Set(
-      [...files]
-        .sort((a, b) => (b.updated || '').localeCompare(a.updated || ''))
-        .slice(0, Math.max(0, keep))
-        .map((file) => file.id),
-    );
+    const survivors = selectKeep(files);
     if (protect) survivors.add(protect);
     for (const file of files) {
       if (!file?.id || survivors.has(file.id)) continue;
@@ -280,9 +517,33 @@ async function pruneObjects(keep: number, protect: string | null): Promise<void>
   }
 }
 
+/** Flat policy: the newest `keep` objects survive. */
+function newestKeep(keep: number): KeepSelector {
+  return (files) =>
+    new Set(
+      [...files]
+        .sort((a, b) => (b.updated || '').localeCompare(a.updated || ''))
+        .slice(0, Math.max(0, keep))
+        .map((file) => file.id),
+    );
+}
+
+/** Tiered policy: the newest copy of each recent hour/day/week/month survives. */
+function tieredKeep(): KeepSelector {
+  return (files) => {
+    const idByName = new Map(files.map((file) => [file.name, file.id]));
+    const ids = new Set<string>();
+    for (const name of selectRetentionKeep(files, DEFAULT_RETENTION_TIERS, new Set(), 1)) {
+      const id = idByName.get(name);
+      if (id) ids.add(id);
+    }
+    return ids;
+  };
+}
+
 /** Keeps the newest `keep` cloud backups; never throws. */
 export async function pruneCloudBackups(keep: number = CLOUD_RETENTION): Promise<void> {
-  await pruneObjects(keep, null);
+  await pruneObjects(newestKeep(keep), null);
 }
 
 // ---- Google connection ----

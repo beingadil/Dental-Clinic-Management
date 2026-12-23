@@ -110,6 +110,10 @@ export const GlassSelect: React.FC<GlassSelectProps> = (props) => {
   const listRef = useRef<HTMLDivElement>(null);
   const searchRef = useRef<HTMLInputElement>(null);
   const listId = useId();
+  /* Stable ids per OPTION (indexed over the selectable rows, not the rendered
+     rows, so group headings do not shift them). `aria-activedescendant` needs
+     one to point at, or a screen reader cannot follow the highlighted option. */
+  const optionId = (index: number) => `${listId}-opt-${index}`;
   /* Typeahead state for the CLOSED trigger: printable characters narrow the
      choice in place (native <select> semantics), committed immediately so the
      very next Enter can move past this field. */
@@ -242,7 +246,9 @@ export const GlassSelect: React.FC<GlassSelectProps> = (props) => {
   useEffect(() => {
     if (!open) return;
     const el = listRef.current?.querySelector('[data-active="true"]');
-    el?.scrollIntoView({ block: 'nearest' });
+    /* `scrollIntoView` is absent in some embedded WebViews and in jsdom; the
+       list still works without auto-scrolling, so it must not throw. */
+    el?.scrollIntoView?.({ block: 'nearest' });
   }, [open, active]);
 
   const choose = (v: string) => {
@@ -301,6 +307,30 @@ export const GlassSelect: React.FC<GlassSelectProps> = (props) => {
       const hit = findTypeahead(next);
       if (hit && hit.value !== value) props.onChange(hit.value);
       return;
+    }
+    /* While the menu is open and NOT searchable, focus stays on this trigger
+       (the listbox is portalled, so its own onKeyDown never sees these
+       events). Arrow keys must move the highlight here rather than merely
+       re-opening the menu. */
+    if (open && props.multiple !== true) {
+      if (e.key === 'ArrowDown' || e.key === 'ArrowUp' || e.key === 'Home' || e.key === 'End') {
+        e.preventDefault();
+        if (e.key === 'ArrowDown') move(1);
+        else if (e.key === 'ArrowUp') move(-1);
+        else if (e.key === 'Home') setActive(0);
+        else setActive(selectable.length - 1);
+        return;
+      }
+      if (e.key === 'Enter' || e.key === ' ') {
+        e.preventDefault();
+        if (selectable[active]) choose(selectable[active].value);
+        return;
+      }
+      if (e.key === 'Escape') {
+        e.preventDefault();
+        setOpen(false);
+        return;
+      }
     }
     if (e.key === 'ArrowDown' || e.key === 'Enter' || e.key === ' ') {
       e.preventDefault();
@@ -381,6 +411,8 @@ export const GlassSelect: React.FC<GlassSelectProps> = (props) => {
             value={query}
             onChange={(e) => { setQuery(e.target.value); setActive(0); }}
             placeholder="Search…"
+            aria-controls={listId}
+            aria-activedescendant={selectable[active] ? optionId(active) : undefined}
             aria-label={ariaLabel ? `Search ${ariaLabel}` : 'Search options'}
             className="w-full rounded-md bg-white/70 py-1.5 pl-8 pr-7 text-xs font-semibold text-slate-800 ring-1 ring-slate-900/10 outline-none placeholder:font-normal placeholder:text-ink-muted focus:ring-2 focus:ring-brand-600/40"
           />
@@ -420,6 +452,7 @@ export const GlassSelect: React.FC<GlassSelectProps> = (props) => {
             return (
               <button
                 key={row.value}
+                id={optionId(rowSelectableIdx)}
                 type="button"
                 role="option"
                 aria-selected={isSelected}
@@ -477,6 +510,10 @@ export const GlassSelect: React.FC<GlassSelectProps> = (props) => {
         aria-haspopup="listbox"
         aria-expanded={open}
         aria-controls={open ? listId : undefined}
+        /* Non-searchable menus keep focus here, so the active option is
+           announced from the trigger. Searchable menus move focus to the
+           filter input, which carries its own aria-activedescendant. */
+        aria-activedescendant={open && !searchable && selectable[active] ? optionId(active) : undefined}
         aria-label={ariaLabel}
         className={`ds-glass-select flex w-full items-center justify-between gap-2 rounded-xl text-left disabled:cursor-not-allowed disabled:opacity-50 ${className}`}
       >

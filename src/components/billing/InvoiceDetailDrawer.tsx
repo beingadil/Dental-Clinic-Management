@@ -56,6 +56,10 @@ interface InvoiceDetailDrawerProps {
   canEditAdjustments?: boolean;
   /** Whether the signed-in user may delete adjustments. */
   canDeleteAdjustments?: boolean;
+  /** Whether the signed-in user may record a payment (payment:record). */
+  canRecordPayment?: boolean;
+  /** Whether the signed-in user may correct or delete payment entries (payment:edit). */
+  canEditPayments?: boolean;
 }
 
 export const InvoiceDetailDrawer: React.FC<InvoiceDetailDrawerProps> = ({
@@ -76,6 +80,8 @@ export const InvoiceDetailDrawer: React.FC<InvoiceDetailDrawerProps> = ({
   canVoid,
   canEditAdjustments = true,
   canDeleteAdjustments = true,
+  canRecordPayment = true,
+  canEditPayments = true,
 }) => {
   const { cases, accountAdjustments, journalEntries, advancePayments, applyAdvanceCreditV2, user } = useApp();
   const [jvOpen, setJvOpen] = useState(false);
@@ -354,7 +360,9 @@ export const InvoiceDetailDrawer: React.FC<InvoiceDetailDrawerProps> = ({
                 <button
                   type="button"
                   onClick={() => onOpenPaymentModal(invoice)}
-                  className="px-2.5 py-1 text-xs font-semibold bg-emerald-50 text-emerald-700 hover:bg-emerald-100 rounded-md border border-emerald-200 flex items-center gap-1 transition-colors"
+                  disabled={!canRecordPayment}
+                  title={canRecordPayment ? 'Record a payment against this invoice' : deniedTooltip}
+                  className="px-2.5 py-1 text-xs font-semibold bg-emerald-50 text-emerald-700 hover:bg-emerald-100 rounded-md border border-emerald-200 flex items-center gap-1 transition-colors disabled:opacity-50 disabled:cursor-not-allowed disabled:hover:bg-emerald-50"
                 >
                   <Plus className="w-3.5 h-3.5" />
                   Collect Payment
@@ -504,8 +512,10 @@ export const InvoiceDetailDrawer: React.FC<InvoiceDetailDrawerProps> = ({
                                 <button
                                   type="button"
                                   onClick={() => onEditPayment(primary)}
-                                  className="p-1.5 rounded-lg text-slate-400 hover:text-indigo-600 hover:bg-slate-100 transition-colors"
-                                  title="Edit Payment Entry" aria-label={`Edit payment ${base}`}
+                                  disabled={!canEditPayments}
+                                  title={canEditPayments ? 'Edit Payment Entry' : deniedTooltip}
+                                  aria-label={`Edit payment ${base}`}
+                                  className="p-1.5 rounded-lg text-slate-400 hover:text-indigo-600 hover:bg-slate-100 transition-colors disabled:opacity-50 disabled:cursor-not-allowed disabled:hover:bg-transparent disabled:hover:text-slate-400"
                                 >
                                   <Pencil className="w-4 h-4" />
                                 </button>
@@ -513,8 +523,10 @@ export const InvoiceDetailDrawer: React.FC<InvoiceDetailDrawerProps> = ({
                               <button
                                 type="button"
                                 onClick={() => setDeleteGroupConfirm(slices)}
-                                className="p-1.5 rounded-lg text-rose-600 hover:text-rose-700 hover:bg-rose-50 transition-colors"
-                                title="Delete Payment Entry" aria-label={`Delete payment ${base}`}
+                                disabled={!canEditPayments}
+                                title={canEditPayments ? 'Delete Payment Entry' : deniedTooltip}
+                                aria-label={`Delete payment ${base}`}
+                                className="p-1.5 rounded-lg text-rose-600 hover:text-rose-700 hover:bg-rose-50 transition-colors disabled:opacity-50 disabled:cursor-not-allowed disabled:hover:bg-transparent"
                               >
                                 <Trash2 className="w-4 h-4" />
                               </button>
@@ -716,7 +728,9 @@ export const InvoiceDetailDrawer: React.FC<InvoiceDetailDrawerProps> = ({
               <button
                 type="button"
                 onClick={() => onOpenPaymentModal(invoice)}
-                className="px-4 py-2 text-xs font-semibold ds-glass-pill flex items-center gap-1.5 transition-colors cursor-pointer"
+                disabled={!canRecordPayment}
+                title={canRecordPayment ? 'Record a payment against this invoice' : deniedTooltip}
+                className="px-4 py-2 text-xs font-semibold ds-glass-pill flex items-center gap-1.5 transition-colors cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed"
               >
                 <ArrowDownLeft className="w-4 h-4" />
                 Collect Payment

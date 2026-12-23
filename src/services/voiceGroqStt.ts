@@ -2,7 +2,8 @@
  * Optional Groq Whisper transcription (opt-in, off by default).
  * Records locally with MediaRecorder, sends the clip through the Rust backend
  * (which owns the API key), returns text.
- * Requires `voice_cloud_transcription === true` and a stored Groq key.
+ * Consent is the explicit mic press (or the Always Listen toggle) plus a
+ * stored Groq key; the clip only leaves the machine when the operator asks it to.
  */
 import { transcribeAudio } from './jarvisAi';
 

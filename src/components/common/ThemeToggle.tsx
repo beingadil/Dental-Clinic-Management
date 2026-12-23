@@ -1,4 +1,4 @@
-import React from 'react';
+import React, { useRef } from 'react';
 import { Sun, Moon, Monitor } from 'lucide-react';
 import { useApp } from '../../context/AppContext';
 import { isThemeMode, type ThemeMode } from '../../theme/theme';
@@ -36,29 +36,74 @@ export function ThemeToggle() {
   const currentLabel = OPTIONS.find((o) => o.mode === current)?.label ?? 'System';
 
   const idx = OPTIONS.findIndex((o) => o.mode === current);
+  const activeIndex = Math.max(0, idx);
+  const radioRefs = useRef<Array<HTMLButtonElement | null>>([]);
+
+  /* Radio-group keyboard model: arrows move AND select (wrapping), Home/End
+     jump to the ends, and the group holds a single tab stop (roving tabindex).
+     The index comes from the focused radio when possible, because the parent
+     may not have re-rendered with the new preference yet. */
+  const move = (next: number) => {
+    const target = (next + OPTIONS.length) % OPTIONS.length;
+    updateUserPreferences({ theme_mode: OPTIONS[target].mode });
+    radioRefs.current[target]?.focus();
+  };
+
+  const currentIndex = () => {
+    const focused = radioRefs.current.findIndex((el) => el === document.activeElement);
+    return focused >= 0 ? focused : activeIndex;
+  };
+
+  const onKeyDown = (event: React.KeyboardEvent) => {
+    switch (event.key) {
+      case 'ArrowRight':
+      case 'ArrowDown':
+        event.preventDefault();
+        move(currentIndex() + 1);
+        break;
+      case 'ArrowLeft':
+      case 'ArrowUp':
+        event.preventDefault();
+        move(currentIndex() - 1);
+        break;
+      case 'Home':
+        event.preventDefault();
+        move(0);
+        break;
+      case 'End':
+        event.preventDefault();
+        move(OPTIONS.length - 1);
+        break;
+    }
+  };
 
   return (
     <div
       role="radiogroup"
       aria-label="Interface theme"
       title={`Theme: ${currentLabel}`}
+      onKeyDown={onKeyDown}
       className="ds-theme-toggle relative shrink-0 flex items-center gap-0.5 p-0.5 rounded-full bg-white/30 border border-white/70 shadow-[inset_0_1px_0_rgba(255,255,255,0.6)]"
     >
       {/* One thumb sliding beneath three peers, not three buttons swapping
           fills — the switch itself is the motion you feel. */}
       <span className="ds-toggle-thumb" aria-hidden="true" style={{ transform: `translateX(${Math.max(0, idx) * 100}%)` }} />
-      {OPTIONS.map(({ mode, label, hint, Icon }) => {
+      {OPTIONS.map(({ mode, label, hint, Icon }, i) => {
         const active = mode === current;
         return (
           <button
             key={mode}
+            ref={(el) => { radioRefs.current[i] = el; }}
             role="radio"
             aria-checked={active}
+            tabIndex={i === activeIndex ? 0 : -1}
             aria-label={hint}
             title={hint}
             onClick={() => updateUserPreferences({ theme_mode: mode })}
             className={[
-              'relative z-10 w-8 h-8 flex items-center justify-center rounded-full cursor-pointer',
+              // Compact below `sm`: the switch now lives in the phone header
+              // too, where three 32px segments would crowd the search field.
+              'relative z-10 w-7 h-7 sm:w-8 sm:h-8 flex items-center justify-center rounded-full cursor-pointer',
               'transition-[color,transform] duration-[220ms] [transition-timing-function:cubic-bezier(.32,.72,0,1)] active:scale-95',
               active
                 ? 'text-indigo-600'

@@ -83,6 +83,23 @@ export const invoiceBalanceDue = (invoice: {
   );
 
 /**
+ * The advance's unapplied credit, tolerating rows written before the
+ * remaining_amount column existed (amount - allocated is the legacy truth).
+ * One fallback for every reader, so the wallet cannot disagree with itself.
+ */
+export const advanceRemaining = (advance: {
+  remaining_amount?: number;
+  amount?: number;
+  allocated_amount?: number;
+}): number => {
+  const raw =
+    typeof advance.remaining_amount === 'number' && Number.isFinite(advance.remaining_amount)
+      ? advance.remaining_amount
+      : (advance.amount || 0) - (advance.allocated_amount || 0);
+  return Number.isFinite(raw) ? Math.max(0, roundMoney(raw)) : 0;
+};
+
+/**
  * WHERE AN INVOICE STANDS — settled, partly received, or untouched.
  *
  * One rule, derived from the balance above, because this question is asked on
@@ -195,26 +212,52 @@ export const hasLivePayment = (invoice: { payments?: unknown[] }): boolean =>
   (invoice.payments || []).length > 0;
 
 /**
- * Validate that journal lines strictly balance (Sum of Debits === Sum of Credits)
+ * One journal side, summed WITHOUT coercion: a missing value is 0, but a
+ * NaN/Infinity is kept as NaN so the check can refuse it. `(l.debit || 0)`
+ * turned a NaN line into zero and declared the journal balanced.
  */
+const sumJournalSide = (lines: JournalLine[], side: 'debit' | 'credit'): number =>
+  lines.reduce((sum, line) => {
+    const value = line[side];
+    if (value === undefined || value === null) return sum;
+    return sum + (Number.isFinite(value) ? value : NaN);
+  }, 0);
+
 /**
- * The same check, ENFORCED. A journal that does not balance is a bug in the
- * caller, and persisting it corrupts every balance computed from it later.
- * The five journal builders call this; the editor UI keeps the boolean form
- * because a journal is legitimately unbalanced while it is being edited.
+ * Does this set of journal lines balance (Sum of Debits === Sum of Credits)?
+ *
+ * The boolean PREDICATE, for the journal inspector: a posting on screen can
+ * legitimately be unbalanced while it is being read, and the banner has to
+ * report that. Everything that WRITES a journal uses `assertJournalBalanced`.
  */
-export const assertBalancedOrThrow = (lines: JournalLine[]): void => {
-  if (assertJournalBalanced(lines)) return;
-  const debit = lines.reduce((sum, l) => sum + (l.debit || 0), 0);
-  const credit = lines.reduce((sum, l) => sum + (l.credit || 0), 0);
+export const isJournalBalanced = (lines: JournalLine[]): boolean => {
+  const totalDebits = sumJournalSide(lines, 'debit');
+  const totalCredits = sumJournalSide(lines, 'credit');
+  return (
+    Number.isFinite(totalDebits) &&
+    Number.isFinite(totalCredits) &&
+    Math.abs(totalDebits - totalCredits) < 0.01
+  );
+};
+
+/**
+ * Validate that journal lines strictly balance, and THROW when they do not.
+ *
+ * A journal that does not balance is a bug in the caller, and persisting it
+ * corrupts every balance computed from it later. It used to return a boolean
+ * that all five journal builders ignored, so the name promised enforcement
+ * and delivered a no-op: an unbalanced builder would have shipped silently.
+ */
+export const assertJournalBalanced = (lines: JournalLine[]): void => {
+  if (isJournalBalanced(lines)) return;
+  const debit = sumJournalSide(lines, 'debit');
+  const credit = sumJournalSide(lines, 'credit');
   throw new Error(`Unbalanced journal: debits ${debit} ≠ credits ${credit}`);
 };
 
-export const assertJournalBalanced = (lines: JournalLine[]): boolean => {
-  const totalDebits = lines.reduce((sum, l) => sum + (l.debit || 0), 0);
-  const totalCredits = lines.reduce((sum, l) => sum + (l.credit || 0), 0);
-  return Math.abs(totalDebits - totalCredits) < 0.01;
-};
+/** Former name of `assertJournalBalanced`; kept for existing builder calls. */
+export const assertBalancedOrThrow = (lines: JournalLine[]): void =>
+  assertJournalBalanced(lines);
 
 /**
  * Round a money value to 2 decimal places (half-away-from-zero, not IEEE
@@ -226,6 +269,25 @@ export const assertJournalBalanced = (lines: JournalLine[]): boolean => {
 export const roundMoney = (amount: number): number => {
   if (!Number.isFinite(amount)) return 0;
   return Math.round((amount + Number.EPSILON) * 100) / 100;
+};
+
+/**
+ * A money value at a COMMAND boundary: finite and positive, or refused.
+ *
+ * `roundMoney` is deliberately tolerant because display code must render
+ * whatever is stored. A command is different: a NaN or negative amount is a
+ * caller bug, and coercing it to zero (or letting it through) writes a receipt
+ * for nothing, a journal that cannot balance, or a month snapshot frozen as 0.
+ * Throwing here means the bad value stops before any document exists.
+ */
+export const requireMoney = (amount: number, label = 'Amount'): number => {
+  if (typeof amount !== 'number' || !Number.isFinite(amount)) {
+    throw new Error(`${label} must be a finite amount.`);
+  }
+  if (amount <= 0) {
+    throw new Error(`${label} must be greater than zero.`);
+  }
+  return roundMoney(amount);
 };
 
 /**
@@ -303,7 +365,7 @@ export const buildInvoiceJournal = (
 
   return {
     id: generateId('jrn'),
-    journal_number: `JRN-INV-${invoice.invoice_number.replace(/[^0-9]/g, '') || Date.now()}`,
+    journal_number: `JRN-INV-${invoice.invoice_number.replace(/[^0-9]/g, '') || `${Date.now()}-${Math.random().toString(36).slice(2, 6)}`}`,
     date: invoice.created_at || getTodayStr(),
     event_type: 'invoice_issued',
     reference_type: 'invoice',
@@ -380,7 +442,7 @@ export const buildPaymentJournal = (
 
   return {
     id: generateId('jrn'),
-    journal_number: `JRN-PAY-${payment.payment_number?.replace(/[^0-9]/g, '') || Date.now()}`,
+    journal_number: `JRN-PAY-${payment.payment_number?.replace(/[^0-9]/g, '') || `${Date.now()}-${Math.random().toString(36).slice(2, 6)}`}`,
     date: payment.payment_date || getTodayStr(),
     event_type: 'payment_received',
     reference_type: 'payment',
@@ -428,7 +490,7 @@ export const buildAdvanceDepositJournal = (
 
   return {
     id: generateId('jrn'),
-    journal_number: `JRN-ADV-${advance.payment_number.replace(/[^0-9]/g, '') || Date.now()}`,
+    journal_number: `JRN-ADV-${advance.payment_number.replace(/[^0-9]/g, '') || `${Date.now()}-${Math.random().toString(36).slice(2, 6)}`}`,
     date: advance.payment_date || getTodayStr(),
     event_type: 'advance_deposited',
     reference_type: 'advance_payment',
@@ -476,7 +538,7 @@ export const buildApplyAdvanceJournal = (
 
   return {
     id: generateId('jrn'),
-    journal_number: `JRN-ALLOC-${Date.now().toString(36).toUpperCase()}`,
+    journal_number: `JRN-ALLOC-${Date.now().toString(36).toUpperCase()}-${Math.random().toString(36).slice(2, 6).toUpperCase()}`,
     date: getTodayStr(),
     event_type: 'advance_applied',
     reference_type: 'advance_allocation',
@@ -570,7 +632,7 @@ export const buildAdjustmentJournal = (
 
   return {
     id: generateId('jrn'),
-    journal_number: `JRN-ADJ-${adj.adjustment_number.replace(/[^0-9]/g, '') || Date.now()}`,
+    journal_number: `JRN-ADJ-${adj.adjustment_number.replace(/[^0-9]/g, '') || `${Date.now()}-${Math.random().toString(36).slice(2, 6)}`}`,
     date: adj.date || getTodayStr(),
     event_type: adj.type,
     reference_type: 'adjustment',

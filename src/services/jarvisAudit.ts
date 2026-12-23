@@ -23,6 +23,7 @@
  */
 import { useSyncExternalStore } from 'react';
 import type { WriteCommand } from './voiceWrite';
+import { advanceRemaining, invoiceBalanceDue } from './financeDomain';
 
 export interface JarvisAuditEntry {
   ts: string;
@@ -86,6 +87,11 @@ export const __resetJarvisAuditForTests = (): void => {
 export interface JarvisChangeSource {
   cases?: Array<{ case_number: string; status?: string; priority?: string; archived_at?: string | null }>;
   labs?: Array<{ id?: string; name?: string }>;
+  /** Money documents: what a payment/credit/delete is about to move. */
+  invoices?: Array<{ id?: string; invoice_number?: string; lab_id?: string; final_amount?: number; amount_paid?: number; credit_notes_total?: number }>;
+  advances?: Array<{ id?: string; lab_id?: string; amount?: number; allocated_amount?: number; remaining_amount?: number }>;
+  payments?: Array<{ id?: string; receipt_number?: string; payment_number?: string; amount?: number; clinic_id?: string; lab_id?: string }>;
+  adjustments?: Array<{ id?: string; adjustment_number?: string; lab_id?: string; amount?: number }>;
 }
 
 const fieldToLabKey: Record<string, string> = {
@@ -116,9 +122,11 @@ const findLab = (source: JarvisChangeSource, hint?: string) => {
  * The state an AI write is about to replace, from records the shell already has.
  *
  * Only the fields the command actually changes are captured, so the audit line
- * reads "ready → delivered" rather than dumping a whole case. Kinds whose target
- * is resolved inside the write (payments by receipt, row-id deletes) return
- * `null` instead of guessing.
+ * reads "ready → delivered" rather than dumping a whole case. Money writes
+ * snapshot the invoice balances (or receipt/wallet) they touch, because "who,
+ * what, before/after" is exactly the contract that matters for money. Kinds
+ * whose target cannot be resolved from the records at hand return `null`
+ * instead of guessing.
  */
 export const jarvisChangeBefore = (cmd: WriteCommand | undefined, source: JarvisChangeSource): unknown => {
   if (!cmd) return null;
@@ -155,6 +163,55 @@ export const jarvisChangeBefore = (cmd: WriteCommand | undefined, source: Jarvis
       const found = findLab(source, cmd.clinicHint);
       return found ? { clinic: found.name ?? null } : null;
     }
+    /* ── Money: the balance/row the write consumes ─────────────────────── */
+    case 'payment': {
+      const clinic = findLab(source, cmd.clinicHint) as { id?: string; name?: string } | null;
+      const openInvoices = (source.invoices || [])
+        .filter((i) => !clinic?.id || i.lab_id === clinic.id)
+        .map((i) => ({ invoice: i.invoice_number ?? i.id ?? 'invoice', balance: invoiceBalanceDue(i) }))
+        .filter((x) => x.balance > 0);
+      if (!openInvoices.length) return null;
+      return { clinic: clinic?.name ?? cmd.clinicHint ?? null, amount: cmd.amount, openInvoices };
+    }
+    case 'advance': {
+      const clinic = findLab(source, cmd.clinicHint) as { id?: string; name?: string } | null;
+      const walletBefore = (source.advances || [])
+        .filter((a) => !clinic?.id || a.lab_id === clinic.id)
+        .reduce((sum, a) => sum + advanceRemaining(a), 0);
+      return { clinic: clinic?.name ?? cmd.clinicHint ?? null, amount: cmd.amount, walletBefore };
+    }
+    case 'recordAdjustment': {
+      const clinic = findLab(source, cmd.clinicHint) as { id?: string; name?: string } | null;
+      const rows = (source.adjustments || []).filter((a) => !clinic?.id || a.lab_id === clinic.id);
+      return {
+        clinic: clinic?.name ?? cmd.clinicHint ?? null,
+        amount: cmd.amount,
+        type: cmd.adjustmentType ?? null,
+        adjustmentsOnAccount: rows.length,
+        adjustmentTotal: rows.reduce((sum, a) => sum + Number(a.amount || 0), 0),
+      };
+    }
+    case 'deletePayment':
+    case 'updatePayment': {
+      const want = String(cmd.receiptNumber || '').toUpperCase();
+      if (!want) return null;
+      const hit = (source.payments || []).find((p) =>
+        [p.receipt_number, p.payment_number, p.id].filter(Boolean).some((x) => String(x).toUpperCase() === want));
+      if (!hit) return null;
+      return {
+        receipt: hit.receipt_number ?? hit.payment_number ?? hit.id ?? cmd.receiptNumber,
+        amount: hit.amount ?? null,
+        clinic: hit.lab_id ?? hit.clinic_id ?? null,
+      };
+    }
+    case 'deleteInvoice':
+    case 'issueCreditNote':
+    case 'applyAdvance': {
+      const wanted = String(cmd.invoiceNumber || '').toUpperCase();
+      const inv = (source.invoices || []).find((i) => String(i.invoice_number || '').toUpperCase() === wanted);
+      if (!inv) return null;
+      return { invoice: inv.invoice_number ?? inv.id ?? null, balance: invoiceBalanceDue(inv), amount_paid: inv.amount_paid ?? 0 };
+    }
     default:
       return null;
   }
@@ -182,6 +239,22 @@ export const jarvisChangeAfter = (cmd: WriteCommand, before: unknown): unknown =
       return { ...prev, archived_at: 'archived' };
     case 'restoreCase':
       return { ...prev, archived_at: null };
+    /* Money kinds: the receipt is passed in explicitly when the write ran;
+       this is the intent when only the before snapshot exists. */
+    case 'payment':
+      return { ...prev, paid: cmd.amount };
+    case 'advance':
+      return { ...prev, deposited: cmd.amount };
+    case 'recordAdjustment':
+      return { ...prev, recorded: cmd.amount };
+    case 'deletePayment':
+      return { ...prev, deleted: true };
+    case 'updatePayment':
+      return { ...prev, amount: cmd.newAmount ?? prev.amount };
+    case 'deleteInvoice':
+      return { ...prev, deleted: true };
+    case 'issueCreditNote':
+      return { ...prev, credited: cmd.amount };
     default:
       return cmd;
   }
@@ -229,6 +302,32 @@ export interface JarvisDurableAuditRow {
   new_state: unknown | null;
 }
 
+/**
+ * A state field is a snapshot, never the command object that produced it.
+ *
+ * When a write has no domain snapshot, `jarvisChangeAfter` falls back to the
+ * command; storing that verbatim put the whole WriteCommand (hint, method,
+ * fields) into `audit_events` as if it were the resulting state. A command is
+ * summarized to the facts an auditor needs to read the row.
+ */
+const isWriteCommand = (value: unknown): value is WriteCommand =>
+  !!value && typeof value === 'object'
+  && typeof (value as { kind?: unknown }).kind === 'string'
+  && 'amount' in (value as Record<string, unknown>)
+  && 'method' in (value as Record<string, unknown>);
+
+const auditState = (value: unknown): unknown => {
+  if (!isWriteCommand(value)) return value;
+  return {
+    kind: value.kind,
+    amount: value.amount,
+    clinic: value.clinicHint || null,
+    case: value.caseNumber || null,
+    invoice: value.invoiceNumber || null,
+    receipt: value.receiptNumber || null,
+  };
+};
+
 export const jarvisDurableAuditRow = (input: JarvisDurableAuditInput): JarvisDurableAuditRow => {
   const failed = input.outcome === 'failed';
   const state = failed ? 'FAILED' : input.confirmed ? 'CONFIRMED' : 'PROPOSED';
@@ -242,9 +341,9 @@ export const jarvisDurableAuditRow = (input: JarvisDurableAuditInput): JarvisDur
     notes: `confirmed=${input.confirmed}; action=${input.action}${failed
       ? `; outcome=failed${input.error ? `; error=${input.error}` : ''}`
       : ''}${input.traceId ? `; trace=${input.traceId}` : ''}`,
-    old_state: input.before,
+    old_state: auditState(input.before),
     /* Nothing was written, so there is no new state to claim. */
-    new_state: failed ? null : input.after,
+    new_state: failed ? null : auditState(input.after),
   };
 };
 
