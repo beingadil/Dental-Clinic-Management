@@ -86,21 +86,22 @@ export interface CaseStatusDecision {
   status: CaseStatus;
   allowed: boolean;
   requiresReopen?: boolean;
-  requiresOverride?: boolean;
   reason?: string;
 }
 
 /**
  * The one rule for a manual case-status move. Terminal states only leave with
- * an explicit reopen reason, `ready`/`delivered` only arrive with a passing
- * inspection (or an explicit override), and skips are refused. The QC panel,
- * the kanban and the stepper all go through the same answer.
+ * an explicit reopen reason, and skips are refused.
+ *
+ * QC no longer blocks dispatch: the gate was removed on request - inspections
+ * remain available (and still drive the QC panel/metrics), they just do not
+ * stop a case from being marked ready or delivered.
  */
 export function nextCaseStatus(
   current: CaseStatus,
   target: CaseStatus,
-  qc: QcCaseState | undefined,
-  options: { reopenReason?: string; override?: boolean } = {},
+  _qc: QcCaseState | undefined,
+  options: { reopenReason?: string } = {},
 ): CaseStatusDecision {
   if (target === current) return { status: current, allowed: true };
 
@@ -114,15 +115,6 @@ export function nextCaseStatus(
       };
     }
     return { status: target, allowed: true, requiresReopen: true };
-  }
-
-  if ((target === 'ready' || target === 'delivered') && !qcGateSatisfied(qc) && !options.override) {
-    return {
-      status: current,
-      allowed: false,
-      requiresOverride: true,
-      reason: 'A passing QC inspection is required before this stage.',
-    };
   }
 
   if (!CASE_FLOW[current].includes(target)) {

@@ -93,16 +93,16 @@ describe('case workflow transitions', () => {
     expect(statusOf(c.id)).toBe('delivered');
   });
 
-  it('requires a passing QC inspection before a case can be ready', async () => {
+  it('marks a case ready without a QC inspection (the gate was removed on request)', async () => {
     await boot();
     const c = createCase('received');
 
     act(() => app().updateCase(c.id, { status: 'in_progress' }));
     act(() => app().updateCase(c.id, { status: 'qc' }));
     act(() => app().updateCase(c.id, { status: 'ready' }));
-    expect(statusOf(c.id)).toBe('qc');
+    expect(statusOf(c.id)).toBe('ready');
 
-    // The QC row has a case FK; let the debounced sync persist the case first.
+    // Recording an inspection still works and stays available.
     await act(async () => {
       await new Promise((resolve) => setTimeout(resolve, 250));
     });
