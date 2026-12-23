@@ -65,7 +65,14 @@ async function signInIfAsked(page: Page) {
     await page.fill('#login-password', 'password123');
     await page.click('button:has-text("Sign in")');
   }
-  await expect(page.locator('[data-purpose="dashboard-greeting"]')).toBeVisible({ timeout: 30000 });
+  /* A restore reload starts signed out; the undo reload restores the
+     pre-restore snapshot, whose session row can resume the sign-in on the view
+     that was open (Settings). Either way the shell is what proves we are in. */
+  await expect(
+    page
+      .locator('[data-purpose="dashboard-greeting"]')
+      .or(page.getByRole('navigation', { name: 'Main navigation' })),
+  ).toBeVisible({ timeout: 30000 });
 }
 
 async function createClinic(page: Page, name: string) {
