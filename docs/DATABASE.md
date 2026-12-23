@@ -19,10 +19,14 @@
 
 - `src/db/migrations.ts` — ordered, append-only; each runs inside a transaction.
 - Applied versions recorded in `schema_migrations`; re-runs skip applied versions (idempotent).
-- Current: 47 applied migrations, `001_initial_schema` through
-  `047_clean_orphan_journals` (for example `002_pragmas_and_fts`,
+- Current: 48 applied migrations, `001_initial_schema` through
+  `048_attachment_blob_ref` (for example `002_pragmas_and_fts`,
   `003_demo_fixtures` (reserved), `006_qc_inspections` (append-only quality
   stream), `018_doc_sequences`, `023_catalog_categories`, `024_remove_reversal`).
+- **048** adds `attachments.blob_ref` (plus an index). Attachment file bytes live
+  in an external blob store keyed by SHA-256 (`src/db/attachmentStore.ts`); the
+  row keeps metadata, `blob_ref` and checksum. Rows not yet moved keep their
+  inline `data_url`, so the move resumes after a restart.
   See `src/db/migrations.ts` for the full numbered list; it changes with every
   release, so that source is the authority.
 - **Never edit an applied migration.** Add a new numbered one.
@@ -39,7 +43,7 @@
   `PRAGMA foreign_key_check` is structurally blind to a dangling category, so
   `integrityCheck.ts` carries a targeted query for it.
 
-## Schema (v47)
+## Schema (v48)
 
 ```
 users ─┬─< sessions
@@ -49,7 +53,7 @@ labs (clinics) ─┬─< lab_contacts / lab_addresses / lab_pricing_overrides /
                 │          ├─< case_status_history
                 │          ├─< qc_inspections (append-only quality stream)
                 │          ├─< case_notes
-                │          └─< attachments (metadata + blob)
+                │          └─< attachments (metadata + blob_ref)
                 ├─< invoices ─┬─< invoice_items
                 │             ├─< payments ─┬─< payment_attachments
                 │             │             └─< payment_allocations (payment→invoice splits)

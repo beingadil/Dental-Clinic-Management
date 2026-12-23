@@ -1,3 +1,7 @@
+## [2.48.16] - 2026-12-23
+
+Documentation: DATABASE.md now states schema v48 and 48 migrations, including migration 048 (`attachments.blob_ref`) and the external attachment blob store. Supersedes v2.48.14/v2.48.15, whose CI stopped on the doc-drift guard.
+
 ## [2.48.15] - 2026-12-23
 
 Roll-up release of v2.48.14 (attachment files outside SQLite, backup format v3, recovery prompt on failed boot) together with the current master work (QC gate removal before ready/delivered, at-rest e2e and undo reload fixes). No separate code change beyond the merge.
