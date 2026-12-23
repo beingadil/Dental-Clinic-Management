@@ -1,3 +1,8 @@
+## [2.48.12] - 2026-12-23
+
+### Fixed
+- **Notification retention**: the read/archived notification cap now runs after the sync applies its rows, so a sync can no longer re-insert the rows the cap removed. Covered by `tests/db/notificationRetention.test.ts`.
+
 ## [2.48.11] - 2026-12-23
 
 ### Changed

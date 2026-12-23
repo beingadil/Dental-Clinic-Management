@@ -229,6 +229,7 @@ function syncNow(c: SyncCollections, prev?: SyncCollections | null): void {
      mirror actually changed - otherwise a sync triggered by any other
      collection (or before the deferred load finished) would wipe the rows. */
   const attachmentsChanged = changed('caseAttachments');
+  const notificationsChanged = changed('notifications');
 
   /* Duplicate-document-number healer. Pre-fix state can contain two payments
      sharing one PAY- number (one receipt split across several invoices) or two
@@ -949,7 +950,7 @@ function syncNow(c: SyncCollections, prev?: SyncCollections | null): void {
     // generation: one duplicate would abort this entire transaction and
     // silently stop ALL persistence for the profile (no saves at all).
     // First occurrence wins; later duplicates are dropped.
-    if (changed('notifications')) {
+    if (notificationsChanged) {
       const seenNotificationIds = new Set<string>();
       // Enum healer. `notifications.type` is a CHECK list, and state can hold a
       // type the schema no longer accepts (a retired kind, or an import that
@@ -971,13 +972,6 @@ function syncNow(c: SyncCollections, prev?: SyncCollections | null): void {
            n.is_archived ? 1 : 0, n.priority || null, n.link_url || null, n.created_at ?? now]
         );
       }
-      /* O6 retention: unread alerts are never dropped, but read/archived ones
-         beyond the newest NOTIFICATION_CAP are pruned so the table cannot grow
-         forever. */
-      tx.run(
-        `DELETE FROM notifications WHERE read = 1 AND id NOT IN ` +
-        `(SELECT id FROM notifications WHERE read = 1 ORDER BY created_at DESC, id DESC LIMIT ${NOTIFICATION_CAP})`,
-      );
     }
 
     /* ── audit ──
@@ -1035,5 +1029,17 @@ function syncNow(c: SyncCollections, prev?: SyncCollections | null): void {
       realignSequences(tx);
     }
     inc.apply(now);
+    /* O6 retention: unread alerts are never dropped, but read/archived ones
+       beyond the newest NOTIFICATION_CAP are pruned so the table cannot grow
+       forever. Runs AFTER apply on the real transaction: the statement carries
+       a WHERE clause, so the recording proxy executes it immediately, and
+       before apply it would prune the old rows only for the pending inserts
+       to put them back. */
+    if (notificationsChanged) {
+      realTx.run(
+        `DELETE FROM notifications WHERE read = 1 AND id NOT IN ` +
+        `(SELECT id FROM notifications WHERE read = 1 ORDER BY created_at DESC, id DESC LIMIT ${NOTIFICATION_CAP})`,
+      );
+    }
   });
 }
