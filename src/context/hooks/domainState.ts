@@ -1,9 +1,9 @@
 import { isDatabaseReady } from '../../db/core';
 import {
   casesRepo, labsRepo, caseTypesRepo, invoicesRepo, advancePaymentsRepo, adjustmentsRepo,
-  journalRepo, notificationsRepo, usersRepo, caseTemplatesRepo, vouchersRepo, auditRepo,
+  journalRepo, notificationsRepo, usersRepo, caseTemplatesRepo, vouchersRepo,
   labContactsRepo, labAddressesRepo, labPricingOverridesRepo, labReviewsRepo,
-  doctorPreferredLabsRepo, caseNotesRepo, attachmentsRepo, reconciliationRepo,
+  doctorPreferredLabsRepo, caseNotesRepo, reconciliationRepo,
 } from '../../db/repos';
 
 /**
@@ -73,14 +73,15 @@ export function hydrateAllFromDb(): boolean {
     mirrorSet('users', usersRepo.all().filter((u) => !(u as any).is_hidden));
     mirrorSet('templates', caseTemplatesRepo.all());
     mirrorSet('savedVouchers', vouchersRepo.all());
-    mirrorSet('auditEvents', auditRepo.all());
+    // `auditEvents` and `caseAttachments` are NOT hydrated here: they carry
+    // the heavy JSON/base64 rows and load right after first paint (AppContext
+    // deferred hydration). Reading them before paint slowed every launch.
     mirrorSet('labContacts', labContactsRepo.all());
     mirrorSet('labAddresses', labAddressesRepo.all());
     mirrorSet('pricingOverrides', labPricingOverridesRepo.all());
     mirrorSet('labReviews', labReviewsRepo.all());
     mirrorSet('doctorPreferences', doctorPreferredLabsRepo.all());
     mirrorSet('caseNotes', groupByCase(caseNotesRepo.all()) as any);
-    mirrorSet('caseAttachments', attachmentsByCase(attachmentsRepo.all()) as any);
     mirrorSet('reconciliationItems', reconciliationRepo.all());
     return true;
   } catch (e) {

@@ -364,8 +364,20 @@ payload left to subset.
 - **`ReportsView` (163 kB)** still pulls every reports tab (including
   `GeneralLedgerView` and the charts) when any one tab is opened.
 
+## Startup boot path — 2026-12-23
+
+| Change | Before | After |
+|---|---|---|
+| `seedDatabase()` on an existing database | `app_meta` upsert every boot → marks DB dirty → full export + seal + save ~1.2 s after launch | 0 writes (write only when `seeded_at` is absent) |
+| pre-paint table reads in `hydrateAllFromDb` | 2 full-table SELECTs (`audit_events`, `attachments` with base64) | 0 (both load after first paint, adopted as synced baseline, no write-back) |
+| integrity scans per boot | 2 full-table passes (`src/db/index.ts` idle + `AppContext` after hydration) | 1, deferred to idle |
+| `attachments` rebuild in `syncCore` | delete + reinsert all rows on every sync | only when the `caseAttachments` mirror changed |
+
+Guards: `tests/db` + `tests/context` (116 files, 496 tests) green; `tsc --noEmit` clean.
+
 ## History
 
+- **2026-12-23 (startup):** conditional `seeded_at` write; audit/attachments deferred past first paint and adopted as synced baseline; single idle integrity scan; attachments sync gated on its mirror. See "Startup boot path" above.
 - **2026-12-21 (O1):** AppContext published as five memoized slices; command
   facade; clinic-scope structural sharing; dashboard/insight consumers migrated;
   queue windowed and insight filters deferred. Probes per action recorded

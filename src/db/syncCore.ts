@@ -122,6 +122,17 @@ export function primeSyncedCollections(collections: SyncCollections): void {
   if (!lastSyncedCollections) lastSyncedCollections = collections;
 }
 
+/**
+ * Adopts freshly hydrated collections into the synced baseline without
+ * writing them back. Used for collections that load after first paint (audit
+ * events, case attachments): the rows came straight from SQLite, so treating
+ * them as already persisted keeps the load from triggering a full save.
+ */
+export function markCollectionsSynced(patch: Partial<SyncCollections>): void {
+  if (!lastSyncedCollections) return;
+  lastSyncedCollections = { ...lastSyncedCollections, ...patch };
+}
+
 export function syncCollectionsToDb(collections: SyncCollections): void {
   if (!isDatabaseReady()) return;
   if (lastSyncedCollections && sameCollections(collections, lastSyncedCollections)) {
@@ -210,6 +221,11 @@ function syncNow(c: SyncCollections, prev?: SyncCollections | null): void {
      above already rest on - so the delete and the re-insert are skipped too.
      Any case change (add, edit, delete) still rebuilds the whole table. */
   const casesChanged = changed('cases');
+  /* Attachments load after first paint, and their rows dominate the database
+     size. The table is deleted and rebuilt from the mirror only when that
+     mirror actually changed - otherwise a sync triggered by any other
+     collection (or before the deferred load finished) would wipe the rows. */
+  const attachmentsChanged = changed('caseAttachments');
 
   /* Duplicate-document-number healer. Pre-fix state can contain two payments
      sharing one PAY- number (one receipt split across several invoices) or two
@@ -349,7 +365,7 @@ function syncNow(c: SyncCollections, prev?: SyncCollections | null): void {
     // dies on `UNIQUE constraint failed: attachments.id`, the SAVEPOINT rolls
     // back, and ALL persistence in the app stops (audit F1). Case attachments
     // are the only entity type this table carries.
-    tx.run('DELETE FROM attachments');
+    if (attachmentsChanged) tx.run('DELETE FROM attachments');
     tx.run('DELETE FROM cases');
     tx.run('DELETE FROM doctor_preferred_labs');
     tx.run('DELETE FROM lab_contacts');
@@ -578,7 +594,7 @@ function syncNow(c: SyncCollections, prev?: SyncCollections | null): void {
           [nid, cse.id, n.note_text ?? '', n.author ?? 'System', n.created_at ?? now, n.updated_at ?? null]
         );
       }
-      for (const a of c.caseAttachments[cse.id] || []) {
+      if (attachmentsChanged) for (const a of c.caseAttachments[cse.id] || []) {
         // The table has real `size_bytes` (INTEGER) and `checksum` columns.
         // This block used to write NULL into both and park the human-readable
         // size in `description`, which meant: quota/dedupe features (attachment

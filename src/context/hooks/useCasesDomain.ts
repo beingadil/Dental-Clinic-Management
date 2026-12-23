@@ -1,9 +1,9 @@
 import { useState } from 'react';
 import { DentalCase, DentalLab, CaseType, CaseAttachment, CaseNote, QcInspection } from '../../types';
 import {
-  attachmentsRepo, caseNotesRepo, qcInspectionsRepo, casesRepo, labsRepo, caseTypesRepo,
+  caseNotesRepo, qcInspectionsRepo, casesRepo, labsRepo, caseTypesRepo,
 } from '../../db/repos';
-import { hydrateAllFromDb, dbMirror, dbRows, attachmentsByCase, groupByCase } from './domainState';
+import { hydrateAllFromDb, dbMirror, dbRows, groupByCase } from './domainState';
 import { isDatabaseReady } from '../../db/core';
 
 /**
@@ -26,7 +26,11 @@ export function useCasesDomain() {
     return dbRows('caseTypes', () => caseTypesRepo.all() as CaseType[]) || [];
   });
 
-  const [caseAttachments, setCaseAttachments] = useState<Record<string, CaseAttachment[]>>(() => dbRows('caseAttachments', () => attachmentsByCase(attachmentsRepo.all())));
+  // Attachments load after first paint (AppContext deferred hydration): their
+  // rows carry base64 file data and are the biggest payload in the database.
+  const [caseAttachments, setCaseAttachments] = useState<Record<string, CaseAttachment[]>>(
+    () => (dbMirror['caseAttachments'] as unknown as Record<string, CaseAttachment[]>) || {},
+  );
 
   const [caseNotes, setCaseNotes] = useState<Record<string, CaseNote[]>>(() => dbRows('caseNotes', () => groupByCase(caseNotesRepo.all()) as unknown as Record<string, CaseNote[]>));
 

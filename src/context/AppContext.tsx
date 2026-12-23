@@ -106,16 +106,17 @@ import {
   prependUniqueNotifications,
   pruneResolvedAlerts,
 } from '../services/notificationDomain';
-import { dbRows, dbMirror } from './hooks/domainState';
+import { dbRows, dbMirror, attachmentsByCase } from './hooks/domainState';
 import { isDatabaseReady } from '../db/core';
 import { DEFAULT_BRANDING_SETTINGS } from '../db/defaults';
-import { syncCollectionsToDb, primeSyncedCollections } from '../db/syncCore';
+import { syncCollectionsToDb, primeSyncedCollections, markCollectionsSynced } from '../db/syncCore';
 import { peekPendingSignIn, takePendingSignIn } from '../services/pendingSignIn';
 import { runIntegrityCheckSafe, IntegrityReport } from '../db/integrityCheck';
 import {
   usersRepo, casesRepo, caseTemplatesRepo,
   sessionsRepo, labContactsRepo, labAddressesRepo, labPricingOverridesRepo, labReviewsRepo,
   doctorPreferredLabsRepo, qcInspectionsRepo, userClinicsRepo, userPermissionsRepo, rolesRepo, auditRepo,
+  attachmentsRepo,
 } from '../db/repos';
 import type { UserRow } from '../db/repos';
 
@@ -1120,6 +1121,32 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     applyBrandColor(brandingSettings?.primaryColor);
   }, [brandingSettings?.primaryColor]);
 
+  // ─── Deferred hydration: attachments + audit history ───
+  // These two collections hold the heavy payloads (base64 file data and JSON
+  // before/after snapshots). Reading them before first paint delayed every
+  // launch, so they load right after mount instead. The sync effect adopts
+  // them as its synced baseline: they just came from SQLite, so loading them
+  // writes nothing back until the user changes them.
+  const deferredCollectionsRef = useRef<{
+    auditEvents: AuditEvent[];
+    caseAttachments: Record<string, CaseAttachment[]>;
+  } | null>(null);
+  const deferredHydratedRef = useRef(false);
+  useEffect(() => {
+    if (deferredHydratedRef.current || !isDatabaseReady()) return;
+    try {
+      const loadedAudit = auditRepo.all() as AuditEvent[];
+      const loadedAttachments = attachmentsByCase(attachmentsRepo.all()) as Record<string, CaseAttachment[]>;
+      deferredHydratedRef.current = true;
+      deferredCollectionsRef.current = { auditEvents: loadedAudit, caseAttachments: loadedAttachments };
+      setAuditEvents(loadedAudit);
+      setCaseAttachments(loadedAttachments);
+    } catch (e) {
+      // eslint-disable-next-line no-console
+      console.warn('[cutover] deferred hydration unavailable:', e);
+    }
+  }, []);
+
   // ─── SQLite write-through sync (replaces all dsw_* localStorage writes) ───
   // React state = UI mirror; SQLite = authoritative store.
   //
@@ -1139,6 +1166,12 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       syncPrimed.current = true;
       primeSyncedCollections(collections);
       return;
+    }
+    if (deferredCollectionsRef.current) {
+      // Deferred collections were just read from SQLite: adopt them as the
+      // synced baseline so loading them does not trigger a write-back.
+      markCollectionsSynced(deferredCollectionsRef.current);
+      deferredCollectionsRef.current = null;
     }
     syncCollectionsToDb(collections);
   }, [
@@ -1199,20 +1232,37 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   const [integrityReport, setIntegrityReport] = useState<IntegrityReport | null>(null);
   const [integrityNonce, setIntegrityNonce] = useState(0);
   const integrityRunsRef = useRef(0);
+  const integrityScanScheduledRef = useRef(false);
   useEffect(() => {
     if (!isDatabaseReady()) return;
     if (!dbMirror['cases']) return; // wait for hydration
-    const report = runIntegrityCheckSafe();
-    setIntegrityReport(report);
-    // Runs > 0 means this is a re-check (i.e. after a reset), not the boot scan.
-    if (integrityRunsRef.current > 0 && report && !report.ok) {
-      const failed = report.findings.filter((f) => !f.ok).map((f) => f.check);
-      showToast(
-        `Reset finished, but the integrity self-check failed: ${failed.join('; ')}. See Settings → Database & Backup.`,
-        'error',
-      );
+    const run = () => {
+      integrityScanScheduledRef.current = false;
+      const report = runIntegrityCheckSafe();
+      setIntegrityReport(report);
+      // Runs > 0 means this is a re-check (i.e. after a reset), not the boot scan.
+      if (integrityRunsRef.current > 0 && report && !report.ok) {
+        const failed = report.findings.filter((f) => !f.ok).map((f) => f.check);
+        showToast(
+          `Reset finished, but the integrity self-check failed: ${failed.join('; ')}. See Settings → Database & Backup.`,
+          'error',
+        );
+      }
+      integrityRunsRef.current += 1;
+    };
+    // The boot scan is full-table work whose result only feeds Settings, so
+    // it waits for idle instead of running right after the first paint. A
+    // reset re-check (nonce > 0) runs immediately.
+    if (integrityNonce === 0 && !integrityRunsRef.current && typeof requestIdleCallback === 'function') {
+      if (!integrityScanScheduledRef.current) {
+        integrityScanScheduledRef.current = true;
+        requestIdleCallback(() => {
+          if (integrityScanScheduledRef.current) run();
+        }, { timeout: 2000 });
+      }
+      return;
     }
-    integrityRunsRef.current += 1;
+    run();
   }, [integrityNonce]);
 
   /** Re-run the integrity self-check (called after a system reset). */
