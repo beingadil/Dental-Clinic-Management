@@ -508,6 +508,9 @@ async function readStoredSnapshot(): Promise<StoredSnapshot | null> {
         // eslint-disable-next-line no-constant-condition
         while (true) {
           const part = await tauri.db_read_bytes_range(offset, CHUNK);
+          // A null answer means the bridge does not implement the chunked
+          // command (older builds / test mocks): fall back to the whole-file read.
+          if (part == null) throw new Error('db_read_bytes_range unavailable');
           const chunk =
             typeof part === 'string' ? b64decode(part) : new Uint8Array(part);
           if (chunk.length === 0) break;

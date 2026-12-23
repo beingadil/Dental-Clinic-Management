@@ -1,3 +1,8 @@
+## [2.48.20] - 2026-12-23
+
+### Fixed
+- **Encrypted database startup (large files)**: the chunked read now falls back to the whole-file read on bridges that do not implement the new command, so existing installs and tests keep working.
+
 ## [2.48.19] - 2026-12-23
 
 ### Fixed
