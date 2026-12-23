@@ -1,3 +1,7 @@
+## [2.48.15] - 2026-12-23
+
+Roll-up release of v2.48.14 (attachment files outside SQLite, backup format v3, recovery prompt on failed boot) together with the current master work (QC gate removal before ready/delivered, at-rest e2e and undo reload fixes). No separate code change beyond the merge.
+
 ## [2.48.14] - 2026-12-23
 
 ### Added
