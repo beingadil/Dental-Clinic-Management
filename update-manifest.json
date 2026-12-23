@@ -1,9 +1,9 @@
 {
+  "download_url": "https://github.com/beingadil/Dental-Clinic-Management/releases/download/v2.48.20/Dental.Solutions_2.48.20_x64-setup.exe",
+  "version": "2.48.20",
+  "released_at": "2026-12-23T15:08:29Z",
+  "payload_checksum": "sha256:3bf37ac05722a9b2e79060297fe6dd8a9edbd2c937051c9545c19d7ec061fa06",
+  "magic": "DENTALUPDATE",
   "channel": "stable",
-  "download_url": "https://github.com/beingadil/Dental-Clinic-Management/releases/download/v2.48.18/Dental.Solutions_2.48.18_x64-setup.exe",
-  "notes": "Dental Solutions v2.48.18 installer",
-  "payload_checksum": "sha256:e525b514b626d31a484b667d70f27514775d6de188cce551be0cce2413365444",
-  "version": "2.48.18",
-  "released_at": "2026-12-23T14:42:02Z",
-  "magic": "DENTALUPDATE"
+  "notes": "Dental Solutions v2.48.20 installer"
 }
