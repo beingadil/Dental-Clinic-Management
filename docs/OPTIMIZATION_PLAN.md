@@ -146,7 +146,7 @@ Status check against the code and `docs/PERF-JOURNAL.md`:
 |---|---|
 | 1. Repair harness, add save breakdown and memory rows | done (`tests/perf/dbScale.test.ts` green; memory `heapUsed` delta reads 0 because WASM buffers are external - RSS is logged) |
 | 2. Compress backup plaintext before sealing | done: format v2, package 133.3% → 88.6% of raw; v1 still restores |
-| 3. Attachments off SQLite | deferred: needs a blob store, migration, backup/restore handling and desktop file path; first item for the next wave |
+| 3. Attachments off SQLite | plan written: `docs/ATTACHMENTS_EXTERNALIZATION_PLAN.md` (migration 048, resumable externalizer, backup v3, reverse migration, rollback); implementation not started |
 | 4. Cut save cost | measured only: export 46.6 ms, seal 168 ms, full save 628 ms; IndexedDB write dominates |
 | 5. Shell size | done: shell 583 → 251.53 kB; Reports tabs split; voice lazy; odontogram out of voice registry |
 | 6. Remaining `useApp()` consumers | deferred: first migration reverted because 33 component test files mock `useApp()`; update mocks with each component |

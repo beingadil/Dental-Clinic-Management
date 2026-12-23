@@ -106,6 +106,13 @@ import {
   prependUniqueNotifications,
   pruneResolvedAlerts,
 } from '../services/notificationDomain';
+import {
+  collectDismissedFromNotifications,
+  loadDismissedAlertIds,
+  pruneResolvedDismissals,
+  saveDismissedAlertIds,
+  withoutDismissedAlerts,
+} from '../services/notificationDismissals';
 import { dbRows, dbMirror, attachmentsByCase } from './hooks/domainState';
 import { isDatabaseReady } from '../db/core';
 import { DEFAULT_BRANDING_SETTINGS } from '../db/defaults';
@@ -1599,7 +1606,13 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
      (and re-reads on wake). Overdue badges and the notification sweeps below
      depend on it, and used to keep yesterday until an unrelated state change. */
   const todayStr = useToday();
-  
+
+  /* Machine-alert ids the operator already read or cleared. Loaded once from
+     app_meta (which history pruning never touches) so a cleared alert whose
+     row was pruned is not regenerated as new by the reminder sweeps. */
+  const dismissedAlertIdsRef = useRef<Set<string> | null>(null);
+  if (!dismissedAlertIdsRef.current) dismissedAlertIdsRef.current = loadDismissedAlertIds();
+
   /* Memoised: these are O(rows) and the provider re-renders on every state
      change anywhere in the app, not just when their inputs move. */
   const unreadCount = useMemo(
@@ -1630,7 +1643,10 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   // sweep never depends on a render-scope snapshot going stale).
   useEffect(() => {
     const cadence = readNotificationCadence();
-    const alerts = buildOverdueAlerts(cases || [], todayStr, (c) => `notif-overdue-${c.id}`, cadence);
+    const alerts = withoutDismissedAlerts(
+      buildOverdueAlerts(cases || [], todayStr, (c) => `notif-overdue-${c.id}`, cadence),
+      dismissedAlertIdsRef.current!,
+    );
 
     if (alerts.length > 0) {
       // Dedupe INSIDE the updater: the render-scope `notifications` snapshot
@@ -1646,11 +1662,14 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   // is today or past — the app's real, local "payment trigger". Because the
   // alert id is invoice-keyed, once a payment logs, the alert disappears.
   useEffect(() => {
-    const alerts = buildUnpaidInvoiceAlerts(
-      invoices || [],
-      todayStr,
-      (inv) => `notif-unpaid-${inv.id}`,
-      readNotificationCadence('pending_payment'),
+    const alerts = withoutDismissedAlerts(
+      buildUnpaidInvoiceAlerts(
+        invoices || [],
+        todayStr,
+        (inv) => `notif-unpaid-${inv.id}`,
+        readNotificationCadence('pending_payment'),
+      ),
+      dismissedAlertIdsRef.current!,
     );
     if (alerts.length > 0) {
       setNotifications((prev) => prependUniqueNotifications(prev, alerts));
@@ -1664,11 +1683,14 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   // those three controls mean something. Ids are invoice+interval-bucket, so a
   // re-run on the same day is a no-op.
   useEffect(() => {
-    const alerts = buildEscalationAlerts(
-      invoices || [],
-      todayStr,
-      (inv, bucket) => `notif-escalation-${inv.id}-${bucket}`,
-      readEscalationRule(),
+    const alerts = withoutDismissedAlerts(
+      buildEscalationAlerts(
+        invoices || [],
+        todayStr,
+        (inv, bucket) => `notif-escalation-${inv.id}-${bucket}`,
+        readEscalationRule(),
+      ),
+      dismissedAlertIdsRef.current!,
     );
     if (alerts.length > 0) {
       setNotifications((prev) => prependUniqueNotifications(prev, alerts));
@@ -1693,6 +1715,29 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     );
     setNotifications((prev) => pruneResolvedAlerts(prev, { liveCaseIds, chaseableInvoiceIds }));
   }, [cases, invoices]);
+
+  // Durable dismissals: every machine alert the operator read or cleared is
+  // remembered in app_meta, so removing its row from history (the 200-item app
+  // cap or the 500-row database retention) cannot bring it back as new. The
+  // memory is pruned when the case is delivered/cancelled or the invoice is
+  // paid/voided, so a later re-open can alert again.
+  useEffect(() => {
+    if (!isDatabaseReady()) return;
+    const dismissed = dismissedAlertIdsRef.current!;
+    let changed = collectDismissedFromNotifications(dismissed, notifications);
+    const liveCaseIds = new Set(
+      (cases || [])
+        .filter((c) => c.status !== 'delivered' && c.status !== 'cancelled')
+        .map((c) => c.id),
+    );
+    const chaseableInvoiceIds = new Set(
+      (invoices || [])
+        .filter((i) => invoiceBalanceDue(i) > 0 && i.status_v2 !== 'voided')
+        .map((i) => i.id),
+    );
+    if (pruneResolvedDismissals(dismissed, { liveCaseIds, chaseableInvoiceIds })) changed = true;
+    if (changed) saveDismissedAlertIds(dismissed);
+  }, [notifications, cases, invoices]);
 
   // Fourth sweep: JARVIS WATCH RULES — "tell me when Mir Dental crosses 100k".
   // The rule is stored once by voice and read here on the same cadence as the

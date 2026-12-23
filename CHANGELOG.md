@@ -1,3 +1,8 @@
+## [2.48.13] - 2026-12-23
+
+### Fixed
+- **Cleared notifications stay cleared**: read or cleared overdue/payment/escalation alerts are remembered in `app_meta`, so pruning old rows from history no longer lets the next sweep re-create them as new. The record is removed when the case is delivered/cancelled or the invoice is paid/voided.
+
 ## [2.48.12] - 2026-12-23
 
 ### Fixed
