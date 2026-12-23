@@ -458,6 +458,15 @@ machine. Timings are logged only.
 
 ## History
 
+- **2026-12-23 (attachments off SQLite, v2.48.14):** attachment bytes moved to an
+  IndexedDB blob store (`dsw_attachments`, keyed by SHA-256, sealed with the
+  session key when at-rest is on); schema 048 adds `attachments.blob_ref`;
+  resumable externalizer runs at deferred hydration; backup format v3 carries a
+  `blobs` map and Export gets an "Include attachment files" option (off = small
+  backup, files reported missing on restore). Unit tests assert the database
+  shrinks once inline data moves and a backup without files is smaller. No new
+  harness run in this wave; the harness fixture still inserts inline rows, so
+  its numbers describe the pre-externalization database.
 - **2026-12-23 (follow-up wave):** backup format v2 (gzip plaintext before sealing,
   package 133.3% → 88.6% of raw); harness repaired and extended (save breakdown,
   memory rows); attachments raw rebuild skips the payload SELECT; shell 583 → 251.53 kB;

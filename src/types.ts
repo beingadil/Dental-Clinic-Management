@@ -124,10 +124,15 @@ export interface CaseAttachment {
   case_id: string;
   filename: string;
   file_type: string;
-  file_url: string; // base64 or URL
+  file_url: string; // base64 or URL (session preview when blob_ref is set)
   uploaded_at: string;
   uploaded_by: string;
   file_size?: string;
+  size_bytes?: number;
+  checksum?: string;
+  description?: string;
+  /** SHA-256 of the raw bytes; the bytes live in the external blob store. */
+  blob_ref?: string;
 }
 
 export interface CaseNote {

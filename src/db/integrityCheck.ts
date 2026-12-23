@@ -239,6 +239,26 @@ export function runIntegrityCheck(engine: SqliteEngine): IntegrityReport {
     });
   }
 
+  // 7 — case attachments must have somewhere to read their bytes from:
+  // inline `data_url` (legacy/unmigrated) or a `blob_ref` in the blob store.
+  let payloadlessAttachments = -1;
+  try {
+    payloadlessAttachments = Number(
+      engine.scalar(
+        "SELECT COUNT(*) AS n FROM attachments WHERE (data_url IS NULL OR data_url = '') AND (blob_ref IS NULL OR blob_ref = '')",
+      ) ?? 0,
+    );
+  } catch { /* pre-048 schemas have no blob_ref */ }
+  if (payloadlessAttachments >= 0) {
+    findings.push({
+      check: 'Attachment payload references',
+      ok: payloadlessAttachments === 0,
+      detail: payloadlessAttachments === 0
+        ? 'Every attachment has inline file data or a blob reference'
+        : `${payloadlessAttachments} attachment(s) have neither inline data nor a blob reference - their files cannot be shown`,
+    });
+  }
+
   return {
     ok: findings.every((f) => f.ok),
     ranAt: new Date().toISOString(),

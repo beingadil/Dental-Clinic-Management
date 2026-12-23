@@ -1,7 +1,7 @@
 # Attachments outside SQLite — migration and rollback plan
 
 - **Date:** 2026-12-23
-- **Status:** plan only. No code shipped from this document yet.
+- **Status:** phases 1-3 implemented in v2.48.14 (see section 10).
 - **Goal:** move attachment file bytes out of the SQLite `attachments.data_url`
   column into a blob store, so the database, every save, every snapshot and
   every backup stop carrying most of their bytes.
@@ -173,3 +173,32 @@ Normal boots never show this panel.
 | 4 | measurement in `PERF-JOURNAL.md` and release | full gate + CI |
 
 Each phase ships behind tests and can be reverted independently.
+
+## 10. What shipped in v2.48.14
+
+- **Phase 1:** `src/db/attachmentStore.ts` (IndexedDB store `dsw_attachments` /
+  `blobs`, keyed by SHA-256, sealed with the session key when at-rest is on),
+  migration 048 (`attachments.blob_ref` + index), resumable externalizer at the
+  first deferred hydration, async loader (`attachmentRowsToMirror`), reverse
+  migration (`internalizeAttachments`), idle blob garbage collection, and the
+  integrity finding "Attachment payload references".
+  - Deviation from 4.1: no extra `.dentalbackup` is written at boot. Desktop
+    boot already writes the pre-migration copy before migration 048 runs, and
+    every untouched row keeps its `data_url`, so the migration itself is
+    reversible per row and with `internalizeAttachments`.
+- **Phase 2:** backup format v3 (`blobs` map keyed by `blob_ref`,
+  `attachments_included`, `blobs_total_bytes`), Export checkbox "Include
+  attachment files" (default on), validate/verify checks for the blob section,
+  and restore writing verified blobs into the store before the database swap.
+  A missing blob restores the metadata row and is reported as
+  `attachmentsMissing`. Old v1/v2 packages still restore; inline attachments are
+  externalized on the first boot after restore.
+  Also fixed: a plaintext gzip backup used to record its checksum over the
+  gzip bytes while validation hashed the decompressed bytes.
+- **Phase 3:** Rust command `recovery_backup_find` (newest `*.dentalbackup` in
+  the app-data folder or its `backups` folder, up to 256 MB) and the boot
+  failure screen: only on a failed desktop boot, an encrypted backup found
+  there opens the username/password prompt directly.
+- **Phase 4:** release v2.48.14; tests cover externalize, hydrate, missing blob,
+  legacy inline fallback, sealed blobs, reverse migration, GC, v3 backup with
+  and without files, tampered/malformed blob section, and old v2 restore.

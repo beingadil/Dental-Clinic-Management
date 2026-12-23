@@ -1246,6 +1246,8 @@ export interface AttachmentRow {
   data_url?: string | null;
   uploaded_by?: string | null;
   created_at: string;
+  /** SHA-256 of the raw bytes; the bytes live in the attachment blob store. */
+  blob_ref?: string | null;
 }
 
 export const attachmentsRepo = {
@@ -1260,11 +1262,11 @@ export const attachmentsRepo = {
   },
   insert(att: Omit<AttachmentRow, 'created_at'> & { created_at?: string }): AttachmentRow {
     requireEngine().run(
-      `INSERT INTO attachments (id, entity_type, entity_id, original_filename, stored_filename, mime_type, size_bytes, checksum, description, storage_path, data_url, uploaded_by, created_at)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+      `INSERT INTO attachments (id, entity_type, entity_id, original_filename, stored_filename, mime_type, size_bytes, checksum, description, storage_path, data_url, uploaded_by, created_at, blob_ref)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
       [att.id, att.entity_type, att.entity_id, att.original_filename, att.stored_filename, att.mime_type,
        att.size_bytes ?? null, att.checksum ?? null, att.description ?? null, att.storage_path,
-       att.data_url ?? null, att.uploaded_by ?? null, att.created_at ?? now()]
+       att.data_url ?? null, att.uploaded_by ?? null, att.created_at ?? now(), att.blob_ref ?? null]
     );
     return requireEngine().get<AttachmentRow>('SELECT * FROM attachments WHERE id = ?', [att.id])!;
   },

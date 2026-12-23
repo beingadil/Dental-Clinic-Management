@@ -144,6 +144,9 @@ export const BackupTab: React.FC<{
   // success must not leave a copy in an object that outlives the dialog.
   const [restoreUsername, setRestoreUsername] = useState('');
   const [restorePassword, setRestorePassword] = useState('');
+  /* Attachment files live outside SQLite. A backup that includes them is a
+     complete restore seed; one without is small but leaves files missing. */
+  const [includeAttachments, setIncludeAttachments] = useState(true);
 
   // ---- Cloud backup (Google Cloud Storage) ----
   // The page holds only ordinary config. The Google credentials live in Rust,
@@ -229,7 +232,7 @@ export const BackupTab: React.FC<{
   const handleExportDentalBackup = async () => {
     setBusy('backup');
     try {
-      const pkg = await createBackup();
+      const pkg = await createBackup(undefined, { includeAttachments });
       // Routed through saveFile: the previous Blob-URL click was silently
       // ignored by the Tauri shell, so "Export backup" appeared to succeed and
       // left no file anywhere. That is the worst possible failure for a data
@@ -619,6 +622,18 @@ export const BackupTab: React.FC<{
           </div>
 
           <div className="flex flex-wrap items-center gap-2 pt-1">
+            <label
+              className="flex items-center gap-2 text-xs text-slate-600"
+              title="Include the attachment files with the database. Untick for a much smaller backup that restores without attachment files."
+            >
+              <input
+                type="checkbox"
+                checked={includeAttachments}
+                onChange={(e) => setIncludeAttachments(e.target.checked)}
+                disabled={busy === 'backup'}
+              />
+              Include attachment files
+            </label>
             <button
               onClick={handleExportDentalBackup}
               disabled={busy === 'backup'}

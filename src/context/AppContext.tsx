@@ -113,8 +113,16 @@ import {
   saveDismissedAlertIds,
   withoutDismissedAlerts,
 } from '../services/notificationDismissals';
-import { dbRows, dbMirror, attachmentsByCase } from './hooks/domainState';
-import { isDatabaseReady } from '../db/core';
+import { dbRows, dbMirror } from './hooks/domainState';
+import { isDatabaseReady, getDatabase } from '../db/core';
+import {
+  attachmentRowsToMirror,
+  attachmentSealDek,
+  externalizeAttachments,
+  parseDataUrl,
+  pruneOrphanAttachmentBlobs,
+  putAttachmentBlob,
+} from '../db/attachmentStore';
 import { DEFAULT_BRANDING_SETTINGS } from '../db/defaults';
 import { syncCollectionsToDb, primeSyncedCollections, markCollectionsSynced } from '../db/syncCore';
 import { peekPendingSignIn, takePendingSignIn } from '../services/pendingSignIn';
@@ -1141,17 +1149,40 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   const deferredHydratedRef = useRef(false);
   useEffect(() => {
     if (deferredHydratedRef.current || !isDatabaseReady()) return;
-    try {
-      const loadedAudit = auditRepo.all() as AuditEvent[];
-      const loadedAttachments = attachmentsByCase(attachmentsRepo.all()) as Record<string, CaseAttachment[]>;
-      deferredHydratedRef.current = true;
-      deferredCollectionsRef.current = { auditEvents: loadedAudit, caseAttachments: loadedAttachments };
-      setAuditEvents(loadedAudit);
-      setCaseAttachments(loadedAttachments);
-    } catch (e) {
-      // eslint-disable-next-line no-console
-      console.warn('[cutover] deferred hydration unavailable:', e);
-    }
+    let cancelled = false;
+    (async () => {
+      // Move inline attachment bytes out of SQLite first (resumable, skipped
+      // when every row already has a blob_ref). Then load the rows: legacy
+      // inline rows keep their data URL, external rows load and decrypt their
+      // blob from the attachment store.
+      try {
+        const moved = await externalizeAttachments(getDatabase());
+        if (moved.moved > 0 || moved.failed > 0 || moved.skipped > 0) {
+          // eslint-disable-next-line no-console
+          console.info('[attachments] externalized:', moved);
+        }
+      } catch (e) {
+        // eslint-disable-next-line no-console
+        console.warn('[attachments] externalization skipped:', e);
+      }
+      try {
+        const loadedAudit = auditRepo.all() as AuditEvent[];
+        const loaded = await attachmentRowsToMirror(attachmentsRepo.all());
+        if (cancelled) return;
+        deferredHydratedRef.current = true;
+        deferredCollectionsRef.current = { auditEvents: loadedAudit, caseAttachments: loaded.map };
+        setAuditEvents(loadedAudit);
+        setCaseAttachments(loaded.map);
+        if (loaded.missing > 0) {
+          // eslint-disable-next-line no-console
+          console.warn(`[attachments] ${loaded.missing} attachment file(s) are missing from the blob store`);
+        }
+      } catch (e) {
+        // eslint-disable-next-line no-console
+        console.warn('[cutover] deferred hydration unavailable:', e);
+      }
+    })();
+    return () => { cancelled = true; };
   }, []);
 
   // ─── SQLite write-through sync (replaces all dsw_* localStorage writes) ───
@@ -1188,6 +1219,19 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     caseNotes, caseAttachments, qcInspections,
   ]);  // Settings persist ONLY into the namespaced settings store (SQLite) —
   // handled inside useSettingsDomain (single source of truth).
+
+  // Idle garbage collection: delete attachment blobs that no attachments row
+  // references any more (deleted attachments, replaced uploads). Debounced so
+  // it runs after the sync that removes the row has reached SQLite.
+  useEffect(() => {
+    if (!isDatabaseReady()) return;
+    const timer = setTimeout(() => {
+      try {
+        void pruneOrphanAttachmentBlobs(getDatabase()).catch(() => { /* best effort */ });
+      } catch { /* best effort */ }
+    }, 6000);
+    return () => clearTimeout(timer);
+  }, [caseAttachments]);
 
   // ─── Auto-archive sweep (boot-time) ───
   // Delivered cases older than 30 days (by delivery_date — the Archive tab's
@@ -2640,6 +2684,31 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       };
     });
     triggerAgentWorkflow('ATTACHMENT_UPLOADED', { case_id: caseId, attachment: newAtt });
+    /* Put the file bytes in the blob store in the background, then upgrade
+       the mirror item with its blob hash so SQLite keeps only metadata and
+       the reference. If the store is unavailable the attachment stays inline
+       (the sync layer writes its data URL) - an upload is never lost. */
+    const parsed = fileData.file_url ? parseDataUrl(fileData.file_url) : null;
+    if (parsed && isDatabaseReady()) {
+      const id = newAtt.id;
+      void putAttachmentBlob(parsed.bytes, attachmentSealDek())
+        .then((hash) => {
+          setCaseAttachments((prev) => {
+            const list = prev?.[caseId];
+            if (!list || !list.some((a) => a.id === id)) return prev;
+            return {
+              ...prev,
+              [caseId]: list.map((a) =>
+                a.id === id ? { ...a, blob_ref: hash, checksum: hash, size_bytes: parsed.bytes.length } : a,
+              ),
+            };
+          });
+        })
+        .catch((e) => {
+          // eslint-disable-next-line no-console
+          console.warn('[attachments] blob store unavailable; keeping inline data:', e);
+        });
+    }
   }, [triggerAgentWorkflow, setCaseAttachments, showToast, user]);
 
   const deleteCaseAttachment = useCallback((caseId: string, attachmentId: string) => {

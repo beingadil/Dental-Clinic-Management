@@ -2493,6 +2493,18 @@ export const MIGRATION_047_CLEAN_ORPHAN_JOURNALS: Migration = {
   ],
 };
 
+/** 048 - attachment bytes move to the external blob store; the row keeps a
+   content hash reference (`blob_ref`) and no longer carries base64. */
+export const MIGRATION_048_ATTACHMENT_BLOB_REF: Migration = {
+  version: 48,
+  name: 'attachment_blob_ref',
+  statements: [
+    `ALTER TABLE attachments ADD COLUMN blob_ref TEXT`,
+    `CREATE INDEX IF NOT EXISTS idx_attachments_blob_ref ON attachments(blob_ref)`,
+    `INSERT OR REPLACE INTO app_meta (key, value) VALUES ('schema_version', '48')`,
+  ],
+};
+
 export const MIGRATIONS: Migration[] = [  MIGRATION_001_INITIAL_SCHEMA,
   MIGRATION_002_PRAGMAS_AND_FTS,
   MIGRATION_003_DEMO_FIXTURES,
@@ -2540,6 +2552,7 @@ export const MIGRATIONS: Migration[] = [  MIGRATION_001_INITIAL_SCHEMA,
   MIGRATION_045_SYNC_BOOKKEEPING_CAP,
   MIGRATION_046_DROP_SYNC_TRIGGERS,
   MIGRATION_047_CLEAN_ORPHAN_JOURNALS,
+  MIGRATION_048_ATTACHMENT_BLOB_REF,
 ];
 
 /**

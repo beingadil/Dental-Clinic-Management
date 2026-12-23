@@ -609,12 +609,16 @@ function syncNow(c: SyncCollections, prev?: SyncCollections | null): void {
         if (seenAttachmentIds.has(a.id)) continue; // dedup: one row per attachment
         seenAttachmentIds.add(a.id);
         const description = a.description ?? a.file_size ?? null;
+        /* Externalized files keep only their blob reference (and checksum) in
+           SQLite. Rows without a blob_ref are legacy/unmigrated and keep the
+           inline data URL so nothing is lost if the blob store is absent. */
+        const blobRef = typeof a.blob_ref === 'string' && a.blob_ref ? a.blob_ref : null;
         tx.run(
-          `INSERT INTO attachments (id, entity_type, entity_id, original_filename, stored_filename, mime_type, size_bytes, checksum, description, storage_path, data_url, uploaded_by, created_at)
-           VALUES (?, 'case', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+          `INSERT INTO attachments (id, entity_type, entity_id, original_filename, stored_filename, mime_type, size_bytes, checksum, description, storage_path, data_url, uploaded_by, created_at, blob_ref)
+           VALUES (?, 'case', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
           [a.id, cse.id, a.filename ?? 'file', a.filename ?? 'file', a.file_type ?? 'application/octet-stream',
-           a.size_bytes ?? parseBytes(a.file_size), a.checksum ?? null, description,
-           `cases/${cse.id}/${a.id}`, a.file_url ?? '', a.uploaded_by ?? null, a.uploaded_at ?? now]
+           a.size_bytes ?? parseBytes(a.file_size), blobRef ?? a.checksum ?? null, description,
+           `cases/${cse.id}/${a.id}`, blobRef ? '' : (a.file_url ?? ''), a.uploaded_by ?? null, a.uploaded_at ?? now, blobRef]
         );
       }
     }

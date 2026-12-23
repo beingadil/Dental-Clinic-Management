@@ -114,7 +114,41 @@ export const BootFailureScreen: React.FC<{ error: string | null; onReload?: () =
   const [password, setPassword] = useState('');
   const [message, setMessage] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
+  const [recoveryFile, setRecoveryFile] = useState<string | null>(null);
   const fileInputRef = useRef<HTMLInputElement>(null);
+
+  /**
+   * Recovery startup: only on a failed boot in the desktop app, look for a
+   * `.dentalbackup` in the app data folder. When it is an encrypted backup,
+   * show the username/password prompt directly so the operator can decrypt it
+   * and bring the database back without hunting for the file. A healthy boot
+   * never renders this screen, so the panel only appears on affected laptops.
+   */
+  useEffect(() => {
+    if (!isDesktop()) return;
+    let alive = true;
+    void (async () => {
+      try {
+        const found = await invoke<{ name: string; path: string; text: string } | null>('recovery_backup_find');
+        if (!alive || !found?.text) return;
+        const pkg = parseBackupFile(found.text);
+        const verdict = await validateBackup(pkg);
+        if (!alive || !verdict.ok || !verdict.manifest) return;
+        const usernames = verdict.manifest.auth_index?.entries.map((e) => e.username) ?? [];
+        if (!verdict.hasAuthIndex) return; // plain backup: leave the manual restore buttons
+        setRecoveryFile(found.name);
+        setPending({ pkg, usernames });
+        setUsername(usernames[0] ?? '');
+      } catch {
+        /* no readable backup found: keep the normal recovery screen */
+      }
+    })();
+    return () => {
+      alive = false;
+    };
+    // Run once when the failure screen opens.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
 
   const restore = async (pkg: BackupPackage, credentials?: RestoreCredentials): Promise<void> => {
     setBusy(true);
@@ -223,7 +257,9 @@ export const BootFailureScreen: React.FC<{ error: string | null; onReload?: () =
       {pending && (
         <div className="mt-2 w-full max-w-sm rounded-lg border border-slate-200 bg-white p-3 text-left shadow-sm">
           <div className="text-slate-700 text-sm">
-            This backup is protected. Enter the password of one of its users.
+            {recoveryFile
+              ? `Found encrypted backup "${recoveryFile}". Enter the username and password of one of its users to decrypt and restore it.`
+              : 'This backup is protected. Enter the password of one of its users.'}
           </div>
           <label className="mt-2 block text-xs text-slate-500">
             Username

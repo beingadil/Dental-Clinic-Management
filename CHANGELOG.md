@@ -1,3 +1,13 @@
+## [2.48.14] - 2026-12-23
+
+### Added
+- **Attachment files outside the database**: file bytes move to a separate blob store keyed by SHA-256, so the database, saves and snapshots no longer carry base64 files. The move runs once at boot, in batches, and resumes after a restart. Each file is verified before its inline copy is cleared. A reverse migration copies files back for rollback.
+- **Backup format v3**: backups carry the attachment files in a separate `blobs` section. Export has an "Include attachment files" check box (on by default). Without it the backup is much smaller, but attachment files are missing after restore and the app says so. Old v1/v2 backups still restore.
+- **Recovery prompt on failed boot**: when the desktop app cannot open the database and an encrypted `.dentalbackup` sits in the app data folder, the failure screen asks for a username and password to decrypt and restore it.
+
+### Fixed
+- A plaintext gzip backup recorded its checksum over the gzip bytes while validation hashed the decompressed bytes. Both now hash the same bytes.
+
 ## [2.48.13] - 2026-12-23
 
 ### Fixed

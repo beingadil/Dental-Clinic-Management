@@ -170,6 +170,28 @@ describe('boot failure recovery screen', () => {
     expect(onReload).not.toHaveBeenCalled();
   });
 
+  it('offers the decrypt prompt for an encrypted backup found in the data folder', async () => {
+    invokeMock.mockImplementation(async (cmd: string) => {
+      if (cmd === 'recovery_backup_find') {
+        return { name: 'clinic.dentalbackup', path: 'C:/Data/Dental/clinic.dentalbackup', text: '{"manifest":{}}' };
+      }
+      return undefined;
+    });
+    validateMock.mockResolvedValue({
+      ok: true,
+      errors: [],
+      warnings: [],
+      hasAuthIndex: true,
+      manifest: { auth_index: { version: 1, entries: [{ username: 'admin', wrappedKey: 'k' }] } } as any,
+    });
+    render(<BootFailureScreen error="database corrupt" onReload={vi.fn()} />);
+
+    expect(await screen.findByText(/Found encrypted backup "clinic.dentalbackup"/i)).toBeTruthy();
+    expect(screen.getByLabelText(/username/i)).toHaveProperty('value', 'admin');
+    expect(screen.getByLabelText(/password/i)).toBeTruthy();
+    expect(applyMock).not.toHaveBeenCalled();
+  });
+
   it('opens the data folder through the existing reveal command', async () => {
     invokeMock.mockImplementation(async (cmd: string) => {
       if (cmd === 'db_load') return { path: 'C:/Data/Dental/app.db', existed: true };

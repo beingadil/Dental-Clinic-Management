@@ -210,6 +210,58 @@ fn backup_purge_all(state: State<DbState>) -> Result<usize, String> {
 /// through `db_save_bytes`, which still targets this same path. Restoring a
 /// backup therefore never needed a path override, and re-introducing one
 /// would only widen the attack surface.
+/// A `.dentalbackup` file found for the boot recovery panel.
+#[derive(serde::Serialize)]
+struct RecoveryBackupFile {
+    name: String,
+    path: String,
+    text: String,
+}
+
+/// Finds the newest `.dentalbackup` file in the app data folder (and its
+/// `backups` subfolder), up to 256 MB. Used only when normal boot failed: the
+/// webview shows a decrypt prompt for it instead of a dead-end error screen.
+#[tauri::command(async)]
+fn recovery_backup_find(app: AppHandle) -> Result<Option<RecoveryBackupFile>, String> {
+    const MAX_BACKUP_BYTES: u64 = 256 * 1024 * 1024;
+    let dir = app
+        .path()
+        .app_data_dir()
+        .map_err(|e| format!("cannot resolve app data dir: {e}"))?;
+    let mut candidates: Vec<(std::time::SystemTime, std::path::PathBuf)> = Vec::new();
+    for folder in [dir.clone(), dir.join("backups")] {
+        let Ok(entries) = fs::read_dir(&folder) else {
+            continue;
+        };
+        for e in entries.flatten() {
+            let name = e.file_name().to_string_lossy().to_string();
+            let is_file = e.file_type().map(|t| t.is_file()).unwrap_or(false);
+            if !is_file || !name.to_ascii_lowercase().ends_with(".dentalbackup") {
+                continue;
+            }
+            if let Ok(meta) = e.metadata() {
+                if meta.len() <= MAX_BACKUP_BYTES {
+                    candidates.push((meta.modified().unwrap_or(std::time::UNIX_EPOCH), e.path()));
+                }
+            }
+        }
+    }
+    candidates.sort_by(|a, b| b.0.cmp(&a.0));
+    let Some((_, path)) = candidates.into_iter().next() else {
+        return Ok(None);
+    };
+    let text = fs::read_to_string(&path).map_err(|e| format!("cannot read backup file: {e}"))?;
+    let name = path
+        .file_name()
+        .map(|n| n.to_string_lossy().to_string())
+        .unwrap_or_default();
+    Ok(Some(RecoveryBackupFile {
+        name,
+        path: path.to_string_lossy().to_string(),
+        text,
+    }))
+}
+
 fn resolve_db_path(app: &AppHandle) -> Result<PathBuf, String> {
     let dir = app
         .path()
@@ -2031,6 +2083,7 @@ pub fn run() {
             db_backup_file,
             db_premigration_save,
             db_premigration_delete,
+            recovery_backup_find,
             backup_list,
             backup_delete,
             backup_purge_all,

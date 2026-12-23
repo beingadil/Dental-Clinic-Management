@@ -127,8 +127,9 @@ describe('empty database footprint', () => {
     // A drift alarm, not a law: if this fails, work out what the new index buys
     // (see the EXPLAIN QUERY PLAN note in migration 017) before bumping the
     // number. It was 18 until migration 022 dropped idx_ledger_lab_date along
-    // with the dead table it served.
-    expect(indexesOf(engine)).toHaveLength(24);
+    // with the dead table it served; 25 since migration 048 added
+    // idx_attachments_blob_ref (blob garbage collection and hydration lookups).
+    expect(indexesOf(engine)).toHaveLength(25);
   });
 });
 

@@ -1,4 +1,5 @@
 import { isDatabaseReady } from '../../db/core';
+import { attachmentRowToCaseAttachment } from '../../db/attachmentStore';
 import {
   casesRepo, labsRepo, caseTypesRepo, invoicesRepo, advancePaymentsRepo, adjustmentsRepo,
   journalRepo, notificationsRepo, usersRepo, caseTemplatesRepo, vouchersRepo,
@@ -23,33 +24,13 @@ export function groupByCase<T extends { case_id: string }>(rows: T[]): Record<st
   return out;
 }
 
-/** AttachmentRow (entity-keyed, DB column names) → per-case CaseAttachment map. */
+/** AttachmentRow (entity-keyed, DB column names) → per-case CaseAttachment map.
+ *  Sync version for inline rows; external blobs load through
+ *  `attachmentRowsToMirror` in db/attachmentStore. */
 export function attachmentsByCase(rows: any[]): Record<string, any[]> {
   const out: Record<string, any[]> = {};
-  const format = (bytes: number | null | undefined): string | undefined => {
-    if (bytes === null || bytes === undefined) return undefined;
-    if (bytes >= 1024 * 1024) return `${(bytes / (1024 * 1024)).toFixed(2)} MB`;
-    if (bytes >= 1024) return `${(bytes / 1024).toFixed(2)} KB`;
-    return `${bytes} B`;
-  };
   for (const r of rows) {
-    (out[r.entity_id] ||= []).push({
-      id: r.id,
-      case_id: r.entity_id,
-      filename: r.original_filename,
-      file_type: r.mime_type,
-      file_url: r.data_url || '',
-      uploaded_at: r.created_at,
-      uploaded_by: r.uploaded_by || 'System',
-      // `description` is whatever the UI last showed ("2.34 MB") and predates a
-      // real size column in state; `size_bytes`/`checksum` are the machine
-      // values. Carry BOTH so the next sync writes back what the row actually
-      // holds instead of blanking the integers.
-      file_size: r.description ?? format(r.size_bytes),
-      size_bytes: r.size_bytes ?? undefined,
-      checksum: r.checksum ?? undefined,
-      description: r.description ?? undefined,
-    });
+    (out[r.entity_id] ||= []).push(attachmentRowToCaseAttachment(r, r.data_url || ''));
   }
   return out;
 }

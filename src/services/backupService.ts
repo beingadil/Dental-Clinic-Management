@@ -19,6 +19,7 @@ import { saveSafetySnapshot } from './safetySnapshotStore';
 import { canManageSystem } from './permissions';
 import { gzipBytes, gunzipBytes } from '../utils/compress';
 import { isAtRestEnabled } from '../db/atRestPolicy';
+import { getStoredAttachmentBlob, putStoredAttachmentBlob } from '../db/attachmentStore';
 
 /**
  * Phase 8 — `.dentalbackup` package format.
@@ -29,7 +30,7 @@ import { isAtRestEnabled } from '../db/atRestPolicy';
  * reopen engine from restored bytes → reinstall persistence hooks.
  */
 
-export const BACKUP_FORMAT_VERSION = 2;
+export const BACKUP_FORMAT_VERSION = 3;
 export const BACKUP_MAGIC = 'DENTALBACKUP';
 /**
  * Highest schema this build can read. A backup migrated further than this
@@ -83,12 +84,25 @@ export interface BackupManifest {
    * identical copy. Absent on packages written before this field existed.
    */
   content_hash?: string;
+  /**
+   * False when the package was exported without attachment files. The database
+   * still lists the files (metadata + blob_ref), but the `blobs` section is
+   * absent, so those files show as missing after a restore.
+   */
+  attachments_included?: boolean;
+  /** Total stored size of the `blobs` section in bytes (format v3). */
+  blobs_total_bytes?: number;
   note?: string;
 }
 
 export interface BackupPackage {
   manifest: BackupManifest;
   database_b64: string;
+  /**
+   * Format v3: external attachment files, keyed by blob_ref (SHA-256 hex).
+   * Each value is base64 of the stored blob (sealed when at-rest is on).
+   */
+  blobs?: Record<string, string>;
 }
 
 export interface RestoreValidation {
@@ -155,7 +169,11 @@ async function withoutSessions(bytes: Uint8Array): Promise<Uint8Array> {
   }
 }
 
-export async function createBackup(note?: string): Promise<BackupPackage> {
+export async function createBackup(
+  note?: string,
+  options: { includeAttachments?: boolean } = {},
+): Promise<BackupPackage> {
+  const includeAttachments = options.includeAttachments !== false;
   /*
    * A backup is a restore seed, not just a database copy: it must carry the
    * SEALED payload and the wrapped keys that open it, or the restored file
@@ -184,7 +202,10 @@ export async function createBackup(note?: string): Promise<BackupPackage> {
      scratch copy, and the identity must describe the same bytes the desktop
      file backup copies. Sealing is random-IV, so this is the only stable
      identity a package can carry. */
-  const contentHash = await sha256Hex(raw);
+  /* A backup without attachment files is a different package for the same
+     database: mix that choice into the identity so the scheduler/cloud do not
+     treat it as an identical copy of a full backup. */
+  const contentHash = includeAttachments ? await sha256Hex(raw) : await sha256Hex(`${await sha256Hex(raw)}:no-attachments`);
   const plain = await withoutSessions(raw);
   // Sealed only when at-rest is on; otherwise the package carries the plain
   // database (restore already accepts plaintext payloads).
@@ -213,6 +234,28 @@ export async function createBackup(note?: string): Promise<BackupPackage> {
   for (const t of MANIFEST_TABLES) {
     try { counts[t] = db.rowCount(t); } catch { counts[t] = -1; }
   }
+  /* Format v3: attachment bytes live outside SQLite, so carry the blobs that
+     the database rows refer to. The map is keyed by blob_ref and holds the
+     bytes exactly as stored (sealed with the session key when at-rest is on). */
+  let blobs: Record<string, string> | undefined;
+  let blobsTotalBytes = 0;
+  try {
+    const refs = db
+      .all<{ blob_ref: string | null }>("SELECT DISTINCT blob_ref FROM attachments WHERE blob_ref IS NOT NULL AND blob_ref <> ''")
+      .map((r) => r.blob_ref!)
+      .filter(Boolean);
+    if (includeAttachments && refs.length > 0) {
+      const collected: Record<string, string> = {};
+      for (const ref of refs) {
+        const stored = await getStoredAttachmentBlob(ref);
+        if (!stored) continue; // missing blob: hydration reports it; backup stays restorable
+        collected[ref] = bytesToB64(stored.bytes);
+        blobsTotalBytes += stored.bytes.length;
+      }
+      if (Object.keys(collected).length > 0) blobs = collected;
+    }
+  } catch { /* pre-048 schema or no blob store: legacy inline rows still carry their files */ }
+
   const manifest: BackupManifest = {
     magic: BACKUP_MAGIC,
     format_version: BACKUP_FORMAT_VERSION,
@@ -222,15 +265,22 @@ export async function createBackup(note?: string): Promise<BackupPackage> {
     // correct and unambiguous when a file travels between time zones.
     created_at: new Date().toISOString(),
     table_counts: counts,
-    db_checksum: 'sha256:' + (await sha256Hex(bytes)),
-    db_size_bytes: bytes.length,
+    /* The checksum describes the payload AFTER transport decoding: the sealed
+       envelope when the payload is sealed, or the plain SQLite bytes when a
+       plaintext payload was gzipped for storage. Validation hashes the same
+       bytes, so a compressed plaintext backup no longer fails its own
+       checksum check. */
+    db_checksum: 'sha256:' + (await sha256Hex(dek ? bytes : plain)),
+    db_size_bytes: dek ? bytes.length : plain.length,
     auth_index: dek ? (await loadAuthIndex()) ?? { version: 1, entries: [] } : undefined,
     ...(packed.compressed ? { compression: 'gzip' as const } : {}),
     ...(plainCompression ? { plain_compression: plainCompression } : {}),
     content_hash: contentHash,
+    attachments_included: includeAttachments,
+    ...(blobs ? { blobs_total_bytes: blobsTotalBytes } : {}),
     note,
   };
-  return { manifest, database_b64: b64 };
+  return { manifest, database_b64: b64, ...(blobs ? { blobs } : {}) };
 }
 
 /**
@@ -306,6 +356,34 @@ export async function verifyBackupReadOnly(pkg: BackupPackage): Promise<BackupVe
     const pages = Number(scratch.scalar('PRAGMA page_count') ?? 0);
     if (!(pageSize > 0) || pages * pageSize !== plain.length) {
       return fail(`page count ${pages} x ${pageSize} does not match the ${plain.length}-byte payload`);
+    }
+    /* Format v3 attachment blobs: every key must be a SHA-256 hex and every
+       value must decode. An unsealed blob must hash to its key. A sealed blob
+       is opened with the session key and its plaintext must hash to the key. */
+    if (pkg.blobs !== undefined) {
+      if (!pkg.blobs || typeof pkg.blobs !== 'object' || Array.isArray(pkg.blobs)) {
+        return fail('the attachment section is malformed');
+      }
+      const dek = currentDek();
+      for (const [ref, value] of Object.entries(pkg.blobs)) {
+        if (!/^[0-9a-f]{64}$/i.test(ref) || typeof value !== 'string') {
+          return fail('the attachment section is malformed');
+        }
+        let storedBytes: Uint8Array;
+        try {
+          storedBytes = b64ToBytes(value);
+        } catch {
+          return fail(`attachment ${ref.slice(0, 12)}… is not valid base64`);
+        }
+        if (isEncryptedSnapshot(storedBytes)) {
+          if (!dek) return fail('the attachment files are sealed and no key is available to verify them');
+          const plain = await decryptSnapshot(storedBytes, dek);
+          if (!plain) return fail(`attachment ${ref.slice(0, 12)}… could not be decrypted`);
+          if ((await sha256Hex(plain)) !== ref) return fail(`attachment ${ref.slice(0, 12)}… failed its checksum`);
+        } else if ((await sha256Hex(storedBytes)) !== ref) {
+          return fail(`attachment ${ref.slice(0, 12)}… failed its checksum`);
+        }
+      }
     }
     return { ok: true, detail: `${pages} pages, quick_check ok` };
   } finally {
@@ -395,6 +473,24 @@ export async function validateBackup(pkg: BackupPackage): Promise<RestoreValidat
     errors.push('Integrity check failed: the database payload could not be decoded (the backup is corrupt or was modified).');
   }
 
+  if (pkg.blobs !== undefined) {
+    const wellFormed =
+      pkg.blobs !== null &&
+      typeof pkg.blobs === 'object' &&
+      !Array.isArray(pkg.blobs) &&
+      Object.entries(pkg.blobs).every(
+        ([ref, value]) => /^[0-9a-f]{64}$/i.test(ref) && typeof value === 'string',
+      );
+    if (!wellFormed) {
+      errors.push('Backup attachment section is malformed - restore is blocked.');
+    }
+  }
+  if (m.format_version >= 3 && m.attachments_included === false) {
+    warnings.push(
+      'This backup was made without attachment files. Attachment files will be missing until you restore a backup that includes them.',
+    );
+  }
+
   if (payload && isEncryptedSnapshot(payload)) {
     /*
      * The payload is sealed, so a restore is impossible without a wrapped key.
@@ -455,6 +551,10 @@ export interface RestoreOutcome {
   schemaVersion: number;
   /** True when the payload was built by a different app version. */
   crossVersion: boolean;
+  /** Attachment files copied into the blob store by this restore (format v3). */
+  attachmentsRestored?: number;
+  /** Attachment rows whose blob is absent from the package (omitted or old backup). */
+  attachmentsMissing?: number;
 }
 
 export type RestoreFailureReason = 'missing-credentials' | 'unknown-user' | 'wrong-password';
@@ -507,6 +607,53 @@ async function requiredTables(): Promise<string[]> {
  * cascades. `allowForeignKeyViolations` exists for the Undo path, which puts
  * back a database that was already running on this machine.
  */
+/**
+ * Copy the package's attachment blobs into the blob store and verify each one
+ * against its key before the database is committed. Throws on a corrupt or
+ * undecryptable blob so the restore aborts with the previous data intact.
+ * Returns how many rows have no blob in the package (an export without files,
+ * or a legacy file): those rows restore with metadata only.
+ */
+async function restorePackageBlobs(
+  engine: SqliteEngine,
+  pkg: BackupPackage,
+  dek: CryptoKey | null,
+): Promise<{ restored: number; missing: number }> {
+  let refs: string[];
+  try {
+    refs = engine
+      .all<{ blob_ref: string | null }>("SELECT DISTINCT blob_ref FROM attachments WHERE blob_ref IS NOT NULL AND blob_ref <> ''")
+      .map((r) => r.blob_ref!)
+      .filter(Boolean);
+  } catch {
+    return { restored: 0, missing: 0 }; // pre-048 payload: attachments are inline
+  }
+  const blobs = pkg.blobs ?? {};
+  let restored = 0;
+  let missing = 0;
+  for (const ref of refs) {
+    const value = blobs[ref];
+    if (typeof value !== 'string') {
+      missing++;
+      continue;
+    }
+    const storedBytes = b64ToBytes(value);
+    const sealed = isEncryptedSnapshot(storedBytes);
+    let plain: Uint8Array | null = storedBytes;
+    if (sealed) {
+      if (!dek) throw new Error('attachment files in this backup are sealed and no data key is available');
+      plain = await decryptSnapshot(storedBytes, dek);
+      if (!plain) throw new Error('an attachment file in this backup could not be opened with its key');
+    }
+    if ((await sha256Hex(plain!)) !== ref) {
+      throw new Error('an attachment file in this backup failed its checksum check');
+    }
+    await putStoredAttachmentBlob(ref, { bytes: storedBytes, sealed, size: plain!.length });
+    restored++;
+  }
+  return { restored, missing };
+}
+
 async function assertRestorableStructure(engine: SqliteEngine, allowForeignKeyViolations: boolean): Promise<void> {
   const required = await requiredTables();
   const present = new Set(
@@ -713,6 +860,8 @@ async function applyRestoredBytesNow(
   // half-restored database live.
   let engine: SqliteEngine | null = null;
   let schemaVersion = 0;
+  let blobsRestored = 0;
+  let blobsMissing = 0;
   try {
     engine = await engineFactory(bytes);
 
@@ -739,6 +888,11 @@ async function applyRestoredBytesNow(
     // Last gate before the payload can become the live database: the full
     // table set and a referential check (DATA-10).
     await assertRestorableStructure(engine, options.allowForeignKeyViolations === true);
+    // Attachment files (format v3) go to the blob store now, verified against
+    // their content hash. A failure here aborts the restore via the catch.
+    const blobResult = await restorePackageBlobs(engine, pkg, restoreDek);
+    blobsRestored = blobResult.restored;
+    blobsMissing = blobResult.missing;
   } catch (err: any) {
     setDatabase(previous);
     // The engine swap reset the autosave state; restore it or the previous
@@ -797,6 +951,8 @@ async function applyRestoredBytesNow(
     rowsRestored,
     schemaVersion,
     crossVersion: pkg.manifest?.app_version ? pkg.manifest.app_version !== APP_VERSION : false,
+    attachmentsRestored: blobsRestored,
+    attachmentsMissing: blobsMissing,
   };
 }
 
