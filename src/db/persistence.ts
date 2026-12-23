@@ -200,6 +200,9 @@ async function desktopDb(): Promise<{
      ArrayBuffer (mocked bridges in tests may still answer base64 text, which
      the caller accepts) and takes the bytes as the raw request body. */
   db_read_bytes: () => Promise<ArrayBuffer | string>;
+  /* Chunked read used for large sealed databases so the whole file is never
+     held in WebView2 memory as one buffer. */
+  db_read_bytes_range: (offset: number, length: number) => Promise<ArrayBuffer | string>;
   db_save_bytes: (bytes: Uint8Array) => Promise<{ path: string; bytes: number }>;
   // db_backup_file takes no arguments either. The Rust side used to take a
   // caller-supplied `dest` and `fs::copy` straight into it, overwriting
@@ -222,6 +225,7 @@ async function desktopDb(): Promise<{
   return {
     db_load: () => invoke('db_load'),
     db_read_bytes: () => invoke('db_read_bytes'),
+    db_read_bytes_range: (offset, length) => invoke('db_read_bytes_range', { offset, length }),
     /* Raw binary first; if the webview/Tauri pair does not deliver it as a raw
        body the command still accepts { bytesB64 }, so a save is never lost. */
     db_save_bytes: async (bytes) => {
@@ -493,14 +497,41 @@ async function readStoredSnapshot(): Promise<StoredSnapshot | null> {
         lastSnapshotWasEncrypted = true;
         throw new AtRestLockedError();
       }
-      const raw = await tauri.db_read_bytes();
+      /* Read in chunks so a large sealed database never lands in WebView2 as
+         one giant buffer. Falls back to the whole-file read when the chunked
+         command is unavailable (older bridges / test mocks). */
+      let bytes: Uint8Array;
+      try {
+        const CHUNK = 4 * 1024 * 1024;
+        const chunks: Uint8Array[] = [];
+        let offset = 0;
+        // eslint-disable-next-line no-constant-condition
+        while (true) {
+          const part = await tauri.db_read_bytes_range(offset, CHUNK);
+          const chunk =
+            typeof part === 'string' ? b64decode(part) : new Uint8Array(part);
+          if (chunk.length === 0) break;
+          chunks.push(chunk);
+          offset += chunk.length;
+          if (chunk.length < CHUNK) break;
+        }
+        const total = chunks.reduce((s, c) => s + c.length, 0);
+        bytes = new Uint8Array(total);
+        let pos = 0;
+        for (const c of chunks) {
+          bytes.set(c, pos);
+          pos += c.length;
+        }
+      } catch {
+        const raw = await tauri.db_read_bytes();
+        if (!raw || (typeof raw === 'string' && raw.length === 0)) return null;
+        bytes = typeof raw === 'string' ? b64decode(raw) : new Uint8Array(raw);
+      }
       /* An EMPTY file holds nothing to protect. SQLite leaves the file at 0
          bytes after db_load creates it until the first write, so a first boot
          that failed before saving would otherwise make every later boot
          refuse - unbootable forever, with no restore UI reachable. */
-      if (!raw || (typeof raw === 'string' && raw.length === 0)) return null;
-      // Raw ArrayBuffer from the real bridge; base64 only from mocks/old builds.
-      const bytes = typeof raw === 'string' ? b64decode(raw) : new Uint8Array(raw);
+      if (bytes.length === 0) return null;
       return { bytes, existed: info.existed };
     } catch (err) {
       if (err instanceof AtRestLockedError) throw err;

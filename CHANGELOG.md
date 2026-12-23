@@ -1,3 +1,8 @@
+## [2.48.19] - 2026-12-23
+
+### Fixed
+- **Encrypted database startup (large files)**: the unlock path now reads the sealed database in 4 MB chunks instead of loading the whole file into memory at once, so the unlock screen stays responsive on large databases.
+
 ## [2.48.18] - 2026-12-23
 
 ### Fixed

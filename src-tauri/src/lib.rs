@@ -472,6 +472,36 @@ fn db_read_bytes(state: State<'_, DbState>) -> Result<Response, String> {
     Ok(Response::new(bytes))
 }
 
+/// Reads a byte range of the database file, for chunked loading of large
+/// sealed databases. The unlock path uses this so the whole sealed file is
+/// never held in the WebView2 heap as one giant buffer; each chunk is small
+/// enough to keep the unlock screen responsive.
+#[tauri::command(async)]
+fn db_read_bytes_range(
+    state: State<'_, DbState>,
+    offset: u64,
+    length: usize,
+) -> Result<Response, String> {
+    use std::io::{Read, Seek, SeekFrom};
+    let path = {
+        let path_lock = state.path.lock().unwrap();
+        path_lock
+            .as_ref()
+            .ok_or_else(|| "database not loaded".to_string())?
+            .clone()
+    };
+    let mut file = fs::File::open(&path)
+        .map_err(|e| format!("cannot open database file: {e}"))?;
+    file.seek(SeekFrom::Start(offset))
+        .map_err(|e| format!("cannot seek database file: {e}"))?;
+    let mut buf = vec![0u8; length];
+    let n = file
+        .read(&mut buf)
+        .map_err(|e| format!("cannot read database file: {e}"))?;
+    buf.truncate(n);
+    Ok(Response::new(buf))
+}
+
 /// The two payload shapes the one database file may hold.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum DbPayloadKind {
@@ -2077,6 +2107,7 @@ pub fn run() {
         .invoke_handler(tauri::generate_handler![
             db_load,
             db_read_bytes,
+            db_read_bytes_range,
             db_save_bytes,
             auth_index_load,
             auth_index_save,
