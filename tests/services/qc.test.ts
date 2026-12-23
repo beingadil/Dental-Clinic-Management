@@ -34,7 +34,7 @@ describe('nextCaseStatus (the case workflow gate)', () => {
       ...over,
     }) as import('../../src/types').QcCaseState;
 
-  const open = state(false);
+  const open = state(false); // no inspection yet
   const passed = state(true);
 
   it('keeps a delivered case delivered unless an explicit reopen reason is given', () => {
@@ -65,11 +65,21 @@ describe('nextCaseStatus (the case workflow gate)', () => {
     expect(nextCaseStatus('qc', 'ready', passed).allowed).toBe(true);
   });
 
-  it('allows the forward chain and refuses skips', () => {
+  it('allows the forward chain and direct moves to ready or delivered', () => {
     expect(nextCaseStatus('received', 'in_progress', open).allowed).toBe(true);
     expect(nextCaseStatus('in_progress', 'qc', open).allowed).toBe(true);
     expect(nextCaseStatus('ready', 'delivered', passed).allowed).toBe(true);
-    expect(nextCaseStatus('received', 'ready', passed).allowed).toBe(false);
+    expect(nextCaseStatus('received', 'ready', open).allowed).toBe(true);
+    expect(nextCaseStatus('received', 'delivered', open).allowed).toBe(true);
+    expect(nextCaseStatus('in_progress', 'delivered', open).allowed).toBe(true);
+    expect(nextCaseStatus('revision', 'delivered', open).allowed).toBe(true);
+  });
+
+  it('allows an active case to move back to any active stage, never to draft', () => {
+    expect(nextCaseStatus('in_progress', 'received', open).allowed).toBe(true);
+    expect(nextCaseStatus('ready', 'received', open).allowed).toBe(true);
+    expect(nextCaseStatus('delivered', 'received', passed).allowed).toBe(false);
+    expect(nextCaseStatus('received', 'draft', open).allowed).toBe(false);
   });
 
   it('sends revision back to work', () => {

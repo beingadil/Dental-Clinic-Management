@@ -93,6 +93,18 @@ describe('case workflow transitions', () => {
     expect(statusOf(c.id)).toBe('delivered');
   });
 
+  it('moves a case directly to ready or delivered without a QC inspection', async () => {
+    await boot();
+    const a = createCase('received');
+    const b = createCase('in_progress');
+
+    act(() => app().updateCase(a.id, { status: 'ready' }));
+    act(() => app().updateCase(b.id, { status: 'delivered' }));
+
+    expect(statusOf(a.id)).toBe('ready');
+    expect(statusOf(b.id)).toBe('delivered');
+  });
+
   it('marks a case ready without a QC inspection (the gate was removed on request)', async () => {
     await boot();
     const c = createCase('received');

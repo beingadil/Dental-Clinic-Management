@@ -70,15 +70,18 @@ export function statusAfterQc(result: QcResult, current?: CaseStatus): CaseStatu
   return result === 'pass' ? 'ready' : 'revision';
 }
 
-/** Legal manual moves. `delivered`/`cancelled` are terminal: see nextCaseStatus. */
+/** Legal manual moves. Every active stage can move to any other active stage,
+    including directly to ready or delivered; `draft` is never a target, and
+    `delivered`/`cancelled` are terminal: see nextCaseStatus. */
+const ACTIVE_TARGETS: CaseStatus[] = ['received', 'in_progress', 'qc', 'ready', 'delivered', 'revision', 'cancelled'];
 const CASE_FLOW: Record<CaseStatus, CaseStatus[]> = {
-  draft: ['received', 'cancelled'],
-  received: ['in_progress', 'cancelled'],
-  in_progress: ['qc', 'cancelled'],
-  qc: ['ready', 'revision', 'cancelled'],
-  ready: ['delivered', 'revision', 'cancelled'],
+  draft: ACTIVE_TARGETS,
+  received: ACTIVE_TARGETS,
+  in_progress: ACTIVE_TARGETS,
+  qc: ACTIVE_TARGETS,
+  ready: ACTIVE_TARGETS,
   delivered: [],
-  revision: ['in_progress', 'qc', 'cancelled'],
+  revision: ACTIVE_TARGETS,
   cancelled: [],
 };
 
@@ -95,7 +98,9 @@ export interface CaseStatusDecision {
  *
  * QC no longer blocks dispatch: the gate was removed on request - inspections
  * remain available (and still drive the QC panel/metrics), they just do not
- * stop a case from being marked ready or delivered.
+ * stop a case from being marked ready or delivered. For the same reason any
+ * active stage can move directly to any other active stage (no skip gate), so
+ * single and bulk changes to ready or delivered work from any open status.
  */
 export function nextCaseStatus(
   current: CaseStatus,

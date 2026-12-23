@@ -1,3 +1,8 @@
+## [2.48.17] - 2026-12-23
+
+### Fixed
+- **Case status changes**: a case can now move directly to any active stage, including Ready and Delivered, without passing through the skipped stages. This applies to single changes, drag and drop on the board, and the bulk actions (Received, In Progress, Delivered). Draft is not a target stage. Delivered and cancelled stay final; leaving them still needs a reopen reason.
+
 ## [2.48.16] - 2026-12-23
 
 Documentation: DATABASE.md now states schema v48 and 48 migrations, including migration 048 (`attachments.blob_ref`) and the external attachment blob store. Supersedes v2.48.14/v2.48.15, whose CI stopped on the doc-drift guard.
