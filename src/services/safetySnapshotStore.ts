@@ -37,14 +37,13 @@ const LS_KEY = 'dsw_pre_restore_snapshot';
  * run while locked, so that is an error rather than a plaintext fallback.
  */
 async function sealForStorage(bytes: Uint8Array, sealWith?: CryptoKey): Promise<Uint8Array> {
+  /* The policy is authoritative, exactly like the database save path: with
+     sealing off, a data key may still be in memory (a restore adopts the
+     backup's key) but the safety copy must stay readable after the reload
+     that follows - and that reload has no key to open a sealed copy with. */
+  if (!isAtRestEnabled()) return bytes;
   const dek = sealWith ?? currentDek();
-  if (!dek) {
-    /* At-rest sealing off: the operator chose a plaintext database, so the
-       safety copy is plaintext too. With sealing on, a locked session has no
-       key and a restore cannot meaningfully run - that stays an error. */
-    if (isAtRestEnabled()) throw new AtRestLockedError();
-    return bytes;
-  }
+  if (!dek) throw new AtRestLockedError();
   return encryptSnapshot(bytes, dek);
 }
 
