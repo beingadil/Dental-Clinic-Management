@@ -1,3 +1,8 @@
+## [2.48.10] - 2026-12-23
+
+### Fixed
+- **Dependency audit gate**: updated transitive `es-toolkit` (via recharts) to 1.54.0 to clear the new high-severity advisory so the v2.48.9 release can ship as v2.48.10.
+
 ## [2.48.9] - 2026-12-23
 
 ### Changed
