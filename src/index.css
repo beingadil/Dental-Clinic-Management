@@ -354,9 +354,9 @@
   inset: 0;
   z-index: -1;
   pointer-events: none;
-  /* The lamp never sits perfectly still. A very slow drift, far below the
-     threshold of distraction, so the frame feels lit rather than printed. */
-  animation: auth-light-drift 38s ease-in-out infinite;
+  /* Static: the drift animation was an infinite repaint behind a
+     backdrop-filter pane, which cost ~63ms/frame on WebView2 (measured).
+     The one-shot light-up on ::before keeps the cinematic entrance. */
 }
 
 /* The key light: a shaft from above the frame, and the pool where it lands.
@@ -431,7 +431,6 @@
   height: 6px;
   border-radius: 9999px;
   background: var(--color-brand-600);
-  animation: auth-tally-breathe 3.8s ease-in-out infinite;
 }
 
 /* ── Title card ───────────────────────────────────────────────────────────
