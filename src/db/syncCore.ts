@@ -17,6 +17,9 @@ import { IncrementalTx } from './incrementalTx';
  * exclusively through usersRepo with proper async hashing.
  */
 
+/** Read/archived notifications kept by the sync retention pass (O6). */
+export const NOTIFICATION_CAP = 500;
+
 export interface SyncCollections {
   cases: any[];
   labs: any[];
@@ -968,6 +971,13 @@ function syncNow(c: SyncCollections, prev?: SyncCollections | null): void {
            n.is_archived ? 1 : 0, n.priority || null, n.link_url || null, n.created_at ?? now]
         );
       }
+      /* O6 retention: unread alerts are never dropped, but read/archived ones
+         beyond the newest NOTIFICATION_CAP are pruned so the table cannot grow
+         forever. */
+      tx.run(
+        `DELETE FROM notifications WHERE read = 1 AND id NOT IN ` +
+        `(SELECT id FROM notifications WHERE read = 1 ORDER BY created_at DESC, id DESC LIMIT ${NOTIFICATION_CAP})`,
+      );
     }
 
     /* ── audit ──

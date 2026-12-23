@@ -125,6 +125,48 @@ upload on close/daily, safety snapshot before migrations/restores.
 Optimization runs after the remaining correctness waves. Each optimization wave ends with the
 full gate (JS suite, Rust, tsc) and a journal entry.
 
+## 4b. Re-scope after the startup wave (2026-12-23)
+
+Status check against the code and `docs/PERF-JOURNAL.md`:
+
+| Item | Status | Evidence |
+|---|---|---|
+| O1 render/state | partial | five memoized slices, clinic-scope sharing, dashboard/insights/queue migrated. Other `useApp()` consumers and the single data slice remain. |
+| O2 persistence/IPC | mostly done | raw bytes to `db_save_bytes` (`src/db/persistence.ts`), binary IndexedDB snapshot, 1200 ms debounce, incremental sync. Save is still 1.7-2.4 s at 50 MB against the 100 ms budget. |
+| O3 backup | partial | content-hash dedupe, verify-before-prune, tiered retention, resumable upload, freelist compaction, gzip only on plaintext. Gap: sealed package is not compressed (133.3% of raw), desktop `.bak` content not verified. |
+| O5 bundle/startup | partial | entry 878 to 285.59 kB. Shell is 572 kB (voice ~200 kB, odontogram ~48 kB via `voiceRegistry` to `printRenderer`, `charts` 417 kB on the default dashboard, `ReportsView` 163 kB unsplit). |
+| Startup boot path | done | conditional `seeded_at`, deferred audit/attachments hydration, one idle integrity scan, gated attachment sync. |
+| O4 memory | not measured | no `process.memoryUsage` rows yet. |
+| O6 DB growth | partial | change log capped and compacted (`413eed7`). No retention for notifications or audit events, no `PRAGMA optimize` policy. |
+| O0 harness | needs repair | two size assertions in `tests/perf/dbScale.test.ts` still target the old base64 snapshot store. |
+
+### Status after the follow-up wave (2026-12-23)
+
+| Step | Status |
+|---|---|
+| 1. Repair harness, add save breakdown and memory rows | done (`tests/perf/dbScale.test.ts` green; memory `heapUsed` delta reads 0 because WASM buffers are external - RSS is logged) |
+| 2. Compress backup plaintext before sealing | done: format v2, package 133.3% → 88.6% of raw; v1 still restores |
+| 3. Attachments off SQLite | deferred: needs a blob store, migration, backup/restore handling and desktop file path; first item for the next wave |
+| 4. Cut save cost | measured only: export 46.6 ms, seal 168 ms, full save 628 ms; IndexedDB write dominates |
+| 5. Shell size | done: shell 583 → 251.53 kB; Reports tabs split; voice lazy; odontogram out of voice registry |
+| 6. Remaining `useApp()` consumers | deferred: first migration reverted because 33 component test files mock `useApp()`; update mocks with each component |
+| 7. Growth and memory follow-up | cap of 500 read/archived notifications and `PRAGMA optimize` added; audit retention not added (append-only table) |
+
+Also landed with step 3 preparation: `IncrementalTx` rebuilds `attachments` without
+reading the old payload rows into JS.
+
+### Next plan (in payoff order)
+
+1. **Repair the harness (O0).** Update the two stale size assertions to the raw-bytes store. Add a save breakdown (export / encrypt / IPC write) and a `process.memoryUsage` row around save and restore. Budget: one opt-in `PERF_DB=1` run is green and records all three numbers.
+2. **Compress before sealing (O3).** Change the package format so plaintext is gzipped before AES-GCM, with a format version bump and restore support for old sealed packages. Skip gzip when the compressed size is not smaller. Measure package ratio and restore time. Budget: package clearly below 133.3% of raw; record the real ratio instead of assuming 40%.
+3. **Attachments off SQLite (O3 item 7, CASE-15).** Store blob bytes on disk (desktop) or as IndexedDB blobs (browser) and keep metadata plus checksum in `attachments`. Migration 048 with a pinned hash, backup package carries the blobs, restore puts them back, integrity check catches missing files. Measure raw DB size, save, backup, restore and sync statements. This is the biggest lever because attachments are most of the 50 MB.
+4. **Save cost after attachment work.** Measure the export/encrypt/write split, then cut the largest part: run encryption in a worker or move sealing to Rust, or skip re-encrypt when bytes are unchanged. Budget: save under 100 ms at the new DB size.
+5. **Shell size (O5).** Lazy-load `VoiceShell` and `JarvisProvider`, move `PRINT_SECTIONS` and tooth constants out of `printRenderer` so the odontogram leaves the shell, lazy-load chart widgets on the dashboard, split `ReportsView` tabs. Measure entry and shell chunk sizes before/after.
+6. **Render/state remainder (O1).** Migrate remaining `useApp()` consumers to slices, then split the data slice by domain (cases / billing / labs). Use the existing probe test as the budget.
+7. **Growth and memory follow-up (O4/O6).** Add notification/audit retention, a `PRAGMA optimize` after schema changes or idle, and memory rows in the harness. Measure on a long-running fixture.
+
+Each step lands separately with a journal entry and the full gate. Steps 1-3 are ordered because step 2 and step 3 both change the backup format.
+
 ## 5. Non-goals
 
 - No rewrite of sql.js/IndexedDB as part of optimization (that is the remote-sync track).

@@ -375,7 +375,94 @@ payload left to subset.
 
 Guards: `tests/db` + `tests/context` (116 files, 496 tests) green; `tsc --noEmit` clean.
 
+## Follow-up wave — 2026-12-23
+
+Same opt-in harness (`PERF_DB=1 npx vitest run tests/perf/dbScale.test.ts`), fixture
+now schema v47 (48,889,856 B raw). The two stale O0 size assertions were updated
+to the current raw-bytes IndexedDB store, so the harness is green again.
+
+### Harness additions
+
+- Save breakdown rows: export, AES-GCM seal, full save.
+- `process.memoryUsage` rows around save and restore. Note: `heapUsed` delta is
+  0 for both because the database bytes live in WASM/ArrayBuffer memory that
+  `heapUsed` does not count; only the RSS line is meaningful for now.
+
+### Backup format v2 — compress the plaintext BEFORE sealing
+
+| Metric | Before (format v1, sealed) | After (format v2) |
+|---|---|---|
+| backup package (`.dentalbackup` JSON) | 133.3% of raw (no gzip on ciphertext) | **88.6% of raw** (43,325,441 B for 46.63 MB raw) |
+| format_version | 1 | **2** (v1 packages still validate and restore with a warning) |
+| scheduled backup (browser path) | 4,369–5,221 ms | 4,377–4,552 ms |
+| one restore | 3,353 ms (older, smaller fixture) | 1,699–1,800 ms |
+
+`createBackup` now gzips the plaintext database, keeps the compressed bytes only
+when they are smaller, seals the result, and records `plain_compression: 'gzip'`.
+Checksum, size and content hash still describe the stored sealed bytes; hash-based
+dedupe is unchanged. `verifyBackupReadOnly`, `applyRestoredBytes` and
+`restoreDrill` decrypt first and then gunzip when the flag is set.
+
+### Save breakdown (O2/O4)
+
+| Step | Time | Note |
+|---|---|---|
+| `engine.export()` | 46.6 ms | 46.63 MB raw |
+| `encryptSnapshot` (AES-GCM) | 168.1 ms | 46.63 MB sealed |
+| full save (export + seal + IndexedDB write) | 627.9 ms | IndexedDB is the largest part |
+| IndexedDB snapshot payload | 48,889,856 B (46.63 MB) | raw binary, no base64 envelope |
+| memory during save | heap delta 0 B, RSS 952.6 MB | heap counter misses WASM buffers |
+| memory during restore | heap delta 0 B, RSS 1,257.3 MB | same limitation |
+
+No save code was changed in this wave; the cost now has measured parts. The
+remaining gap is the size of the input (attachments), not the save algorithm.
+
+### Sync: attachments rebuilt without a payload SELECT
+
+`IncrementalTx` now treats `attachments` as a raw-rebuild table: when the cases
+collection changed, it runs one `DELETE FROM attachments` and re-inserts the
+rows, instead of reading every old row (base64 payloads included) into JS to
+diff it. One full sync: 2,530 statements, 925–940 ms dispatch→settled on this
+machine. Timings are logged only.
+
+### O5 shell follow-up
+
+| Asset | Before | After |
+|---|---|---|
+| `App-*.js` (shell) | 583.00 kB (gzip 174.74) | **251.53 kB** (gzip 75.89) |
+| `ReportsView-*.js` | 163.64 kB | **4.54 kB** |
+| `GeneralLedgerView-*.js` | in ReportsView | 80.44 kB own chunk |
+| `BillingReportsView-*.js` | in ReportsView | 55.07 kB own chunk |
+| `charts-*.js` | 416.92 kB | 416.92 kB, only fetched by the Insight tab |
+
+- `VoiceLayer` (JarvisProvider + VoiceShell) is a lazy chunk prefetched from
+  `App.tsx`; the shell no longer carries the voice stack.
+- `PRINT_SECTIONS` / `DEFAULT_ENABLED` moved to `components/print/printSections.ts`
+  so `voiceRegistry` no longer imports `printRenderer` (and its odontogram).
+- Every Reports tab and its modals is its own lazy chunk behind one Suspense.
+
+### O6 growth
+
+- Read/archived notifications are capped at the newest 500 after each sync;
+  unread alerts are never pruned.
+- `PRAGMA optimize` runs once after migrations on engine build.
+
+### Deferred
+
+- **Attachments off SQLite (O3 item 7):** not started. It needs a new blob
+  store, migration, backup/restore handling and a desktop file path. It remains
+  the largest structural win and the first item for the next wave.
+- **Remaining `useApp()` consumers:** about 55 components still subscribe to the
+  whole context. A first migration was reverted because 33 component test files
+  mock `useApp()` directly; each needs its test mocks updated in the same change.
+
 ## History
+
+- **2026-12-23 (follow-up wave):** backup format v2 (gzip plaintext before sealing,
+  package 133.3% → 88.6% of raw); harness repaired and extended (save breakdown,
+  memory rows); attachments raw rebuild skips the payload SELECT; shell 583 → 251.53 kB;
+  notifications cap and `PRAGMA optimize`. See "Follow-up wave" above.
+
 
 - **2026-12-23 (startup):** conditional `seeded_at` write; audit/attachments deferred past first paint and adopted as synced baseline; single idle integrity scan; attachments sync gated on its mirror. See "Startup boot path" above.
 - **2026-12-21 (O1):** AppContext published as five memoized slices; command

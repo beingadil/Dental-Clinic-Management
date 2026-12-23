@@ -43,7 +43,7 @@ import {
 import { loadNotificationConfig } from './notificationSettings';
 import { closedMonthFor, clinicMonthSnapshots } from './monthClose';
 import { formatMonthLabel } from './monthlyStatement';
-import { PRINT_SECTIONS } from '../components/print/printRenderer';
+import { PRINT_SECTIONS } from '../components/print/printSections';
 import { can } from './permissions';
 import { navActionFor } from '../context/AppContext';
 import {

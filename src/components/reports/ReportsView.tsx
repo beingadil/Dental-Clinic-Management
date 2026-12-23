@@ -1,16 +1,36 @@
-import React, { useState } from 'react';
+import React, { Suspense, lazy, useState } from 'react';
 import { useApp } from '../../context/AppContext';
 import { Invoice } from '../../types';
 import { PageHeader } from '../common/ui';
+import { ViewLoadingFallback } from '../common/ViewFallbacks';
 import { REPORTS_TABS, labelOf, type ReportsTab } from '../common/financeTabs';
-import { GeneralLedgerView } from '../billing/GeneralLedgerView';
-import { InsightsView } from '../insights/InsightsView';
-import { BillingReportsView } from '../billing/BillingReportsView';
-import { ClinicPaymentsView } from './ClinicPaymentsView';
-import { PartnersCommissionView } from '../partners/PartnersCommissionView';
-import { JournalEntryModal } from '../billing/JournalEntryModal';
-import { InvoiceStatementModal } from '../billing/InvoiceStatementModal';
-import { CaseJobSlipModal } from '../cases/CaseJobSlipModal';
+
+// Each reports tab is its own chunk. Opening the ledger no longer downloads
+// every other tab (and the charts, and the statement printers) first.
+const GeneralLedgerView = lazy(() =>
+  import('../billing/GeneralLedgerView').then((m) => ({ default: m.GeneralLedgerView })),
+);
+const InsightsView = lazy(() =>
+  import('../insights/InsightsView').then((m) => ({ default: m.InsightsView })),
+);
+const BillingReportsView = lazy(() =>
+  import('../billing/BillingReportsView').then((m) => ({ default: m.BillingReportsView })),
+);
+const ClinicPaymentsView = lazy(() =>
+  import('./ClinicPaymentsView').then((m) => ({ default: m.ClinicPaymentsView })),
+);
+const PartnersCommissionView = lazy(() =>
+  import('../partners/PartnersCommissionView').then((m) => ({ default: m.PartnersCommissionView })),
+);
+const JournalEntryModal = lazy(() =>
+  import('../billing/JournalEntryModal').then((m) => ({ default: m.JournalEntryModal })),
+);
+const InvoiceStatementModal = lazy(() =>
+  import('../billing/InvoiceStatementModal').then((m) => ({ default: m.InvoiceStatementModal })),
+);
+const CaseJobSlipModal = lazy(() =>
+  import('../cases/CaseJobSlipModal').then((m) => ({ default: m.CaseJobSlipModal })),
+);
 
 export interface ReportsViewProps {
   /**
@@ -57,59 +77,63 @@ export const ReportsView: React.FC<ReportsViewProps> = ({ activeTab }) => {
         />
       )}
 
-      {activeTab === 'general_ledger' && (
-        <GeneralLedgerView />
-      )}
+      <Suspense fallback={<ViewLoadingFallback />}>
+        {activeTab === 'general_ledger' && (
+          <GeneralLedgerView />
+        )}
 
-      {activeTab === 'insights' && <InsightsView />}
+        {activeTab === 'insights' && <InsightsView />}
 
-      {activeTab === 'payments' && <ClinicPaymentsView />}
+        {activeTab === 'payments' && <ClinicPaymentsView />}
 
-      {activeTab === 'partner_commission' && <PartnersCommissionView />}
+        {activeTab === 'partner_commission' && <PartnersCommissionView />}
 
-      {activeTab === 'statements' && (
-        <BillingReportsView
-          onPrintInvoice={(inv) => setPrintInvoice(inv)}
-          onViewCaseSlip={(caseItem) => setViewSlipCase(caseItem)}
-          /* `journalRefId` was initialised to null and rendered into a modal
-             gated on it, but NOTHING ever called `setJournalRefId` — so the
-             Double-Entry Journal Inspector on this page could never open, even
-             though the identical inspector works from Billing. The statements
-             tab is the only tab that lists saved vouchers, which is exactly
-             where an auditor wants to trace one to its journal lines, so this
-             is wired rather than deleted. */
-          onOpenJournalModal={(refId) => setJournalRefId(refId)}
-        />
-      )}
+        {activeTab === 'statements' && (
+          <BillingReportsView
+            onPrintInvoice={(inv) => setPrintInvoice(inv)}
+            onViewCaseSlip={(caseItem) => setViewSlipCase(caseItem)}
+            /* `journalRefId` was initialised to null and rendered into a modal
+               gated on it, but NOTHING ever called `setJournalRefId` — so the
+               Double-Entry Journal Inspector on this page could never open, even
+               though the identical inspector works from Billing. The statements
+               tab is the only tab that lists saved vouchers, which is exactly
+               where an auditor wants to trace one to its journal lines, so this
+               is wired rather than deleted. */
+            onOpenJournalModal={(refId) => setJournalRefId(refId)}
+          />
+        )}
+      </Suspense>
 
 
 
 
       {/* Double-Entry Journal Entry Inspector Modal */}
-      <JournalEntryModal
-        isOpen={!!journalRefId}
-        onClose={() => setJournalRefId(null)}
-        referenceId={journalRefId || ''}
-      />
-
-      {/* The Clinic Statement modal that used to live here was opened only by
-          the Clinic Accounts table's "Statement" button. That table is gone, so
-          this modal could never open from this page. The statement itself is
-          still reachable from Billing & Invoices. */}
-
-      {/* Invoice Statement Printable Modal */}
-      {printInvoice && (
-        <InvoiceStatementModal
-          invoice={printInvoice}
-          caseData={cases.find((c) => c.id === printInvoice.case_id || c.case_number === printInvoice.case_number)}
-          onClose={() => setPrintInvoice(null)}
+      <Suspense fallback={null}>
+        <JournalEntryModal
+          isOpen={!!journalRefId}
+          onClose={() => setJournalRefId(null)}
+          referenceId={journalRefId || ''}
         />
-      )}
 
-      {/* Case Job Slip Modal */}
-      {viewSlipCase && (
-        <CaseJobSlipModal caseData={viewSlipCase} onClose={() => setViewSlipCase(null)} />
-      )}
+        {/* The Clinic Statement modal that used to live here was opened only by
+            the Clinic Accounts table's "Statement" button. That table is gone, so
+            this modal could never open from this page. The statement itself is
+            still reachable from Billing & Invoices. */}
+
+        {/* Invoice Statement Printable Modal */}
+        {printInvoice && (
+          <InvoiceStatementModal
+            invoice={printInvoice}
+            caseData={cases.find((c) => c.id === printInvoice.case_id || c.case_number === printInvoice.case_number)}
+            onClose={() => setPrintInvoice(null)}
+          />
+        )}
+
+        {/* Case Job Slip Modal */}
+        {viewSlipCase && (
+          <CaseJobSlipModal caseData={viewSlipCase} onClose={() => setViewSlipCase(null)} />
+        )}
+      </Suspense>
     </div>
   );
 };

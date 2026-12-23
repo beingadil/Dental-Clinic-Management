@@ -29,7 +29,7 @@ import { isAtRestEnabled } from '../db/atRestPolicy';
  * reopen engine from restored bytes → reinstall persistence hooks.
  */
 
-export const BACKUP_FORMAT_VERSION = 1;
+export const BACKUP_FORMAT_VERSION = 2;
 export const BACKUP_MAGIC = 'DENTALBACKUP';
 /**
  * Highest schema this build can read. A backup migrated further than this
@@ -66,6 +66,13 @@ export interface BackupManifest {
    * checksum and db_size_bytes still describe the UNcompressed sealed bytes.
    */
   compression?: 'gzip';
+  /**
+   * 'gzip' = the plaintext database was gzipped BEFORE sealing, so the
+   * incompressible AES-GCM envelope hides a compressed payload. Only the
+   * sealed bytes are stored, checksummed and size-counted; restore decrypts
+   * first and then gunzips. Absent on packages written before format v2.
+   */
+  plain_compression?: 'gzip';
   /**
    * SHA-256 (hex) of the database CONTENT, hashed before sealing.
    *
@@ -181,15 +188,26 @@ export async function createBackup(note?: string): Promise<BackupPackage> {
   const plain = await withoutSessions(raw);
   // Sealed only when at-rest is on; otherwise the package carries the plain
   // database (restore already accepts plaintext payloads).
-  const bytes = dek ? await encryptSnapshot(plain, dek) : plain;
-  /* gzip only what can compress: base64 alone inflates by a third and the
-     plain SQLite pages compress well, but a SEALED payload is AES-GCM
-     ciphertext - measured 99.98% of its size after 3.5 s of gzip on 50 MB.
-     Skipping it when sealed costs ~0.03% of size and saves seconds per
-     backup. Checksum and size still describe the sealed bytes, so the
-     integrity contract is unchanged; old gzip-sealed packages still restore
-     through `compression: 'gzip'`. */
-  const packed = dek ? { bytes, compressed: false } : await gzipBytes(bytes);
+  /* gzip only what can compress. A SEALED payload must be compressed BEFORE
+     encryption: AES-GCM ciphertext is incompressible (measured 99.98% of its
+     size after 3.5 s of gzip on 50 MB), while the plain SQLite pages compress
+     well and base64 alone inflates by a third. Checksum and size describe the
+     sealed bytes that are actually stored; the plaintext compression is
+     recorded so restore knows to gunzip after decrypt. Old gzip-sealed
+     packages still restore through `compression: 'gzip'`. */
+  let bytes: Uint8Array;
+  let packed: { bytes: Uint8Array; compressed: boolean };
+  let plainCompression: 'gzip' | undefined;
+  if (dek) {
+    const gz = await gzipBytes(plain);
+    plainCompression = gz.compressed && gz.bytes.length < plain.length ? 'gzip' : undefined;
+    bytes = await encryptSnapshot(plainCompression === 'gzip' ? gz.bytes : plain, dek);
+    packed = { bytes, compressed: false };
+  } else {
+    const gz = await gzipBytes(plain);
+    packed = gz.compressed && gz.bytes.length < plain.length ? gz : { bytes: plain, compressed: false };
+    bytes = packed.bytes;
+  }
   const b64 = bytesToB64(packed.bytes);
   const counts: Record<string, number> = {};
   for (const t of MANIFEST_TABLES) {
@@ -208,6 +226,7 @@ export async function createBackup(note?: string): Promise<BackupPackage> {
     db_size_bytes: bytes.length,
     auth_index: dek ? (await loadAuthIndex()) ?? { version: 1, entries: [] } : undefined,
     ...(packed.compressed ? { compression: 'gzip' as const } : {}),
+    ...(plainCompression ? { plain_compression: plainCompression } : {}),
     content_hash: contentHash,
     note,
   };
@@ -266,7 +285,11 @@ export async function verifyBackupReadOnly(pkg: BackupPackage): Promise<BackupVe
     if (!dek) return fail('the backup is sealed and no key is available to verify it');
     const opened = await decryptSnapshot(bytes, dek);
     if (!opened) return fail('the backup could not be decrypted with the session key');
-    plain = opened;
+    try {
+      plain = await decompressPlain(opened, pkg.manifest.plain_compression);
+    } catch (err: any) {
+      return fail(`the payload could not be decompressed (${err?.message || 'corrupt'})`);
+    }
   }
   if (!looksLikeSqlite(plain)) return fail('the payload is not a SQLite database');
 
@@ -294,6 +317,11 @@ export async function verifyBackupReadOnly(pkg: BackupPackage): Promise<BackupVe
 async function payloadBytes(pkg: BackupPackage): Promise<Uint8Array> {
   const raw = b64ToBytes(pkg.database_b64);
   return gunzipBytes(raw, pkg.manifest?.compression === 'gzip');
+}
+
+/** Undo the plaintext gzip that sits INSIDE a sealed payload (format v2). */
+export async function decompressPlain(bytes: Uint8Array, flag?: string): Promise<Uint8Array> {
+  return flag === 'gzip' ? gunzipBytes(bytes, true) : bytes;
 }
 
 export function serializeBackup(pkg: BackupPackage): string {
@@ -617,7 +645,7 @@ async function applyRestoredBytesNow(
     // The key opened its index entry but not the payload: the package is
     // inconsistent, not the password - so this is an error, not a refusal.
     if (!opened) throw new Error('The backup key does not open its database payload - the file is corrupt.');
-    bytes = opened;
+    bytes = await decompressPlain(opened, pkg.manifest.plain_compression);
   }
 
   if (!looksLikeSqlite(bytes)) {

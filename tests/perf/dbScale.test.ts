@@ -29,7 +29,7 @@ import { SqliteEngine } from '../../src/db/engine';
 import { initEngineFromBytes, initializeDatabase } from '../../src/db';
 import { hasPendingSync, syncCollectionsToDb } from '../../src/db/syncCore';
 import { flushNow, getLastSnapshotBytes, saveSnapshot } from '../../src/db/persistence';
-import { generateDek, wrapDekForUser } from '../../src/db/atRest';
+import { encryptSnapshot, generateDek, wrapDekForUser } from '../../src/db/atRest';
 import { adoptDek } from '../../src/db/atRestSession';
 import { AUTH_INDEX_WEB_KEY } from '../../src/db/authIndexStore';
 import { applyRestoredBytes, parseBackupFile } from '../../src/services/backupService';
@@ -69,8 +69,8 @@ function memoryLocalStorage(): Storage {
   } as Storage;
 }
 
-/** Reads the encoded snapshot persistence stored in IndexedDB. */
-function readStoredSnapshot(): Promise<string | null> {
+/** Reads the raw snapshot bytes persistence stored in IndexedDB. */
+function readStoredSnapshot(): Promise<Uint8Array | null> {
   return new Promise((resolve, reject) => {
     const req = indexedDB.open('dsw_sqlite', 1);
     req.onupgradeneeded = () => {
@@ -83,7 +83,7 @@ function readStoredSnapshot(): Promise<string | null> {
       const tx = db.transaction('snapshots', 'readonly');
       const get = tx.objectStore('snapshots').get('database');
       get.onsuccess = () => {
-        resolve((get.result as string) ?? null);
+        resolve((get.result as Uint8Array) ?? null);
         db.close();
       };
       get.onerror = () => {
@@ -94,12 +94,15 @@ function readStoredSnapshot(): Promise<string | null> {
   });
 }
 
+/** One `process.memoryUsage` sample for the memory rows (O4). */
+const memMb = (n: number) => `${(n / (1024 * 1024)).toFixed(1)} MB`;
+
 let SQL: any;
 let dek: CryptoKey;
 let dataset: LargeDataset;
 let booted: SqliteEngine | null = null;
 let backupJson = '';
-let idbSnapshotChars = 0;
+let idbSnapshotBytes = 0;
 
 describe.skipIf(!RUN_PERF)('database scale - O0 baseline', () => {
   beforeAll(async () => {
@@ -192,26 +195,40 @@ describe.skipIf(!RUN_PERF)('database scale - O0 baseline', () => {
     const engine = booted!;
     await flushNow();
 
+    // Breakdown first: export, seal, then the full save. Each is logged so a
+    // slow save says which part to attack (O4/O2).
+    const exportStart = performance.now();
+    const raw = engine.export();
+    const exportMs = performance.now() - exportStart;
+    const sealStart = performance.now();
+    const sealedProbe = await encryptSnapshot(raw, dek);
+    const sealMs = performance.now() - sealStart;
+    logMetric('save breakdown: export', exportMs, 'ms', `${formatMb(raw.length)} raw`);
+    logMetric('save breakdown: seal (AES-GCM)', sealMs, 'ms', `${formatMb(sealedProbe.length)} sealed`);
+
+    const heapBefore = process.memoryUsage().heapUsed;
     const t0 = performance.now();
     const ok = await saveSnapshot(engine, { force: true });
     const ms = performance.now() - t0;
+    const heapAfter = process.memoryUsage().heapUsed;
+    const rss = process.memoryUsage().rss;
     expect(ok).toBe(true);
-    logMetric('one full save (export+seal+base64+IndexedDB)', ms, 'ms');
+    logMetric('one full save (export+seal+IndexedDB)', ms, 'ms');
+    logMetric('memory during save (heap delta)', Math.max(0, heapAfter - heapBefore), 'bytes', `heap delta ${memMb(Math.max(0, heapAfter - heapBefore))}; rss ${memMb(rss)}`);
 
     const rawLength = getLastSnapshotBytes();
     const stored = await readStoredSnapshot();
     expect(stored).not.toBeNull();
-    idbSnapshotChars = stored!.length;
+    idbSnapshotBytes = stored!.length;
 
     logMetric('raw database after sync', rawLength, 'bytes', formatMb(rawLength));
-    logMetric('IndexedDB snapshot payload', idbSnapshotChars, 'chars', `${formatMb(utf8Bytes(stored!))} UTF-8`);
+    logMetric('IndexedDB snapshot payload', idbSnapshotBytes, 'bytes', formatMb(idbSnapshotBytes));
 
-    // The stored value is `DSDB1:` + base64 of the sealed snapshot, so its
-    // length is fully determined by the raw size: sealed = raw + 9 magic +
-    // 12 IV + 16 GCM tag, then base64 (4 chars per 3 bytes).
+    // IndexedDB holds the snapshot bytes as-is (no base64 envelope). With
+    // at-rest sealing on it is raw + 37 envelope bytes; with the policy off in
+    // this harness it is the plain database bytes.
     const sealedLength = rawLength + 9 + 12 + 16;
-    expect(idbSnapshotChars).toBe('DSDB1:'.length + 4 * Math.ceil(sealedLength / 3));
-    expect(utf8Bytes(stored!)).toBe(idbSnapshotChars); // base64 is ASCII
+    expect([rawLength, sealedLength]).toContain(idbSnapshotBytes);
   }, 120_000);
 
   it('measures compression headroom on the raw database', async () => {
@@ -249,18 +266,21 @@ describe.skipIf(!RUN_PERF)('database scale - O0 baseline', () => {
     backupJson = localStorage.getItem(BROWSER_BACKUP_KEY) ?? '';
     expect(backupJson.length).toBeGreaterThan(0);
     const backupBytes = utf8Bytes(backupJson);
-    logMetric('backup package (.dentalbackup JSON)', backupBytes, 'bytes', formatMb(backupBytes));
+    const rawLength = getLastSnapshotBytes();
+    logMetric('backup package (.dentalbackup JSON)', backupBytes, 'bytes', `${formatMb(backupBytes)} = ${formatPct(backupBytes, rawLength)} of raw`);
 
-    // The payload dominates: the same sealed bytes base64'd, plus a small
-    // manifest. A package smaller than the snapshot would mean the payload
-    // was lost.
-    expect(backupBytes).toBeGreaterThan(idbSnapshotChars);
-    expect(backupBytes).toBeLessThan(idbSnapshotChars + 256 * 1024);
+    // Format v2 gzips the plaintext BEFORE sealing, so the package should be
+    // much smaller than raw + base64 overhead. A package larger than the old
+    // 133.3% envelope would mean the payload was not compressed.
+    const pkg = parseBackupFile(backupJson);
+    expect(pkg.manifest.plain_compression).toBe('gzip');
+    expect(backupBytes).toBeLessThan(Math.ceil(rawLength * 1.333) + 256 * 1024);
   }, 180_000);
 
   it('restores the backup package', async () => {
     await flushNow();
     const pkg: BackupPackage = parseBackupFile(backupJson);
+    const heapBefore = process.memoryUsage().heapUsed;
     const t0 = performance.now();
     const outcome = await applyRestoredBytes(
       pkg,
@@ -268,8 +288,11 @@ describe.skipIf(!RUN_PERF)('database scale - O0 baseline', () => {
       { username: RESTORE_USER, password: RESTORE_PASSWORD },
     );
     const ms = performance.now() - t0;
+    const heapAfter = process.memoryUsage().heapUsed;
+    const rss = process.memoryUsage().rss;
 
     expect(outcome.ok).toBe(true);
     logMetric('one restore (validate+swap+write-back)', ms, 'ms', `${outcome.rowsRestored} manifest rows, schema v${outcome.schemaVersion}`);
+    logMetric('memory during restore (heap delta)', Math.max(0, heapAfter - heapBefore), 'bytes', `heap delta ${memMb(Math.max(0, heapAfter - heapBefore))}; rss ${memMb(rss)}`);
   }, 180_000);
 });

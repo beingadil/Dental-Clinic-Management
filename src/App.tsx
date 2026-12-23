@@ -8,13 +8,16 @@ import { LockScreen } from './components/common/LockScreen';
 import { LoginPage } from './components/auth/LoginPage';
 import { AtRestMigrationDialog } from './components/auth/AtRestMigrationDialog';
 import { GlobalToast } from './components/common/GlobalToast';
-import { VoiceShell } from './components/voice/VoiceShell';
 import { ErrorBoundary } from './components/common/ErrorBoundary';
 import { UnknownView, ViewLoadingFallback } from './components/common/ViewFallbacks';
 import { reportsTabForView } from './components/common/financeTabs';
 import { ModuleAccessGate } from './components/common/ModuleAccessGate';
 import { lockAllModules, lockModule, moduleForView } from './services/moduleSecurity';
-import { JarvisProvider } from './context/JarvisProvider';
+
+// Voice is its own chunk: prefetched when the shell evaluates, mounted when it
+// resolves, so the orb and the Jarvis listener never sit in the shell payload.
+const voiceLayer = import('./components/voice/VoiceLayer');
+const VoiceLayer = lazy(() => voiceLayer);
 
 // View modules are code-split: each mounts only when its tab is opened. The
 // app shell (auth, sidebar, header, toasts) stays in the eager chunk so first
@@ -347,7 +350,9 @@ const MainAppContent: React.FC = () => {
 
       {/* Global In-App Toast & Confirmation Modal */}
       <GlobalToast />
-      <VoiceShell />
+      <Suspense fallback={null}>
+        <VoiceLayer />
+      </Suspense>
     </div>
   );
 };
@@ -356,9 +361,7 @@ export function App() {
   return (
     <ErrorBoundary>
       <AppProvider>
-        <JarvisProvider>
-          <MainAppContent />
-        </JarvisProvider>
+        <MainAppContent />
       </AppProvider>
     </ErrorBoundary>
   );

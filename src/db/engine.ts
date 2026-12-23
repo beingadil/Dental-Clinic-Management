@@ -322,6 +322,10 @@ export class SqliteEngine {
     // inside it. Skipped entirely on an up-to-date database (the common boot),
     // so this costs nothing after the first run.
     if (applied.length > 0) this.compact();
+    /* O6: let SQLite refresh its own statistics when they are stale. Cheap on
+       an up-to-date database (usually a no-op) and keeps the planner on the
+       right index as notifications/attachments/audit tables grow. */
+    try { this.run('PRAGMA optimize'); } catch { /* advisory only */ }
 
     return { applied, skipped };
   }

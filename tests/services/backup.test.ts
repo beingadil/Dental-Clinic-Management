@@ -179,12 +179,9 @@ describe('.dentalbackup package pipeline', () => {
 
     const older = { manifest: { ...pkg.manifest, format_version: 1 }, database_b64: pkg.database_b64 };
     const olderVerdict = await validateBackup(older);
-    if (BACKUP_FORMAT_VERSION === 1) {
-      // same version: still valid, no older-format warning expected
-      expect(olderVerdict.ok).toBe(true);
-    } else {
-      expect(olderVerdict.warnings.join(' ')).toMatch(/older/i);
-    }
+    // Format v1 is still readable; it only gets the upgrade warning.
+    expect(olderVerdict.ok).toBe(true);
+    expect(olderVerdict.warnings.join(' ')).toMatch(/older/i);
   });
 
   it('restores: engine swap brings back the backup’s data and reattaches persistence', async () => {

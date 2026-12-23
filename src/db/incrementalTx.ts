@@ -247,6 +247,19 @@ export class IncrementalTx implements IncrementalTxSurface {
     /* 1. Deletes, in the recorded FK-safe order (children before parents).
        A table with no id column keeps the old full rebuild. */
     for (const table of this.deletes) {
+      /* Attachments are a leaf table (no FKs point at them) that dominates the
+         database size because of the base64 payloads. The sync body already
+         replaces all of them whenever the collection changed, so diffing by
+         reading every row - payloads included - into JS only to delete and
+         re-insert them is pure waste. Full rebuild is exact and keeps the
+         payload SELECT off the sync path. */
+      if (table === 'attachments') {
+        this.engine.run('DELETE FROM "attachments"');
+        this.rawTables.add(table);
+        stats.deleted += 1;
+        touched.add(table);
+        continue;
+      }
       const snapshot = this.tableSnapshot(table, snapshotCols(table));
       if (this.rawTables.has(table)) {
         this.engine.run(`DELETE FROM "${table}"`);

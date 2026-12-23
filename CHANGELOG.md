@@ -1,3 +1,14 @@
+## [2.48.11] - 2026-12-23
+
+### Changed
+- **Backup format v2**: backups gzip the plaintext database before sealing, so a package is about 89% of the raw database instead of 133%. Old format v1 backups still validate and restore.
+- **Smaller app shell**: the voice layer, print section catalog, and every Reports tab load in their own lazy chunks. The shell chunk drops from 583 kB to 251 kB.
+- **Sync**: attachment rows are rebuilt without reading the old base64 rows into memory first.
+
+### Added
+- Sync keeps the newest 500 read or archived notifications; unread alerts are never pruned.
+- `PRAGMA optimize` runs after migrations; the perf harness logs save steps and memory around save/restore.
+
 ## [2.48.10] - 2026-12-23
 
 ### Fixed

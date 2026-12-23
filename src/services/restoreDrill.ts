@@ -94,7 +94,7 @@ async function payloadBytes(pkg: BackupPackage): Promise<Uint8Array> {
   if (!dek) throw new Error('the session is locked');
   const opened = await decryptSnapshot(bytes, dek);
   if (!opened) throw new Error('the backup payload did not decrypt with this session key');
-  return opened;
+  return pkg.manifest?.plain_compression === 'gzip' ? gunzipBytes(opened, true) : opened;
 }
 
 function base64ToBytes(b64: string): Uint8Array {
