@@ -1,3 +1,8 @@
+## [2.48.9] - 2026-12-23
+
+### Changed
+- **Faster start-up**: the first-run seed marker (`seeded_at`) is written only once, so a normal launch no longer marks the database dirty and forces a full save. Case attachments and audit history load right after first paint instead of before it. The database integrity scan runs once per start (deferred to idle) instead of twice.
+
 ## [2.48.8] - 2026-12-22
 
 ### Fixed
