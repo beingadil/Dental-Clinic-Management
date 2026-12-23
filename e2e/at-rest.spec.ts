@@ -12,6 +12,11 @@ test.describe('Encryption at rest', () => {
   test.setTimeout(180_000);
 
   test('a reload locks the database; only the right password reopens it', async ({ page }) => {
+    /* Sealing is opt-in (Settings → Database & Backup → Database security,
+       default off), so this spec turns it on for the whole flow. */
+    await page.addInitScript(() => {
+      try { localStorage.setItem('ds.atRest.enabled', 'true'); } catch { /* storage unavailable */ }
+    });
     await page.goto('/');
 
     /* Sealing is opt-in now (at-restPolicy). This spec is the sealed-mode

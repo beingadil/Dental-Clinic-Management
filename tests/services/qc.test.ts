@@ -54,11 +54,10 @@ describe('nextCaseStatus (the case workflow gate)', () => {
     expect(nextCaseStatus('cancelled', 'in_progress', passed, { reopenReason: 'clinic appealed' }).allowed).toBe(true);
   });
 
-  it('refuses ready without a passing inspection', () => {
+  it('allows ready without an inspection (the QC gate was removed on request)', () => {
     expect(nextCaseStatus('qc', 'ready', open)).toMatchObject({
-      status: 'qc',
-      allowed: false,
-      requiresOverride: true,
+      status: 'ready',
+      allowed: true,
     });
   });
 

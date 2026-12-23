@@ -84,13 +84,13 @@ async function sealForStorage(bytes: Uint8Array, sealWith?: CryptoKey | null): P
   /* `null` means "store in the clear" (sealing is off); `undefined` means
      "use the session key". They must not collapse into one another. */
   const dek = sealWith === null ? null : sealWith ?? currentDek();
-  if (!dek) {
-    /* At-rest sealing off: the operator chose a plaintext database, so the
-       safety copy is plaintext too. With sealing on, a locked session has no
-       key and a restore cannot meaningfully run - that stays an error. */
-    if (isAtRestEnabled()) throw new AtRestLockedError();
-    return bytes;
-  }
+  /* The policy is authoritative, exactly like the database save path: with
+     sealing off, a data key may still be in memory (a restore adopts the
+     backup's key) but the safety copy must stay readable after the reload
+     that follows - and that reload may have no key to open a sealed copy
+     with. With sealing on, a locked session stays an error. */
+  if (!isAtRestEnabled()) return bytes;
+  if (!dek) throw new AtRestLockedError();
   return encryptSnapshot(bytes, dek);
 }
 

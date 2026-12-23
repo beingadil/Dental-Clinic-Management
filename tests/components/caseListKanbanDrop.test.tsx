@@ -85,14 +85,19 @@ describe('kanban drops obey the case workflow (QC-01)', () => {
     expect(store.updateCase).not.toHaveBeenCalled();
   });
 
-  it('refuses ready without a passing inspection', () => {
+  it('accepts a drop to ready without an inspection (the QC gate was removed on request)', () => {
     store.cases = [makeCase({ id: 'c1', status: 'qc' })];
     const { container } = render(<CaseListView />);
 
-    // Ready column (index 3): no QC event exists for this case.
+    // Ready column (index 3): no QC event exists for this case, and that no
+    // longer blocks the move.
     fireEvent.drop(columns(container)[3], { dataTransfer: { getData: () => 'c1' } });
 
-    expect(store.updateCase).not.toHaveBeenCalled();
+    expect(store.updateCase).toHaveBeenCalledWith(
+      'c1',
+      { status: 'ready' },
+      expect.stringContaining('ready'),
+    );
   });
 
   it('still accepts a legal forward move', () => {
