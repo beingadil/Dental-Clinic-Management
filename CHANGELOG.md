@@ -1,3 +1,8 @@
+## [2.48.18] - 2026-12-23
+
+### Fixed
+- **Encrypted database startup**: a sealed database now shows the unlock screen on startup instead of stopping on the "Initializing local database…" splash or the failure page. The unlock opens the database and continues to the normal sign-in. Applies to laptops where the previous build got stuck after the update.
+
 ## [2.48.17] - 2026-12-23
 
 ### Fixed

@@ -386,10 +386,30 @@ const Boot: React.FC = () => {
       .catch((err) => {
         // eslint-disable-next-line no-console
         console.error('[db] boot failed', err);
-        if (!cancelled) {
-          setError(err instanceof Error ? err.message : String(err));
-          setStatus('failed');
+        if (cancelled) return;
+        // An encrypted database must never strand the operator on the failure
+        // page: if the file on disk is actually sealed, show the unlock screen
+        // so a password can open it instead of a dead-end error.
+        if (isDesktop()) {
+          void (async () => {
+            try {
+              const info = await invoke<{ sealed?: boolean }>('db_load');
+              if (cancelled) return;
+              if (info?.sealed) {
+                setStatus('locked');
+                return;
+              }
+            } catch {
+              /* fall through to the failure screen */
+            }
+            if (cancelled) return;
+            setError(err instanceof Error ? err.message : String(err));
+            setStatus('failed');
+          })();
+          return;
         }
+        setError(err instanceof Error ? err.message : String(err));
+        setStatus('failed');
       });
     return () => {
       cancelled = true;

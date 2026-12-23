@@ -504,6 +504,9 @@ async function readStoredSnapshot(): Promise<StoredSnapshot | null> {
       return { bytes, existed: info.existed };
     } catch (err) {
       if (err instanceof AtRestLockedError) throw err;
+      // A sealed database that could not be read is still a locked database:
+      // show the unlock screen rather than a dead-end failure page.
+      if (info.sealed) throw new AtRestLockedError();
       if (!info.existed) return null;
       throw new Error(
         `The database at ${info.path} exists but could not be read. The app stopped ` +
