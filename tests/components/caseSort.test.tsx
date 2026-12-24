@@ -27,6 +27,7 @@ vi.mock('../../src/context/AppContext', () => {
     useAppAuth: __app.useAppAuth ?? __app.useApp,
     useAppActions: __app.useAppActions ?? __app.useApp,
     useAppUi: __app.useAppUi ?? __app.useApp,
+    useAppSearch: __app.useAppSearch ?? __app.useApp,
     useAppToast: __app.useAppToast ?? __app.useApp,
   };
 });
