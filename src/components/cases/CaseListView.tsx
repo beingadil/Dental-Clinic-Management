@@ -6,6 +6,7 @@ import { deriveQcStates, nextCaseStatus } from '../../services/qcDomain';
 import { DentalCase, CaseStatus, PriorityLevel, QcCaseState } from '../../types';
 import { CaseDetailModal } from './CaseDetailModal';
 import { formatDoctorName } from '../../utils/doctorName';
+import { getDateStr } from '../../utils/dateUtils';
 import { CaseDetailView } from './CaseDetailView';
 import { CaseJobSlipModal } from './CaseJobSlipModal';
 import { BulkPrintModal } from './BulkPrintModal';
@@ -83,45 +84,95 @@ const compareCaseNumbers = (a: string, b: string): number => {
   return a.localeCompare(b);
 };
 
-/** Optional date columns are blank on legacy rows; blanks sort last in either direction. */
-const compareOptionalDate = (a?: string | null, b?: string | null): number => {
-  const av = a || '';
-  const bv = b || '';
-  if (!av && !bv) return 0;
-  if (!av) return 1;
-  if (!bv) return -1;
-  return av.localeCompare(bv);
+/**
+ * Parses a stored business date/timestamp into epoch ms, or null when the text
+ * cannot name an instant. Legacy rows carry mixed shapes: ISO UTC, local
+ * `YYYY-MM-DD HH:mm`, slash dates, date-only days and blanks. Comparing them as
+ * raw strings put older timestamped rows above newer date-only ones and blanks
+ * at the top of "Newest first".
+ */
+const parseStoredDate = (value?: string | null): number | null => {
+  const text = String(value ?? '').trim();
+  if (!text) return null;
+  // ISO with an optional zone: Date.parse honours Z / ±HH:MM.
+  if (/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}/.test(text)) {
+    const ms = Date.parse(text);
+    return Number.isNaN(ms) ? null : ms;
+  }
+  // Local wall-clock shapes: YYYY-MM-DD [HH:MM[:SS]] or YYYY/MM/DD ...
+  const m = /^(\d{4})[-/](\d{1,2})[-/](\d{1,2})(?:[ T](\d{1,2}):(\d{2})(?::(\d{2}))?)?$/.exec(text);
+  if (!m) return null;
+  const year = Number(m[1]);
+  const month = Number(m[2]);
+  const day = Number(m[3]);
+  const ms = new Date(year, month - 1, day, Number(m[4] ?? 0), Number(m[5] ?? 0), Number(m[6] ?? 0)).getTime();
+  const d = new Date(ms);
+  // Reject impossible dates like 2026-02-31 instead of silently rolling over.
+  if (Number.isNaN(ms) || d.getFullYear() !== year || d.getMonth() !== month - 1 || d.getDate() !== day) return null;
+  return ms;
+};
+
+const hasTimeOfDay = (value?: string | null): boolean =>
+  /[ T]\d{1,2}:\d{2}/.test(String(value ?? '').trim());
+
+/**
+ * Instant used to order a case by creation.
+ *
+ * `addCase` stores date-only `created_at` (`YYYY-MM-DD`) while the initial
+ * `case_status_history` row keeps the local registration time. Recover that
+ * time from same-day history so cases created on the same day sort by when they
+ * were entered. Backdated history from other days is ignored, and when no time
+ * is recoverable the comparator returns 0 (stable order, no guessed tie-break).
+ */
+const caseCreatedMs = (c: DentalCase): number | null => {
+  const direct = parseStoredDate(c.created_at);
+  if (direct !== null && hasTimeOfDay(c.created_at)) return direct;
+  const day = String(c.created_at ?? '').trim().slice(0, 10);
+  const sameDay = (c.history || [])
+    .map((h) => parseStoredDate(h.timestamp))
+    .filter((ms): ms is number => ms !== null && getDateStr(new Date(ms)) === day);
+  return sameDay.length > 0 ? Math.min(...sameDay) : direct;
+};
+
+/** Blank/unreadable values always sort last, even when the direction flips. */
+const compareDateKey = (aMs: number | null, bMs: number | null, dir: 1 | -1): number => {
+  if (aMs === null && bMs === null) return 0;
+  if (aMs === null) return 1;
+  if (bMs === null) return -1;
+  if (aMs === bMs) return 0;
+  return (aMs - bMs) * dir;
 };
 
 /**
- * One comparison for every sort key, so a new key is one line here rather than
- * another branch in the memo. Always returns ascending order; the caller
- * applies the direction.
+ * One comparison for every sort key. `dir` is 1 for ascending, -1 for
+ * descending; date keys keep blanks last in both directions.
  */
-const compareCases = (a: DentalCase, b: DentalCase, key: CaseSortKey): number => {
+export const compareCases = (a: DentalCase, b: DentalCase, key: CaseSortKey, dir: 1 | -1 = -1): number => {
   switch (key) {
     case 'created_at':
-      return compareOptionalDate(a.created_at, b.created_at);
+      return compareDateKey(caseCreatedMs(a), caseCreatedMs(b), dir);
     case 'updated_at':
-      return compareOptionalDate(a.updated_at, b.updated_at);
     case 'delivery_date':
-      return compareOptionalDate(a.delivery_date, b.delivery_date);
     case 'received_date':
-      return compareOptionalDate(a.received_date, b.received_date);
+      return compareDateKey(
+        parseStoredDate(key === 'updated_at' ? a.updated_at : key === 'delivery_date' ? a.delivery_date : a.received_date),
+        parseStoredDate(key === 'updated_at' ? b.updated_at : key === 'delivery_date' ? b.delivery_date : b.received_date),
+        dir,
+      );
     case 'priority':
-      return PRIORITY_RANK[b.priority] - PRIORITY_RANK[a.priority];
+      return (PRIORITY_RANK[b.priority] - PRIORITY_RANK[a.priority]) * dir;
     case 'case_number':
-      return compareCaseNumbers(a.case_number, b.case_number);
+      return compareCaseNumbers(a.case_number, b.case_number) * dir;
     case 'patient_name':
-      return (a.patient_name || '').localeCompare(b.patient_name || '');
+      return (a.patient_name || '').localeCompare(b.patient_name || '') * dir;
     case 'lab_name':
-      return a.lab_name.localeCompare(b.lab_name);
+      return a.lab_name.localeCompare(b.lab_name) * dir;
     case 'case_type_name':
-      return a.case_type_name.localeCompare(b.case_type_name);
+      return a.case_type_name.localeCompare(b.case_type_name) * dir;
     case 'doctor_name':
-      return formatDoctorName(a.doctor_name, '').localeCompare(formatDoctorName(b.doctor_name, ''));
+      return formatDoctorName(a.doctor_name, '').localeCompare(formatDoctorName(b.doctor_name, '')) * dir;
     case 'final_price':
-      return (a.final_price || 0) - (b.final_price || 0);
+      return ((a.final_price || 0) - (b.final_price || 0)) * dir;
     default:
       return 0;
   }
@@ -417,7 +468,7 @@ export const CaseListView: React.FC<CaseListViewProps> = ({ onOpenNewCaseModal }
 
     return true;
   }).sort((a, b) => {
-    return compareCases(a, b, sortBy) * (sortOrder === 'asc' ? 1 : -1);
+    return compareCases(a, b, sortBy, sortOrder === 'asc' ? 1 : -1);
   }), [activeCases, searchTerm, statusFilter, dueSoonOnly, sortBy, sortOrder, todayStr, labById]);
 
   /* Archive tab list: date range on delivery date, clinic dropdown, search —
