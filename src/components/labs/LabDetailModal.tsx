@@ -1,7 +1,7 @@
 import { formatPKR, invoiceSettlementStatus, SETTLEMENT_LABEL } from '../../services/financeDomain';
 import { compareInvoiceNumbers } from '../../services/invoiceOrder';
 import React, { useState, useMemo } from 'react';
-import { useApp } from '../../context/AppContext';
+import { useAppAuth, useAppData, useAppActions } from '../../context/AppContext';
 import { canPost, deniedTooltip } from '../../services/permissions';
 import { getDaysOffsetStr } from '../../utils/dateUtils';
 import { formatDoctorName } from '../../utils/doctorName';
@@ -46,7 +46,9 @@ interface LabDetailModalProps {
 }
 
 export const LabDetailModal: React.FC<LabDetailModalProps> = ({ lab, onClose, initialTab = 'cases' }) => {
-  const { cases, invoices, updateLab, deleteLab, labDeletionImpact, getLabFinancialSummary, user } = useApp();
+  const { user } = useAppAuth();
+  const { cases, invoices, labDeletionImpact, getLabFinancialSummary } = useAppData();
+  const { updateLab, deleteLab } = useAppActions();
 
   const [activeTab, setActiveTab] = useState<'cases' | 'ledger' | 'info' | 'contacts' | 'pricing'>(initialTab);
   const [isFullScreen, setIsFullScreen] = useState(true);

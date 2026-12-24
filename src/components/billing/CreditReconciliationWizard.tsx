@@ -7,7 +7,7 @@ import {
   ShieldCheck,
   AlertTriangle,
 } from 'lucide-react';
-import { useApp } from '../../context/AppContext';
+import { useAppAuth, useAppData, useAppActions, useAppToast } from '../../context/AppContext';
 import { formatPKR } from '../../services/financeDomain';
 import { canPost } from '../../services/permissions';
 import { formatDate } from '../../utils/dateUtils';
@@ -50,17 +50,10 @@ export const CreditReconciliationWizard: React.FC<CreditReconciliationWizardProp
   clinicName,
   onClose,
 }) => {
-  const {
-    invoices,
-    advancePayments,
-    accountAdjustments,
-    user,
-    showToast,
-    applyAdvanceCreditV2,
-    applyCreditNoteToInvoiceV2,
-    updateAdvancePaymentV2,
-    updateAccountAdjustment,
-  } = useApp();
+  const { user } = useAppAuth();
+  const { invoices, advancePayments, accountAdjustments } = useAppData();
+  const { applyAdvanceCreditV2, applyCreditNoteToInvoiceV2, updateAdvancePaymentV2, updateAccountAdjustment } = useAppActions();
+  const { showToast } = useAppToast();
 
   const [activeId, setActiveId] = useState<string | null>(null);
   const [mode, setMode] = useState<PanelMode>('allocate');

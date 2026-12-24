@@ -195,7 +195,7 @@ async function desktopDb(): Promise<{
 // CREATES a missing file, that was an arbitrary-file-write primitive handed to
 // the webview. Nothing in src/ ever passed one (restore goes through
 // db_save_bytes), so the parameter was removed rather than validated.
-  db_load: () => Promise<{ path: string; existed: boolean; sealed: boolean }>;
+  db_load: () => Promise<{ path: string; existed: boolean; sealed: boolean; bytes?: number }>;
   /* Raw binary over IPC: the Rust side answers with the file bytes as an
      ArrayBuffer (mocked bridges in tests may still answer base64 text, which
      the caller accepts) and takes the bytes as the raw request body. */
@@ -498,32 +498,56 @@ async function readStoredSnapshot(): Promise<StoredSnapshot | null> {
         throw new AtRestLockedError();
       }
       /* Read in chunks so a large sealed database never lands in WebView2 as
-         one giant buffer. Falls back to the whole-file read when the chunked
+         one giant buffer. When db_load reports the file size, read straight
+         into one preallocated buffer: each chunk is copied in and dropped, so
+         peak memory stays at ~1x the file instead of the 2x a chunks array +
+         joined copy needs. Falls back to the whole-file read when the chunked
          command is unavailable (older bridges / test mocks). */
       let bytes: Uint8Array;
       try {
         const CHUNK = 4 * 1024 * 1024;
-        const chunks: Uint8Array[] = [];
-        let offset = 0;
-        // eslint-disable-next-line no-constant-condition
-        while (true) {
-          const part = await tauri.db_read_bytes_range(offset, CHUNK);
-          // A null answer means the bridge does not implement the chunked
-          // command (older builds / test mocks): fall back to the whole-file read.
-          if (part == null) throw new Error('db_read_bytes_range unavailable');
-          const chunk =
-            typeof part === 'string' ? b64decode(part) : new Uint8Array(part);
-          if (chunk.length === 0) break;
-          chunks.push(chunk);
-          offset += chunk.length;
-          if (chunk.length < CHUNK) break;
-        }
-        const total = chunks.reduce((s, c) => s + c.length, 0);
-        bytes = new Uint8Array(total);
-        let pos = 0;
-        for (const c of chunks) {
-          bytes.set(c, pos);
-          pos += c.length;
+        const total = typeof info.bytes === 'number' && info.bytes > 0 ? info.bytes : 0;
+        if (total > 0) {
+          const target = new Uint8Array(total);
+          let offset = 0;
+          while (offset < total) {
+            const want = Math.min(CHUNK, total - offset);
+            const part = await tauri.db_read_bytes_range(offset, want);
+            if (part == null) throw new Error('db_read_bytes_range unavailable');
+            const chunk =
+              typeof part === 'string' ? b64decode(part) : new Uint8Array(part);
+            if (chunk.length === 0) break;
+            const take = Math.min(chunk.length, total - offset);
+            target.set(take === chunk.length ? chunk : chunk.subarray(0, take), offset);
+            offset += take;
+            if (chunk.length < want) break;
+          }
+          // The file can shrink between db_load and this read (external edit):
+          // keep only the bytes that were actually read.
+          bytes = offset < total ? target.subarray(0, offset) : target;
+        } else {
+          const chunks: Uint8Array[] = [];
+          let offset = 0;
+          // eslint-disable-next-line no-constant-condition
+          while (true) {
+            const part = await tauri.db_read_bytes_range(offset, CHUNK);
+            // A null answer means the bridge does not implement the chunked
+            // command (older builds / test mocks): fall back to the whole-file read.
+            if (part == null) throw new Error('db_read_bytes_range unavailable');
+            const chunk =
+              typeof part === 'string' ? b64decode(part) : new Uint8Array(part);
+            if (chunk.length === 0) break;
+            chunks.push(chunk);
+            offset += chunk.length;
+            if (chunk.length < CHUNK) break;
+          }
+          const sum = chunks.reduce((s, c) => s + c.length, 0);
+          bytes = new Uint8Array(sum);
+          let pos = 0;
+          for (const c of chunks) {
+            bytes.set(c, pos);
+            pos += c.length;
+          }
         }
       } catch {
         const raw = await tauri.db_read_bytes();
@@ -894,14 +918,20 @@ async function saveSnapshotNow(engine: SqliteEngine, opts: { force?: boolean } =
   lastSaveAttemptAt = Date.now();
   try {
     // engine.export() re-asserts PRAGMA foreign_keys itself (see SqliteEngine.export)
-    const bytes = engine.export();
+    let bytes = engine.export();
     lastSnapshotBytes = bytes.length;
     /* With sealing on, the file is the envelope: magic ‖ IV ‖ ciphertext.
        With it off, the plain database is written as-is EVEN IF a data key
        happens to be in memory (the login still unwraps one for sync/restore):
        otherwise the next save would re-seal the file and the password stage
        would come back. */
-    const sealed = isAtRestEnabled() && dek ? await encryptSnapshot(bytes, dek) : bytes;
+    let sealed = bytes;
+    if (isAtRestEnabled() && dek) {
+      sealed = await encryptSnapshot(bytes, dek);
+      // Drop the plaintext export now: with sealing on, both buffers would
+      // otherwise stay live through the IPC write (2x the DB in memory).
+      bytes = sealed;
+    }
     if (isDesktop()) {
       let abandoned: { generation: number; write: Promise<unknown> } | null = null;
       try {
@@ -931,7 +961,6 @@ async function saveSnapshotNow(engine: SqliteEngine, opts: { force?: boolean } =
       }
     }
 
-    const encoded = MAGIC + ':' + b64encode(sealed);
     let stored = false;
     let idbError: unknown = null;
     try {
@@ -963,6 +992,10 @@ async function saveSnapshotNow(engine: SqliteEngine, opts: { force?: boolean } =
         );
       }
       try {
+        // Encode only when IndexedDB is not there to take the raw bytes: the
+        // base64 text costs a third more memory and a main-thread JS loop on
+        // every save that would otherwise never be built.
+        const encoded = MAGIC + ':' + b64encode(sealed);
         localStorage.setItem(SNAPSHOT_KEY, encoded);
         stored = true;
         lastBackend = 'localstorage';
@@ -971,7 +1004,7 @@ async function saveSnapshotNow(engine: SqliteEngine, opts: { force?: boolean } =
           throw withCause(
             new Error(
               `Browser storage is full: this database snapshot is ${formatBytes(bytes.length)} ` +
-                `(${formatBytes(encoded.length)} encoded) and the site can hold about 5 MB. ` +
+                `(${formatBytes(Math.ceil(sealed.length / 3) * 4 + MAGIC.length + 1)} encoded) and the site can hold about 5 MB. ` +
                 'Export a .dentalbackup from Settings > Database & Backup now to protect this work.',
             ),
             'storage-full',

@@ -4,7 +4,8 @@ import { render, screen, fireEvent, cleanup, within, waitFor } from '@testing-li
 
 const store = vi.hoisted(() => ({ cases: [] as unknown[] }));
 
-vi.mock('../../src/context/AppContext', () => ({
+vi.mock('../../src/context/AppContext', () => {
+  const __app: any = {
   useApp: () => ({
     cases: store.cases,
     labs: [],
@@ -19,7 +20,16 @@ vi.mock('../../src/context/AppContext', () => ({
     deleteCasePermanently: () => {},
     getQcState: () => ({ attempts: 0 }),
   }),
-}));
+};
+  return {
+    ...__app,
+    useAppData: __app.useAppData ?? __app.useApp,
+    useAppAuth: __app.useAppAuth ?? __app.useApp,
+    useAppActions: __app.useAppActions ?? __app.useApp,
+    useAppUi: __app.useAppUi ?? __app.useApp,
+    useAppToast: __app.useAppToast ?? __app.useApp,
+  };
+});
 
 import { CaseListView } from '../../src/components/cases/CaseListView';
 import { DentalCase } from '../../src/types';

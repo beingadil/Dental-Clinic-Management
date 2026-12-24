@@ -12,7 +12,8 @@ import { render, screen, cleanup, fireEvent } from '@testing-library/react';
 
 const { added } = vi.hoisted(() => ({ added: [] as unknown[] }));
 
-vi.mock('../../src/context/AppContext', () => ({
+vi.mock('../../src/context/AppContext', () => {
+  const __app: any = {
   useApp: () => ({
     labContacts: [],
     labAddresses: [],
@@ -23,7 +24,16 @@ vi.mock('../../src/context/AppContext', () => ({
     },
     deleteLabAddress: () => {},
   }),
-}));
+};
+  return {
+    ...__app,
+    useAppData: __app.useAppData ?? __app.useApp,
+    useAppAuth: __app.useAppAuth ?? __app.useApp,
+    useAppActions: __app.useAppActions ?? __app.useApp,
+    useAppUi: __app.useAppUi ?? __app.useApp,
+    useAppToast: __app.useAppToast ?? __app.useApp,
+  };
+});
 
 import { LabContactsManager } from '../../src/components/labs/LabContactsManager';
 

@@ -8,7 +8,7 @@ import {
 import { buildStatementAccountPosition } from '../../services/invoiceAccount';
 import { printCurrentDocument } from '../../utils/printDocument';
 import React, { useMemo, useState } from 'react';
-import { useApp } from '../../context/AppContext';
+import { useAppData, useAppActions } from '../../context/AppContext';
 import { Invoice } from '../../types';
 import {
   DatePickerRange,
@@ -50,7 +50,8 @@ export const BatchInvoicePrintModal: React.FC<BatchInvoicePrintModalProps> = ({
   onClose,
   fullScreen = false,
 }) => {
-  const { labs, invoices, cases, brandingSettings, saveVoucherToSystem, advancePayments, accountAdjustments } = useApp();
+  const { labs, invoices, cases, brandingSettings, advancePayments, accountAdjustments } = useAppData();
+  const { saveVoucherToSystem } = useAppActions();
 
   const [labId, setLabId] = useState<string>(initialLabId || labs[0]?.id || '');
   // Default the period to today, matching every other billing tab; the quick

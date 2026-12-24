@@ -1,5 +1,5 @@
 import React, { useState } from 'react';
-import { useApp } from '../../context/AppContext';
+import { useAppAuth, useAppData, useAppToast } from '../../context/AppContext';
 import {
   loadAssignments,
   loadPersons,
@@ -45,7 +45,9 @@ import { Building2, Link2, Pencil, Plus, Search, Trash2, UserRound } from 'lucid
  * in the database.
  */
 export const PartnersTab: React.FC = () => {
-  const { labs, user, showToast } = useApp();
+  const { user } = useAppAuth();
+  const { labs } = useAppData();
+  const { showToast } = useAppToast();
   /* Ownership and rates decide what a partner is paid, so they are a write
      action, not a report read. The page-level gate only asks for reports:view
      (which the read-only Audit Checker role holds); this decides whether the

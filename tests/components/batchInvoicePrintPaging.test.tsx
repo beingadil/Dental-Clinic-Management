@@ -80,11 +80,11 @@ vi.mock('../../src/context/AppContext', () => {
     due_date: '2026-11-10',
     created_at: TODAY,
     payments: [],
-  }));return {
-      useApp: () => ({
-        labs: [LAB],
-        invoices,
-        cases,
+  }));
+  const value = {
+      labs: [LAB],
+      invoices,
+      cases,
       brandingSettings: {
         appName: 'DENTAL SOLUTIONS',
         tagline: '',
@@ -93,7 +93,14 @@ vi.mock('../../src/context/AppContext', () => {
         address: '',
       },
       saveVoucherToSystem: () => {},
-    }),
+  };
+  return {
+    useApp: () => value,
+    useAppData: () => value,
+    useAppAuth: () => value,
+    useAppActions: () => value,
+    useAppUi: () => value,
+    useAppToast: () => value,
   };
 });
 

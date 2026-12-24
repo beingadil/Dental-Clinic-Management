@@ -43,7 +43,8 @@ vi.mock('../../src/services/printSettings', () => ({
 /* One unpaid invoice per clinic, all dated today so they clear the modal's
    default Today period. The picker is only meaningful if choosing a clinic
    changes which invoices are listed. */
-vi.mock('../../src/context/AppContext', () => ({
+vi.mock('../../src/context/AppContext', () => {
+  const __app: any = {
   useApp: () => ({
     labs: LABS,
     invoices: LABS.map((lab, i) => ({
@@ -70,7 +71,16 @@ vi.mock('../../src/context/AppContext', () => ({
     brandingSettings: { appName: 'DENTAL SOLUTIONS', tagline: '', phone: '', email: '', address: '' },
     saveVoucherToSystem: () => {},
   }),
-}));
+};
+  return {
+    ...__app,
+    useAppData: __app.useAppData ?? __app.useApp,
+    useAppAuth: __app.useAppAuth ?? __app.useApp,
+    useAppActions: __app.useAppActions ?? __app.useApp,
+    useAppUi: __app.useAppUi ?? __app.useApp,
+    useAppToast: __app.useAppToast ?? __app.useApp,
+  };
+});
 
 import { BatchInvoicePrintModal } from '../../src/components/billing/BatchInvoicePrintModal';
 

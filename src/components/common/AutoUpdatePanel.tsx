@@ -1,5 +1,5 @@
 import { useEffect, useState } from 'react';
-import { useApp } from '../../context/AppContext';
+import { useAppAuth } from '../../context/AppContext';
 import { canManageSystem } from '../../services/permissions';
 import {
   ArrowUpCircle,
@@ -103,7 +103,7 @@ const TITLE: Record<string, string> = {
 };
 
 export function AutoUpdatePanel({ variant = 'floating' }: { variant?: 'floating' | 'inline' }) {
-  const { user } = useApp();
+  const { user } = useAppAuth();
   /* The updater can close the app to install itself. A role without
      updates:install gets no check and no controls — the work happens only
      where an authorized administrator is signed in. */

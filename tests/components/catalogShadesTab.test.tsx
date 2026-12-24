@@ -11,7 +11,8 @@ import { SqliteEngine } from '../../src/db/engine';
 import { setDatabase } from '../../src/db/core';
 import { clinicalSpecsRepo } from '../../src/db/repos';
 
-vi.mock('../../src/context/AppContext', () => ({
+vi.mock('../../src/context/AppContext', () => {
+  const __app: any = {
   useApp: () => ({
     caseTypes: [],
     addCaseType: vi.fn(),
@@ -19,7 +20,16 @@ vi.mock('../../src/context/AppContext', () => ({
     deleteCaseType: vi.fn(),
     brandingSettings: { appName: 'Dental Solutions', primaryColor: '#0f766e' },
   }),
-}));
+};
+  return {
+    ...__app,
+    useAppData: __app.useAppData ?? __app.useApp,
+    useAppAuth: __app.useAppAuth ?? __app.useApp,
+    useAppActions: __app.useAppActions ?? __app.useApp,
+    useAppUi: __app.useAppUi ?? __app.useApp,
+    useAppToast: __app.useAppToast ?? __app.useApp,
+  };
+});
 
 import { CatalogView } from '../../src/components/catalog/CatalogView';
 

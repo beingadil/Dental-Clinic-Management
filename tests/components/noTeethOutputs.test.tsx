@@ -15,7 +15,8 @@ import { render, screen, cleanup } from '@testing-library/react';
 // Slips read branding; CaseDetailView pulls the notes/attachments panels too.
 // Everything under test is prop-driven, so a stub context keeps this a pure
 // render test rather than a booted AppContext.
-vi.mock('../../src/context/AppContext', () => ({
+vi.mock('../../src/context/AppContext', () => {
+  const __app: any = {
   useApp: () => ({
     brandingSettings: { appName: 'DENTAL SOLUTIONS', tagline: '', phone: '', email: '', address: '' },
     caseNotes: {},
@@ -27,7 +28,16 @@ vi.mock('../../src/context/AppContext', () => ({
     deleteCaseAttachment: vi.fn(),
     user: { id: 'u1', name: 'Tester', role: 'Clinic Entry Manager' },
   }),
-}));
+};
+  return {
+    ...__app,
+    useAppData: __app.useAppData ?? __app.useApp,
+    useAppAuth: __app.useAppAuth ?? __app.useApp,
+    useAppActions: __app.useAppActions ?? __app.useApp,
+    useAppUi: __app.useAppUi ?? __app.useApp,
+    useAppToast: __app.useAppToast ?? __app.useApp,
+  };
+});
 
 import { JobSlipCard } from '../../src/components/print/JobSlipCard';
 import { LabCardSlip } from '../../src/components/cases/LabCardSlip';

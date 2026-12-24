@@ -23,7 +23,7 @@
  * which is unreachable by keyboard and invisible to a screen reader.
  */
 import React, { useState, useRef, useEffect } from 'react';
-import { useApp } from '../../context/AppContext';
+import { useAppAuth, useAppData, useAppActions, useAppUi } from '../../context/AppContext';
 import {
   Bell,
   Search,
@@ -50,24 +50,10 @@ import { formatDoctorName } from '../../utils/doctorName';
 import { invoiceSettlementStatus } from '../../services/financeDomain';
 
 export const Header: React.FC = () => {
-  const {
-    user,
-    logout,
-    notifications,
-    unreadCount,
-    markNotificationRead,
-    markAllNotificationsRead,
-    sidebarOpen,
-    setSidebarOpen,
-    setCurrentView,
-    searchTerm,
-    setSearchTerm,
-    cases,
-    labs,
-    invoices,
-    brandingSettings,
-    setSelectedCaseForModal,
-  } = useApp();
+  const { user } = useAppAuth();
+  const { notifications, unreadCount, cases, labs, invoices, brandingSettings } = useAppData();
+  const { logout, markNotificationRead, markAllNotificationsRead } = useAppActions();
+  const { sidebarOpen, setSidebarOpen, setCurrentView, searchTerm, setSearchTerm, setSelectedCaseForModal } = useAppUi();
 
   const [showNotifMenu, setShowNotifMenu] = useState(false);
   const [showUserMenu, setShowUserMenu] = useState(false);

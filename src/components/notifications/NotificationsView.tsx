@@ -1,5 +1,5 @@
 import React, { useState, useMemo } from 'react';
-import { useApp } from '../../context/AppContext';
+import { useAppAuth, useAppData, useAppActions, useAppUi } from '../../context/AppContext';
 import { can, deniedTooltip } from '../../services/permissions';
 import { AppNotification } from '../../types';
 import { GlassSelect } from '../common/ui/GlassSelect';
@@ -30,23 +30,10 @@ export const isBillingAlert = (type: AppNotification['type']): boolean =>
   type === 'unpaid_invoice' || type === 'escalation';
 
 export const NotificationsView: React.FC = () => {
-  const { 
-    notifications, 
-    markNotificationRead,
-    markNotificationUnread,
-    markAllNotificationsRead,
-    clearReadNotifications,
-    clearAllNotifications,
-    archiveNotification,
-    restoreNotification,
-    deleteNotification,
-    addNotification,
-    setCurrentView,
-    setSearchTerm,
-    cases,
-    setSelectedCaseForModal,
-    user,
-  } = useApp();
+  const { user } = useAppAuth();
+  const { notifications, cases } = useAppData();
+  const { markNotificationRead, markNotificationUnread, markAllNotificationsRead, clearReadNotifications, clearAllNotifications, archiveNotification, restoreNotification, deleteNotification, addNotification } = useAppActions();
+  const { setCurrentView, setSearchTerm, setSelectedCaseForModal } = useAppUi();
 
   /* The inbox opens on what is UNRESOLVED, not on everything.
 

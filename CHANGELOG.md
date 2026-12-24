@@ -1,3 +1,17 @@
+## [2.48.21] - 2026-12-24
+
+### Fixed
+- **Audit trail growth**: the sync now keeps the newest 10,000 audit events and drops older ones. Migration 049 adds a timestamp index and opens the delete guard only for that retention pass; update and every other delete stay blocked. The mirror no longer re-inserts pruned rows.
+- **Attachment files at startup**: boot now loads only attachment metadata into app state. File bytes stay in the blob store and load when a case attachment list opens, so the whole file set is no longer held as base64 in memory.
+- **Save and unlock memory**: the desktop save command no longer copies the whole database, the sealed file is read into one preallocated buffer, decryption no longer copies the ciphertext, and the browser build encodes base64 only for the localStorage fallback.
+
+### Changed
+- **Fewer full-page re-renders**: 62 component hooks now read only the context slice they use (auth, data, actions, ui, toast). The app shell reads only auth and navigation state. A toast or a case edit no longer re-renders the whole shell.
+- **WebView2 memory flags (Windows)**: the window now passes `--renderer-process-limit=2` and `--js-flags=--max-old-space-size=512`, and keeps the default feature disables.
+
+### Database
+- Schema version 49 (`audit_event_retention`). See `docs/DATABASE.md` and `docs/PERF-JOURNAL.md`.
+
 ## [2.48.20] - 2026-12-23
 
 ### Fixed

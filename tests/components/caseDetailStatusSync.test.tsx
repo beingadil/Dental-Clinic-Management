@@ -45,9 +45,19 @@ const baseCase = (over: Partial<DentalCase> = {}): DentalCase =>
 
 let appState: Record<string, any>;
 
-vi.mock('../../src/context/AppContext', () => ({
+vi.mock('../../src/context/AppContext', () => {
+  const __app: any = {
   useApp: () => appState,
-}));
+};
+  return {
+    ...__app,
+    useAppData: __app.useAppData ?? __app.useApp,
+    useAppAuth: __app.useAppAuth ?? __app.useApp,
+    useAppActions: __app.useAppActions ?? __app.useApp,
+    useAppUi: __app.useAppUi ?? __app.useApp,
+    useAppToast: __app.useAppToast ?? __app.useApp,
+  };
+});
 
 import { CaseDetailModal } from '../../src/components/cases/CaseDetailModal';
 

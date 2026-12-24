@@ -5,6 +5,7 @@ import { toStoredNeedsTeeth } from '../utils/catalogToothRequirement';
 import { nextFreeNumber, realignSequences, SEQ_KEYS, storedDocumentNumber } from './sequences';
 import { normalizeTimestamp } from '../utils/dateUtils';
 import { IncrementalTx } from './incrementalTx';
+import { AUDIT_RETENTION_CUTOFF_KEY, AUDIT_RETENTION_PASS_KEY } from './migrations';
 
 /**
  * Collection syncer: persists the AppContext collections into SQLite inside
@@ -19,6 +20,9 @@ import { IncrementalTx } from './incrementalTx';
 
 /** Read/archived notifications kept by the sync retention pass (O6). */
 export const NOTIFICATION_CAP = 500;
+/** Newest audit events kept by the sync retention pass (O6). Older ones are
+ *  dropped so the append-only trail cannot grow without bound. */
+export const AUDIT_EVENT_CAP = 10_000;
 
 export interface SyncCollections {
   cases: any[];
@@ -997,9 +1001,16 @@ function syncNow(c: SyncCollections, prev?: SyncCollections | null): void {
        whole audit history. Rows a legacy bug stored double-encoded are
        repaired by the audit-state codec on read, not by rewriting the row. */
     if (changed('auditEvents')) {
+    const auditCutoff = tx.all<{ value: string }>(
+      'SELECT value FROM app_meta WHERE key = ?', [AUDIT_RETENTION_CUTOFF_KEY],
+    )[0]?.value;
     for (const a of c.auditEvents) {
       if (seenAuditEventIds.has(a.id)) continue; // dedup: one row per event
       seenAuditEventIds.add(a.id);
+      // Rows the retention pass already dropped stay gone. React state can
+      // still mirror them; re-inserting them would undo the prune every save.
+      const stamp = normalizeTimestamp(a.timestamp);
+      if (auditCutoff && stamp && stamp < auditCutoff) continue;
       tx.run(
         `INSERT INTO audit_events (id, timestamp, actor, action, entity_type, entity_id, entity_ref, reason, old_state, new_state, notes)
          VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
@@ -1044,6 +1055,27 @@ function syncNow(c: SyncCollections, prev?: SyncCollections | null): void {
         `DELETE FROM notifications WHERE read = 1 AND id NOT IN ` +
         `(SELECT id FROM notifications WHERE read = 1 ORDER BY created_at DESC, id DESC LIMIT ${NOTIFICATION_CAP})`,
       );
+    }
+    /* O6 retention: audit_events is append-only and grows with every action.
+       Keep the newest AUDIT_EVENT_CAP rows. The delete guard (migration 049)
+       opens only while the pass marker is set, and the marker is removed in
+       the same transaction; a failure rolls both back. The oldest kept stamp
+       is recorded so a later sync that still mirrors a pruned row skips it. */
+    const auditCount = Number(realTx.get<{ n: number }>('SELECT COUNT(*) AS n FROM audit_events')?.n ?? 0);
+    if (auditCount > AUDIT_EVENT_CAP) {
+      realTx.run('INSERT OR REPLACE INTO app_meta (key, value) VALUES (?, ?)', [AUDIT_RETENTION_PASS_KEY, '1']);
+      try {
+        realTx.run(
+          `DELETE FROM audit_events WHERE id NOT IN ` +
+          `(SELECT id FROM audit_events ORDER BY timestamp DESC, rowid DESC LIMIT ${AUDIT_EVENT_CAP})`,
+        );
+        const oldestKept = realTx.get<{ t: string | null }>('SELECT MIN(timestamp) AS t FROM audit_events')?.t;
+        if (oldestKept) {
+          realTx.run('INSERT OR REPLACE INTO app_meta (key, value) VALUES (?, ?)', [AUDIT_RETENTION_CUTOFF_KEY, oldestKept]);
+        }
+      } finally {
+        realTx.run('DELETE FROM app_meta WHERE key = ?', [AUDIT_RETENTION_PASS_KEY]);
+      }
     }
   });
 }

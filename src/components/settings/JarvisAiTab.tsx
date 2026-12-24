@@ -22,7 +22,7 @@ import {
   RotateCcw, ShieldCheck, Sparkles, TriangleAlert, X, Zap,
 } from 'lucide-react';
 import { GlassSelect, StatusChip } from '../common/ui';
-import { useApp } from '../../context/AppContext';
+import { useAppAuth, useAppData, useAppActions } from '../../context/AppContext';
 import {
   getProviders, setProviderKey, setProviderEnabled, setProviderModel,
   setProviderBaseUrl, testProvider, getLastErrorDetail, resetLastError,
@@ -126,7 +126,9 @@ const Requirement: React.FC<{ ok: boolean; label: string; detail: string }> = ({
  * asking the backend for key presence twice and letting the two halves disagree.
  */
 const VoiceSettings: React.FC = () => {
-  const { user, userPreferences, updateUserPreferences } = useApp();
+  const { user } = useAppAuth();
+  const { userPreferences } = useAppData();
+  const { updateUserPreferences } = useAppActions();
   const voiceOn = !!userPreferences?.voice_enabled;
   const alwaysListen = !!userPreferences?.voice_always_listen;
   const clinicalAloud = !!userPreferences?.voice_read_clinical_detail;
@@ -398,7 +400,7 @@ const VoiceSettings: React.FC = () => {
 };
 
 export const JarvisAiTab: React.FC = () => {
-  const { user } = useApp();
+  const { user } = useAppAuth();
   /* Provider keys and the endpoint are machine-wide, not preferences:
      `ai:configure` is Super Admin only. This is defence in depth - the
      Settings tab is hidden without it - but a direct mount must stay inert. */

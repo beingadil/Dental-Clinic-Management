@@ -40,7 +40,8 @@ vi.mock('../../src/services/backupService', () => ({
   applyRestoredBytes: vi.fn(),
 }));
 
-vi.mock('../../src/context/AppContext', () => ({
+vi.mock('../../src/context/AppContext', () => {
+  const __app: any = {
   useApp: () => ({
     cases: [],
     labs: [],
@@ -52,7 +53,16 @@ vi.mock('../../src/context/AppContext', () => ({
     user: { id: 'u-1', name: 'Tester', role: 'Super Admin' },
     integrityReport: { ok: true, ranAt: '2026-12-12T10:00:00Z', findings: [] },
   }),
-}));
+};
+  return {
+    ...__app,
+    useAppData: __app.useAppData ?? __app.useApp,
+    useAppAuth: __app.useAppAuth ?? __app.useApp,
+    useAppActions: __app.useAppActions ?? __app.useApp,
+    useAppUi: __app.useAppUi ?? __app.useApp,
+    useAppToast: __app.useAppToast ?? __app.useApp,
+  };
+});
 
 vi.mock('../../src/services/safetySnapshotStore', () => ({
   saveSafetySnapshot: vi.fn(),

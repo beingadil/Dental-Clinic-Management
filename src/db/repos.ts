@@ -6,7 +6,11 @@ import { fromStoredNeedsTeeth, toStoredNeedsTeeth } from '../utils/catalogToothR
 import { decodeAuditState, encodeAuditState } from './auditState';
 import { nextAdjustmentNumber } from '../services/ledgerDomain';
 import { getNowStamp, normalizeTimestamp } from '../utils/dateUtils';
-import { AUDIT_APPEND_ONLY_TRIGGER_NAMES, AUDIT_APPEND_ONLY_TRIGGERS } from './migrations';
+import {
+  AUDIT_APPEND_ONLY_TRIGGER_NAMES,
+  AUDIT_APPEND_ONLY_TRIGGERS,
+  AUDIT_APPEND_ONLY_DELETE_TRIGGER,
+} from './migrations';
 
 /**
  * Typed repository layer. Each repository maps an app domain type to SQLite
@@ -2427,14 +2431,22 @@ export const expensesRepo = {
   },
 };
 
+const mapAuditRow = (r: AuditRow): AuditEntry => ({
+  ...r,
+  timestamp: normalizeTimestamp(r.timestamp),
+  entity_ref: r.entity_ref ?? undefined,
+  old_state: decodeAuditState(r.old_state),
+  new_state: decodeAuditState(r.new_state),
+});
+
 export const auditRepo = {  all(): AuditEntry[] {
-    return requireEngine().all<AuditRow>('SELECT * FROM audit_events ORDER BY timestamp DESC').map((r) => ({
-      ...r,
-      timestamp: normalizeTimestamp(r.timestamp),
-      entity_ref: r.entity_ref ?? undefined,
-      old_state: decodeAuditState(r.old_state),
-      new_state: decodeAuditState(r.new_state),
-    }));
+    return requireEngine().all<AuditRow>('SELECT * FROM audit_events ORDER BY timestamp DESC').map(mapAuditRow);
+  },
+  /** Newest `limit` audit events (boot hydration keeps the mirror bounded). */
+  recent(limit: number): AuditEntry[] {
+    return requireEngine()
+      .all<AuditRow>('SELECT * FROM audit_events ORDER BY timestamp DESC, rowid DESC LIMIT ?', [limit])
+      .map(mapAuditRow);
   },
   log(event: {
     actor?: string;
@@ -2487,7 +2499,10 @@ export const auditRepo = {  all(): AuditEntry[] {
       try {
         engine.run('DELETE FROM audit_events');
       } finally {
-        for (const stmt of AUDIT_APPEND_ONLY_TRIGGERS) engine.run(stmt);
+        // Reinstall the current guard (the delete half is migration 049's
+        // retention-gated trigger, not the original unconditional one).
+        engine.run(AUDIT_APPEND_ONLY_TRIGGERS[0]);
+        engine.run(AUDIT_APPEND_ONLY_DELETE_TRIGGER);
       }
     }
     /* The quarantine of unimported legacy records used to survive the reset.

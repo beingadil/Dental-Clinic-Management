@@ -17,7 +17,8 @@ const app = vi.hoisted(() => ({
   userPreferences: { theme_mode: 'light' as string },
 }));
 
-vi.mock('../../src/context/AppContext', () => ({
+vi.mock('../../src/context/AppContext', () => {
+  const __app: any = {
   useApp: () => ({
     user: { id: 'u-1', name: 'Adil Shah', role: 'Super Admin', email: 'adil@example.com' },
     logout: vi.fn(),
@@ -47,7 +48,16 @@ vi.mock('../../src/context/AppContext', () => ({
     userPreferences: app.userPreferences,
     updateUserPreferences: app.updateUserPreferences,
   }),
-}));
+};
+  return {
+    ...__app,
+    useAppData: __app.useAppData ?? __app.useApp,
+    useAppAuth: __app.useAppAuth ?? __app.useApp,
+    useAppActions: __app.useAppActions ?? __app.useApp,
+    useAppUi: __app.useAppUi ?? __app.useApp,
+    useAppToast: __app.useAppToast ?? __app.useApp,
+  };
+});
 
 import { Header } from '../../src/components/common/Header';
 

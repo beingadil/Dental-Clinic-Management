@@ -1,5 +1,5 @@
 import React, { Suspense, lazy, useState } from 'react';
-import { useApp } from '../../context/AppContext';
+import { useAppData } from '../../context/AppContext';
 import { Invoice } from '../../types';
 import { PageHeader } from '../common/ui';
 import { ViewLoadingFallback } from '../common/ViewFallbacks';
@@ -54,7 +54,7 @@ export interface ReportsViewProps {
  * This view is money out, looked back on.
  */
 export const ReportsView: React.FC<ReportsViewProps> = ({ activeTab }) => {
-  const { cases } = useApp();
+  const { cases } = useAppData();
 
   const [journalRefId, setJournalRefId] = useState<string | null>(null);
   const [printInvoice, setPrintInvoice] = useState<Invoice | null>(null);

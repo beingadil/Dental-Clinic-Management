@@ -1,7 +1,7 @@
 import { formatPKR } from '../../services/financeDomain';
 import { invoiceBalanceDue, invoiceSettlementStatus, hasLivePayment } from '../../services/financeDomain';
 import React, { useState, useMemo } from 'react';
-import { useApp } from '../../context/AppContext';
+import { useAppAuth, useAppData, useAppActions, useAppToast } from '../../context/AppContext';
 import { Invoice, PaymentRecord, AccountAdjustment, AdvancePayment } from '../../types';
 import { downloadCSV } from '../../services/csvExport';
 import { can, canPost, deniedTooltip } from '../../services/permissions';
@@ -54,25 +54,10 @@ interface BillingVoucher {
 }
 
 export const BillingView: React.FC = () => {
-  const { 
-    invoices, 
-    cases, 
-    allPayments,
-    advancePayments,
-    accountAdjustments,
-    labs,
-
-    deleteInvoice,
-    getLabFinancialSummary,
-    deletePaymentV2,
-    updatePaymentV2,
-    deleteAccountAdjustment,
-    updateAccountAdjustment,
-    renumberLegacyAdjustmentNumbers,
-    updateLab,
-    user,
-    showToast,
-  } = useApp();
+  const { user } = useAppAuth();
+  const { invoices, cases, allPayments, advancePayments, accountAdjustments, labs, getLabFinancialSummary } = useAppData();
+  const { deleteInvoice, deletePaymentV2, updatePaymentV2, deleteAccountAdjustment, updateAccountAdjustment, renumberLegacyAdjustmentNumbers, updateLab } = useAppActions();
+  const { showToast } = useAppToast();
 
   // Core navigation. Clinic accounts, the double-entry ledger, the audit
   // trail and the monthly report/statement archives are the read-only side of

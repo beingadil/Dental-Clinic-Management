@@ -1,5 +1,5 @@
 import React, { useState } from 'react';
-import { useApp } from '../../context/AppContext';
+import { useAppAuth } from '../../context/AppContext';
 import { can } from '../../services/permissions';
 import { PartnersTab } from '../billing/PartnersTab';
 import { CommissionTab } from '../billing/CommissionTab';
@@ -19,7 +19,7 @@ import { Building2, HandCoins } from 'lucide-react';
  * when the register is empty.
  */
 export const PartnersCommissionView: React.FC = () => {
-  const { user } = useApp();
+  const { user } = useAppAuth();
   const [tab, setTab] = useState<'partners' | 'commission'>('partners');
 
   if (!can(user, 'reports:view')) {

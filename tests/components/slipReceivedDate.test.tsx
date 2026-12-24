@@ -4,9 +4,19 @@ import { render, screen, cleanup } from '@testing-library/react';
 
 // LabCardSlip pulls branding from the app context; the slip body under test
 // does not depend on it, so a stub context keeps this a pure render test.
-vi.mock('../../src/context/AppContext', () => ({
+vi.mock('../../src/context/AppContext', () => {
+  const __app: any = {
   useApp: () => ({ brandingSettings: { appName: 'DENTAL SOLUTIONS', tagline: '', phone: '', email: '', address: '' } }),
-}));
+};
+  return {
+    ...__app,
+    useAppData: __app.useAppData ?? __app.useApp,
+    useAppAuth: __app.useAppAuth ?? __app.useApp,
+    useAppActions: __app.useAppActions ?? __app.useApp,
+    useAppUi: __app.useAppUi ?? __app.useApp,
+    useAppToast: __app.useAppToast ?? __app.useApp,
+  };
+});
 
 import { JobSlipCard } from '../../src/components/print/JobSlipCard';
 import { LabCardSlip } from '../../src/components/cases/LabCardSlip';

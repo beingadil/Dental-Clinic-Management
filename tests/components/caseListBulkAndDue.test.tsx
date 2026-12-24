@@ -21,7 +21,8 @@ const store = vi.hoisted(() => ({
   updateCase: vi.fn(),
 }));
 
-vi.mock('../../src/context/AppContext', () => ({
+vi.mock('../../src/context/AppContext', () => {
+  const __app: any = {
   useApp: () => ({
     cases: store.cases,
     labs: [{ id: 'lab-1', name: 'Alpha Dental', phone: '0300-1234567' }],
@@ -37,7 +38,16 @@ vi.mock('../../src/context/AppContext', () => ({
     deleteCasePermanently: () => {},
     getQcState: () => ({ attempts: 0 }),
   }),
-}));
+};
+  return {
+    ...__app,
+    useAppData: __app.useAppData ?? __app.useApp,
+    useAppAuth: __app.useAppAuth ?? __app.useApp,
+    useAppActions: __app.useAppActions ?? __app.useApp,
+    useAppUi: __app.useAppUi ?? __app.useApp,
+    useAppToast: __app.useAppToast ?? __app.useApp,
+  };
+});
 
 import { CaseListView } from '../../src/components/cases/CaseListView';
 import { DentalCase } from '../../src/types';

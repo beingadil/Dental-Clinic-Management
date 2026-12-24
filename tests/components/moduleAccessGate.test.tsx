@@ -16,13 +16,23 @@ const { security } = vi.hoisted(() => ({
   },
 }));
 
-vi.mock('../../src/context/AppContext', () => ({
+vi.mock('../../src/context/AppContext', () => {
+  const __app: any = {
   useApp: () => ({
     user: { name: 'Super Admin' },
     brandingSettings: { lab_name: 'Test Lab' },
     setCurrentView: () => {},
   }),
-}));
+};
+  return {
+    ...__app,
+    useAppData: __app.useAppData ?? __app.useApp,
+    useAppAuth: __app.useAppAuth ?? __app.useApp,
+    useAppActions: __app.useAppActions ?? __app.useApp,
+    useAppUi: __app.useAppUi ?? __app.useApp,
+    useAppToast: __app.useAppToast ?? __app.useApp,
+  };
+});
 
 vi.mock('../../src/db/repos', () => ({
   auditRepo: { log: vi.fn() },

@@ -4,7 +4,7 @@ import { invoiceBalanceDue, invoiceSettlementStatus } from '../../services/finan
 import { buildInvoiceAccountPosition } from '../../services/invoiceAccount';
 import React, { useMemo, useState } from 'react';
 import { Invoice, DentalCase } from '../../types';
-import { useApp } from '../../context/AppContext';
+import { useAppData, useAppActions } from '../../context/AppContext';
 import { Printer, X, CheckCircle2, FileText } from 'lucide-react';
 import {
   DocumentKind,
@@ -46,16 +46,8 @@ export const InvoiceStatementModal: React.FC<InvoiceStatementModalProps> = ({
   cases,
   onClose,
 }) => {
-  const {
-    brandingSettings,
-    saveVoucherToSystem,
-    userPreferences,
-    getLabFinancialSummary,
-    invoices,
-    advancePayments,
-    accountAdjustments,
-    labs,
-  } = useApp();
+  const { brandingSettings, userPreferences, getLabFinancialSummary, invoices, advancePayments, accountAdjustments, labs } = useAppData();
+  const { saveVoucherToSystem } = useAppActions();
   const [savedSuccess, flashSavedSuccess] = useTransientFlag(4000);
   const [printSettings] = useState(() => loadPrintSettings());
   const [showSections, setShowSections] = useState(false);

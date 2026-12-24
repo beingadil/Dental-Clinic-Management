@@ -7,7 +7,8 @@
 import { describe, it, expect, afterEach, vi } from 'vitest';
 import { render, cleanup, screen } from '@testing-library/react';
 
-vi.mock('../../src/context/AppContext', () => ({
+vi.mock('../../src/context/AppContext', () => {
+  const __app: any = {
   useApp: () => ({
     user: {
       id: 'u-entry',
@@ -17,7 +18,16 @@ vi.mock('../../src/context/AppContext', () => ({
       role: 'Clinic Entry Manager',
     },
   }),
-}));
+};
+  return {
+    ...__app,
+    useAppData: __app.useAppData ?? __app.useApp,
+    useAppAuth: __app.useAppAuth ?? __app.useApp,
+    useAppActions: __app.useAppActions ?? __app.useApp,
+    useAppUi: __app.useAppUi ?? __app.useApp,
+    useAppToast: __app.useAppToast ?? __app.useApp,
+  };
+});
 
 vi.mock('../../src/services/backupScheduler', () => ({ initBackupScheduler: vi.fn() }));
 

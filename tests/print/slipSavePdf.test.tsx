@@ -77,13 +77,23 @@ vi.mock('../../src/services/printSettings', () => ({
   loadDocumentSections: (_kind: string, fallback: string[]) => [...fallback],
 }));
 
-vi.mock('../../src/context/AppContext', () => ({
+vi.mock('../../src/context/AppContext', () => {
+  const __app: any = {
   useApp: () => ({
     invoices: [],
     saveVoucherToSystem: () => {},
     brandingSettings: { appName: 'DENTAL SOLUTIONS' },
   }),
-}));
+};
+  return {
+    ...__app,
+    useAppData: __app.useAppData ?? __app.useApp,
+    useAppAuth: __app.useAppAuth ?? __app.useApp,
+    useAppActions: __app.useAppActions ?? __app.useApp,
+    useAppUi: __app.useAppUi ?? __app.useApp,
+    useAppToast: __app.useAppToast ?? __app.useApp,
+  };
+});
 
 import { BulkPrintModal } from '../../src/components/cases/BulkPrintModal';
 import { CaseJobSlipModal } from '../../src/components/cases/CaseJobSlipModal';

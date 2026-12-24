@@ -13,7 +13,8 @@ const state = vi.hoisted(() => ({
   getLedgerEntries: vi.fn(() => [] as unknown[]),
 }));
 
-vi.mock('../../src/context/AppContext', () => ({
+vi.mock('../../src/context/AppContext', () => {
+  const __app: any = {
   useApp: () => ({
     labs: [{ id: 'lab-1', name: 'Cases Clinic' }],
     getLedgerEntries: state.getLedgerEntries,
@@ -24,7 +25,16 @@ vi.mock('../../src/context/AppContext', () => ({
     advancePayments: [],
     user: state.user,
   }),
-}));
+};
+  return {
+    ...__app,
+    useAppData: __app.useAppData ?? __app.useApp,
+    useAppAuth: __app.useAppAuth ?? __app.useApp,
+    useAppActions: __app.useAppActions ?? __app.useApp,
+    useAppUi: __app.useAppUi ?? __app.useApp,
+    useAppToast: __app.useAppToast ?? __app.useApp,
+  };
+});
 
 import { ClinicStatementModal } from '../../src/components/billing/ClinicStatementModal';
 

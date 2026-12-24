@@ -50,7 +50,8 @@ vi.mock('../../src/db/repos', () => ({
   settingsRepo: h.settingsRepo,
 }));
 
-vi.mock('../../src/context/AppContext', () => ({
+vi.mock('../../src/context/AppContext', () => {
+  const __app: any = {
   useApp: () => ({
     user: h.user.current,
     caseTypes: [
@@ -69,7 +70,16 @@ vi.mock('../../src/context/AppContext', () => ({
     brandingSettings: { appName: 'Dental Solutions' },
   }),
   useOptionalApp: () => null,
-}));
+};
+  return {
+    ...__app,
+    useAppData: __app.useAppData ?? __app.useApp,
+    useAppAuth: __app.useAppAuth ?? __app.useApp,
+    useAppActions: __app.useAppActions ?? __app.useApp,
+    useAppUi: __app.useAppUi ?? __app.useApp,
+    useAppToast: __app.useAppToast ?? __app.useApp,
+  };
+});
 
 import { CatalogView } from '../../src/components/catalog/CatalogView';
 

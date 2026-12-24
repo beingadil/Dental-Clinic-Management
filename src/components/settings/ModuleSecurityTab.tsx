@@ -1,5 +1,5 @@
 import React, { useMemo, useState } from 'react';
-import { useApp } from '../../context/AppContext';
+import { useAppAuth } from '../../context/AppContext';
 import { useTransientMessage, TransientBanner } from '../common/useTransient';
 import { canManageSystem } from '../../services/permissions';
 import {
@@ -50,7 +50,7 @@ type FormMode = 'idle' | 'change';
  * same permission is checked again at every action below.
  */
 export const ModuleSecurityTab: React.FC = () => {
-  const { user } = useApp();
+  const { user } = useAppAuth();
   const actor = user?.name || 'System';
   const mayConfigure = canManageSystem(user, 'users:manage');
 

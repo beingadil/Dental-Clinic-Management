@@ -13,7 +13,8 @@ const state = vi.hoisted(() => ({
   showToast: vi.fn(),
 }));
 
-vi.mock('../../src/context/AppContext', () => ({
+vi.mock('../../src/context/AppContext', () => {
+  const __app: any = {
   useApp: () => ({
     invoices: [],
     advancePayments: [],
@@ -31,7 +32,16 @@ vi.mock('../../src/context/AppContext', () => ({
     updateAdvancePaymentV2: vi.fn(() => true),
     updateAccountAdjustment: vi.fn(() => true),
   }),
-}));
+};
+  return {
+    ...__app,
+    useAppData: __app.useAppData ?? __app.useApp,
+    useAppAuth: __app.useAppAuth ?? __app.useApp,
+    useAppActions: __app.useAppActions ?? __app.useApp,
+    useAppUi: __app.useAppUi ?? __app.useApp,
+    useAppToast: __app.useAppToast ?? __app.useApp,
+  };
+});
 
 vi.mock('../../src/services/creditReconciliation', () => ({
   collectUnlinkedCredits: () => [

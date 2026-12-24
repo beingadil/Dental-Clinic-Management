@@ -79,7 +79,8 @@ vi.mock('../../src/services/printSettings', () => ({
 // where an invoice names a case that is no longer in the store.
 const store = vi.hoisted(() => ({ cases: [] as unknown[] }));
 
-vi.mock('../../src/context/AppContext', () => ({
+vi.mock('../../src/context/AppContext', () => {
+  const __app: any = {
   useApp: () => ({
     labs: [LAB],
     invoices: [{ ...INVOICE, issue_date: TODAY, created_at: TODAY }],
@@ -93,7 +94,16 @@ vi.mock('../../src/context/AppContext', () => ({
     },
     saveVoucherToSystem: () => {},
   }),
-}));
+};
+  return {
+    ...__app,
+    useAppData: __app.useAppData ?? __app.useApp,
+    useAppAuth: __app.useAppAuth ?? __app.useApp,
+    useAppActions: __app.useAppActions ?? __app.useApp,
+    useAppUi: __app.useAppUi ?? __app.useApp,
+    useAppToast: __app.useAppToast ?? __app.useApp,
+  };
+});
 
 import { BatchInvoicePrintModal } from '../../src/components/billing/BatchInvoicePrintModal';
 import { SEP } from '../../src/components/print/printRenderer';

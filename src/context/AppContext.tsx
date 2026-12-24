@@ -116,7 +116,7 @@ import {
 import { dbRows, dbMirror } from './hooks/domainState';
 import { isDatabaseReady, getDatabase } from '../db/core';
 import {
-  attachmentRowsToMirror,
+  attachmentRowsToMirrorMeta,
   attachmentSealDek,
   externalizeAttachments,
   parseDataUrl,
@@ -124,7 +124,7 @@ import {
   putAttachmentBlob,
 } from '../db/attachmentStore';
 import { DEFAULT_BRANDING_SETTINGS } from '../db/defaults';
-import { syncCollectionsToDb, primeSyncedCollections, markCollectionsSynced } from '../db/syncCore';
+import { syncCollectionsToDb, primeSyncedCollections, markCollectionsSynced, AUDIT_EVENT_CAP } from '../db/syncCore';
 import { peekPendingSignIn, takePendingSignIn } from '../services/pendingSignIn';
 import { runIntegrityCheckSafe, IntegrityReport } from '../db/integrityCheck';
 import {
@@ -1166,17 +1166,18 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         console.warn('[attachments] externalization skipped:', e);
       }
       try {
-        const loadedAudit = auditRepo.all() as AuditEvent[];
-        const loaded = await attachmentRowsToMirror(attachmentsRepo.all());
+        // Only the newest rows are mirrored: the sync retention pass keeps the
+        // same cap in SQLite, so older rows would never be persisted again.
+        const loadedAudit = auditRepo.recent(AUDIT_EVENT_CAP) as AuditEvent[];
+        // Metadata only: attachment bytes stay in the blob store and load on
+        // demand when a case's attachments panel opens. The files are the
+        // largest part of the database and must not sit in React state.
+        const loadedMap = attachmentRowsToMirrorMeta(attachmentsRepo.all());
         if (cancelled) return;
         deferredHydratedRef.current = true;
-        deferredCollectionsRef.current = { auditEvents: loadedAudit, caseAttachments: loaded.map };
+        deferredCollectionsRef.current = { auditEvents: loadedAudit, caseAttachments: loadedMap };
         setAuditEvents(loadedAudit);
-        setCaseAttachments(loaded.map);
-        if (loaded.missing > 0) {
-          // eslint-disable-next-line no-console
-          console.warn(`[attachments] ${loaded.missing} attachment file(s) are missing from the blob store`);
-        }
+        setCaseAttachments(loadedMap);
       } catch (e) {
         // eslint-disable-next-line no-console
         console.warn('[cutover] deferred hydration unavailable:', e);
@@ -3958,6 +3959,10 @@ const deleteLab = (id: string, authority?: SystemAuthority) => {
     ...uiValue,
     ...toastValue,
   }), [authValue, dataValue, actionsValue, uiValue, toastValue]);
+  // The DEV-only demo fixture handle needs the whole surface on demand.
+  // Keeping a snapshot here lets the shell subscribe to its own slices instead
+  // of re-rendering on every slice change.
+  latestAppContext = appContextValue;
 
   return (
     <AppContext.Provider value={appContextValue}>
@@ -3975,6 +3980,11 @@ const deleteLab = (id: string, authority?: SystemAuthority) => {
     </AppContext.Provider>
   );
 };
+let latestAppContext: AppContextType | null = null;
+
+/** Latest assembled app context. Used by the DEV-only demo fixture handle. */
+export const getLatestAppContext = (): AppContextType | null => latestAppContext;
+
 export const useApp = () => {
   const context = useContext(AppContext);
   if (!context) {

@@ -25,7 +25,7 @@
 import React, { useCallback, useEffect } from 'react';
 import { invoke } from '@tauri-apps/api/core';
 import { listen } from '@tauri-apps/api/event';
-import { useApp } from './AppContext';
+import { useAppAuth, useAppUi } from './AppContext';
 import { fillJarvisForm, jarvisFormTargets, type JarvisFormData } from '../services/jarvisForms';
 import { isDesktop } from '../services/jarvisAi';
 import { requestConfirmation } from '../services/voiceApprovals';
@@ -96,7 +96,8 @@ export const validateJarvisUiAction = (
 
 /** Apply a jarvis-ui-action event to React state. */
 export function JarvisProvider({ children }: { children: React.ReactNode }) {
-  const { setCurrentView, user } = useApp();
+  const { user } = useAppAuth();
+  const { setCurrentView } = useAppUi();
 
   /**
    * Record one applied UI action: the live trail always, the durable

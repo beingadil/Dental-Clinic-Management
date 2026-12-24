@@ -1,7 +1,7 @@
 import React, { useState } from 'react';
 import { X, PlusCircle } from 'lucide-react';
 import { formatPKR } from '../../services/financeDomain';
-import { useApp } from '../../context/AppContext';
+import { useAppAuth, useAppActions } from '../../context/AppContext';
 import { canPost, deniedTooltip } from '../../services/permissions';
 import { DentalLab } from '../../types';
 
@@ -39,7 +39,8 @@ const TYPE_LABELS: Record<AdjustmentType, { label: string; hint: string; tone: s
  * renders every type correctly — what was missing was a way to call it.
  */
 export const RecordAdjustmentModal: React.FC<RecordAdjustmentModalProps> = ({ lab, onClose }) => {
-  const { recordAccountAdjustment, user } = useApp();
+  const { user } = useAppAuth();
+  const { recordAccountAdjustment } = useAppActions();
 
   const [type, setType] = useState<AdjustmentType>('credit_note');
   const [amount, setAmount] = useState('');

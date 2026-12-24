@@ -1,6 +1,6 @@
 import React, { useState } from 'react';
 import { Key, ShieldCheck } from 'lucide-react';
-import { useApp } from '../../context/AppContext';
+import { useAppAuth, useAppActions, useAppToast } from '../../context/AppContext';
 import { Modal } from '../common/ui';
 import { can } from '../../services/permissions';
 
@@ -20,7 +20,9 @@ interface AtRestMigrationDialogProps {
  * with no explanation.
  */
 export const AtRestMigrationDialog: React.FC<AtRestMigrationDialogProps> = ({ accounts, onDone }) => {
-  const { user, updateUser, showToast } = useApp();
+  const { user } = useAppAuth();
+  const { updateUser } = useAppActions();
+  const { showToast } = useAppToast();
   const [noted, setNoted] = useState(false);
   const [resetId, setResetId] = useState<string | null>(null);
   const [resetValue, setResetValue] = useState('');

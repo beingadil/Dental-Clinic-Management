@@ -1,5 +1,5 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
-import { useApp } from '../../context/AppContext';
+import { useAppAuth, useAppData, useAppToast } from '../../context/AppContext';
 import { canPost } from '../../services/permissions';
 import { formatPKR } from '../../services/financeDomain';
 import { collectAllPayments } from '../../services/ledgerDomain';
@@ -91,7 +91,9 @@ const blankForm = (): ExpenseForm => ({
  * category, and collected − expenses as the profit figure.
  */
 export const ExpensesView: React.FC = () => {
-  const { labs, invoices, advancePayments, accountAdjustments, user, showToast, brandingSettings } = useApp();
+  const { user } = useAppAuth();
+  const { labs, invoices, advancePayments, accountAdjustments, brandingSettings } = useAppData();
+  const { showToast } = useAppToast();
   const canEdit = canPost(user, 'expenses:manage');
 
   const [tab, setTab] = useState<ExpenseTab>('entry');

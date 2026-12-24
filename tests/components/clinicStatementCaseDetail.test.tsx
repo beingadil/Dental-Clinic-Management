@@ -65,7 +65,8 @@ const { CASE, LEDGER } = vi.hoisted(() => {
   return { CASE: kase, LEDGER: ledger };
 });
 
-vi.mock('../../src/context/AppContext', () => ({
+vi.mock('../../src/context/AppContext', () => {
+  const __app: any = {
   useApp: () => ({
     labs: [{ id: 'lab-1', name: 'Cases Clinic' }],
     cases: [CASE],
@@ -87,7 +88,16 @@ vi.mock('../../src/context/AppContext', () => ({
       role: 'Super Admin',
     },
   }),
-}));
+};
+  return {
+    ...__app,
+    useAppData: __app.useAppData ?? __app.useApp,
+    useAppAuth: __app.useAppAuth ?? __app.useApp,
+    useAppActions: __app.useAppActions ?? __app.useApp,
+    useAppUi: __app.useAppUi ?? __app.useApp,
+    useAppToast: __app.useAppToast ?? __app.useApp,
+  };
+});
 
 import { ClinicStatementModal } from '../../src/components/billing/ClinicStatementModal';
 

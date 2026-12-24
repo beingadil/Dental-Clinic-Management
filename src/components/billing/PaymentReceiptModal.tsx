@@ -1,7 +1,7 @@
 import { formatPKR, invoiceBalanceDue } from '../../services/financeDomain';
 import React, { useRef } from 'react';
 import { PaymentRecord, Invoice } from '../../types';
-import { useApp } from '../../context/AppContext';
+import { useAppData } from '../../context/AppContext';
 import { X, Printer, CheckCircle2 } from 'lucide-react';
 import { SavePdfButton } from '../print/SavePdfButton';
 import { Modal } from '../common/ui';
@@ -18,7 +18,7 @@ export const PaymentReceiptModal: React.FC<PaymentReceiptModalProps> = ({
   invoice,
   onClose
 }) => {
-  const { brandingSettings, invoices, advancePayments } = useApp();
+  const { brandingSettings, invoices, advancePayments } = useAppData();
   const printRef = useRef<HTMLDivElement>(null);
 
   /* The advance deposit the SAME receipt kept as unapplied credit. It is a

@@ -1,5 +1,5 @@
 import React, { useEffect, useMemo, useState } from 'react';
-import { useApp } from '../../context/AppContext';
+import { useAppData, useAppActions } from '../../context/AppContext';
 import { DentalCase, DentalLab } from '../../types';
 import { LabDetailModal } from './LabDetailModal';
 import { formatDoctorName } from '../../utils/doctorName';
@@ -25,7 +25,8 @@ import {
 } from 'lucide-react';
 
 export const LabListView: React.FC = () => {
-  const { labs, cases, invoices, allPayments, addLab, getLabFinancialSummary } = useApp();
+  const { labs, cases, invoices, allPayments, getLabFinancialSummary } = useAppData();
+  const { addLab } = useAppActions();
 
   const [selectedLab, setSelectedLab] = useState<DentalLab | null>(null);
   const [showCreateModal, setShowCreateModal] = useState(false);

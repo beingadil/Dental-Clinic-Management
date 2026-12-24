@@ -18,12 +18,22 @@ vi.mock('../../src/services/updateInstaller', () => ({
   },
 }));
 
-vi.mock('../../src/context/AppContext', () => ({
+vi.mock('../../src/context/AppContext', () => {
+  const __app: any = {
   // The pill now renders only for a role holding updates:install.
   useApp: () => ({
     user: { id: 'u-1', name: 'Mateen', role: 'Super Admin', isSuperAdmin: true },
   }),
-}));
+};
+  return {
+    ...__app,
+    useAppData: __app.useAppData ?? __app.useApp,
+    useAppAuth: __app.useAppAuth ?? __app.useApp,
+    useAppActions: __app.useAppActions ?? __app.useApp,
+    useAppUi: __app.useAppUi ?? __app.useApp,
+    useAppToast: __app.useAppToast ?? __app.useApp,
+  };
+});
 
 import { UpdatePill } from '../../src/components/dashboard/UpdatePill';
 

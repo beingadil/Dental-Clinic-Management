@@ -16,7 +16,8 @@ const store = vi.hoisted(() => ({
   showToast: vi.fn(),
 }));
 
-vi.mock('../../src/context/AppContext', () => ({
+vi.mock('../../src/context/AppContext', () => {
+  const __app: any = {
   useApp: () => ({
     cases: store.cases,
     labs: [{ id: 'lab-1', name: 'Alpha Dental', phone: '0300-1234567' }],
@@ -33,7 +34,16 @@ vi.mock('../../src/context/AppContext', () => ({
     qcInspections: [],
     user: { id: 'u1', name: 'Tester', role: 'Super Admin', permissions: [] },
   }),
-}));
+};
+  return {
+    ...__app,
+    useAppData: __app.useAppData ?? __app.useApp,
+    useAppAuth: __app.useAppAuth ?? __app.useApp,
+    useAppActions: __app.useAppActions ?? __app.useApp,
+    useAppUi: __app.useAppUi ?? __app.useApp,
+    useAppToast: __app.useAppToast ?? __app.useApp,
+  };
+});
 
 import { CaseListView } from '../../src/components/cases/CaseListView';
 import { DentalCase } from '../../src/types';

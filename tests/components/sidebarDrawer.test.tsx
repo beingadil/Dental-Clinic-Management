@@ -17,7 +17,8 @@ const shell = vi.hoisted(() => ({
   setCurrentView: vi.fn(),
 }));
 
-vi.mock('../../src/context/AppContext', () => ({
+vi.mock('../../src/context/AppContext', () => {
+  const __app: any = {
   useApp: () => ({
     currentView: 'dashboard',
     setCurrentView: shell.setCurrentView,
@@ -30,7 +31,16 @@ vi.mock('../../src/context/AppContext', () => ({
     user: { id: 'u-1', role: 'Super Admin', isSuperAdmin: true },
   }),
   navActionFor: () => 'dashboard:view',
-}));
+};
+  return {
+    ...__app,
+    useAppData: __app.useAppData ?? __app.useApp,
+    useAppAuth: __app.useAppAuth ?? __app.useApp,
+    useAppActions: __app.useAppActions ?? __app.useApp,
+    useAppUi: __app.useAppUi ?? __app.useApp,
+    useAppToast: __app.useAppToast ?? __app.useApp,
+  };
+});
 
 import { Sidebar } from '../../src/components/common/Sidebar';
 

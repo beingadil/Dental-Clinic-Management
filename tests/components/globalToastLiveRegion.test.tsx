@@ -10,9 +10,19 @@ import { render, screen, cleanup } from '@testing-library/react';
 
 const state = vi.hoisted(() => ({ toast: null as null | { message: string; type?: string } }));
 
-vi.mock('../../src/context/AppContext', () => ({
+vi.mock('../../src/context/AppContext', () => {
+  const __app: any = {
   useApp: () => ({ toast: state.toast, hideToast: vi.fn() }),
-}));
+};
+  return {
+    ...__app,
+    useAppData: __app.useAppData ?? __app.useApp,
+    useAppAuth: __app.useAppAuth ?? __app.useApp,
+    useAppActions: __app.useAppActions ?? __app.useApp,
+    useAppUi: __app.useAppUi ?? __app.useApp,
+    useAppToast: __app.useAppToast ?? __app.useApp,
+  };
+});
 
 import { GlobalToast } from '../../src/components/common/GlobalToast';
 

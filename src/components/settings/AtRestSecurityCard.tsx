@@ -15,7 +15,7 @@
  */
 import React, { useState } from 'react';
 import { AlertTriangle, CheckCircle2, KeyRound, Loader2, ShieldCheck, ShieldOff } from 'lucide-react';
-import { useApp } from '../../context/AppContext';
+import { useAppAuth } from '../../context/AppContext';
 import { isAtRestEnabled, setAtRestEnabled } from '../../db/atRestPolicy';
 import { currentDek, ensureUserKey, unlockAtRest } from '../../db/atRestSession';
 import { migrateToEncryptedAtRest } from '../../db/atRestMigration';
@@ -23,7 +23,7 @@ import { persistEngineNow } from '../../db/persistence';
 import { getDatabase, isDatabaseReady } from '../../db';
 
 export const AtRestSecurityCard: React.FC = () => {
-  const { user } = useApp();
+  const { user } = useAppAuth();
   const [enabled, setEnabled] = useState<boolean>(() => isAtRestEnabled());
   const [password, setPassword] = useState('');
   const [busy, setBusy] = useState<null | 'on' | 'off'>(null);

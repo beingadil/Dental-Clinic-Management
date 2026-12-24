@@ -3,7 +3,7 @@ import { printCurrentDocument } from '../../utils/printDocument';
 import React, { useState, useEffect, useRef, useMemo } from 'react';
 import { useTransientFlag } from '../common/useTransient';
 import { DentalCase, Invoice } from '../../types';
-import { useApp } from '../../context/AppContext';
+import { useAppData, useAppActions } from '../../context/AppContext';
 import { Printer, X, Landmark, Download, CheckCircle2 } from 'lucide-react';
 import { JobSlipCard } from '../print/JobSlipCard';
 import { chunkSlipsForA4 } from '../../lib/slipPagination';
@@ -72,7 +72,8 @@ export const BulkPrintModal: React.FC<BulkPrintModalProps> = ({
   onClose,
   initialPrintType = 'slips',
 }) => {
-  const { invoices, saveVoucherToSystem, brandingSettings } = useApp();
+  const { invoices, brandingSettings } = useAppData();
+  const { saveVoucherToSystem } = useAppActions();
   const [printType, setPrintType] = useState<'slips' | 'invoices'>(initialPrintType);
   // How many vouchers the last print logged. This used to be a boolean whose
   // value was discarded (`const [, setSavedSuccess]`) and which nothing ever

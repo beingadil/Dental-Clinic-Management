@@ -128,8 +128,10 @@ describe('empty database footprint', () => {
     // (see the EXPLAIN QUERY PLAN note in migration 017) before bumping the
     // number. It was 18 until migration 022 dropped idx_ledger_lab_date along
     // with the dead table it served; 25 since migration 048 added
-    // idx_attachments_blob_ref (blob garbage collection and hydration lookups).
-    expect(indexesOf(engine)).toHaveLength(25);
+    // idx_attachments_blob_ref (blob garbage collection and hydration lookups);
+    // 26 since migration 049 added idx_audit_events_timestamp (the retention
+    // pass prunes the oldest audit rows by timestamp on every over-cap sync).
+    expect(indexesOf(engine)).toHaveLength(26);
   });
 });
 

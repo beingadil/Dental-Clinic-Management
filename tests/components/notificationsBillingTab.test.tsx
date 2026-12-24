@@ -20,7 +20,8 @@ const note = (over: Partial<AppNotification>): AppNotification =>
     ...over,
   }) as AppNotification;
 
-vi.mock('../../src/context/AppContext', () => ({
+vi.mock('../../src/context/AppContext', () => {
+  const __app: any = {
   useApp: () => ({
     notifications: [
       note({ id: 'n-unpaid', type: 'unpaid_invoice', title: 'Payment Due — INV-0001' }),
@@ -42,7 +43,16 @@ vi.mock('../../src/context/AppContext', () => ({
     setSelectedCaseForModal: vi.fn(),
     user: { id: 'u', name: 'Admin', username: 'admin', email: 'a@b.c', role: 'Super Admin' },
   }),
-}));
+};
+  return {
+    ...__app,
+    useAppData: __app.useAppData ?? __app.useApp,
+    useAppAuth: __app.useAppAuth ?? __app.useApp,
+    useAppActions: __app.useAppActions ?? __app.useApp,
+    useAppUi: __app.useAppUi ?? __app.useApp,
+    useAppToast: __app.useAppToast ?? __app.useApp,
+  };
+});
 
 import { NotificationsView } from '../../src/components/notifications/NotificationsView';
 

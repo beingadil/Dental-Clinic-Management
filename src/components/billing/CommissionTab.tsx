@@ -1,5 +1,5 @@
 import React, { useMemo, useState } from 'react';
-import { useApp } from '../../context/AppContext';
+import { useAppAuth, useAppData } from '../../context/AppContext';
 import { canPost } from '../../services/permissions';
 import { recordCommissionExpense, removeCommissionExpense } from '../../services/expenseDomain';
 import { collectAllPayments } from '../../services/ledgerDomain';
@@ -56,7 +56,8 @@ interface Props {
  * instead of one rewritten number.
  */
 export const CommissionTab: React.FC<Props> = ({ onOpenPartners }) => {
-  const { invoices, labs, accountAdjustments, advancePayments, user } = useApp();
+  const { user } = useAppAuth();
+  const { invoices, labs, accountAdjustments, advancePayments } = useAppData();
   /* Recording or reopening a payout moves money out of the practice, so it is
      a billing post, not a report read. reports:view (held by the read-only
      Audit Checker) opens the statement; payment:record decides who can settle it. */

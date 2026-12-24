@@ -1,5 +1,5 @@
 import React, { useState } from 'react';
-import { useApp } from '../../context/AppContext';
+import { useAppAuth, useAppData, useAppUi } from '../../context/AppContext';
 import { auditRepo } from '../../db/repos';
 import {
   isViewProtected,
@@ -42,7 +42,9 @@ export const ModuleAccessGate: React.FC<ModuleAccessGateProps> = ({
   view,
   children,
 }) => {
-  const { user, brandingSettings, setCurrentView } = useApp();
+  const { user } = useAppAuth();
+  const { brandingSettings } = useAppData();
+  const { setCurrentView } = useAppUi();
   const definition = moduleDefinition(module);
   const viewLabel = VIEW_LABELS[view] ?? definition.label;
   const ModuleIcon = MODULE_ICONS[module];

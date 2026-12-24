@@ -54,7 +54,8 @@ vi.mock('../../src/services/ledgerXlsx', async (importOriginal) => {
   return { ...actual, buildLedgerXlsx: h.buildLedgerXlsx, saveLedgerXlsx: h.saveLedgerXlsx };
 });
 
-vi.mock('../../src/context/AppContext', () => ({
+vi.mock('../../src/context/AppContext', () => {
+  const __app: any = {
   useApp: () => ({
     user: h.user.current,
     labs: [],
@@ -72,7 +73,16 @@ vi.mock('../../src/context/AppContext', () => ({
     updateAccountAdjustment: () => {},
     deleteAccountAdjustment: () => {},
   }),
-}));
+};
+  return {
+    ...__app,
+    useAppData: __app.useAppData ?? __app.useApp,
+    useAppAuth: __app.useAppAuth ?? __app.useApp,
+    useAppActions: __app.useAppActions ?? __app.useApp,
+    useAppUi: __app.useAppUi ?? __app.useApp,
+    useAppToast: __app.useAppToast ?? __app.useApp,
+  };
+});
 
 import { GeneralLedgerView } from '../../src/components/billing/GeneralLedgerView';
 import { DailyReportView } from '../../src/components/billing/DailyReportView';

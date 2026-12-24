@@ -1,5 +1,5 @@
 import React, { useState, useMemo, useEffect, useRef } from 'react';
-import { useApp } from '../../context/AppContext';
+import { useAppAuth, useAppData, useAppActions, useAppToast } from '../../context/AppContext';
 import { can, canPost } from '../../services/permissions';
 import { Invoice, SavedVoucher, DentalLab } from '../../types';
 import { DatePickerRange, todayISO } from '../common/DatePickerRange';
@@ -96,18 +96,10 @@ export const BillingReportsView: React.FC<BillingReportsViewProps> = ({
   onViewCaseSlip,
   onOpenJournalModal,
 }) => {
-  const {
-    invoices,
-    cases,
-    savedVouchers,
-    deleteSavedVoucher,
-    advancePayments,
-    accountAdjustments,
-    labs,
-    brandingSettings,
-    showToast,
-    user,
-  } = useApp();
+  const { user } = useAppAuth();
+  const { invoices, cases, savedVouchers, advancePayments, accountAdjustments, labs, brandingSettings } = useAppData();
+  const { deleteSavedVoucher } = useAppActions();
+  const { showToast } = useAppToast();
 
   /* Three surfaces now: the statement, the voucher archive and the daily
      production sheet. Partners and Commission moved to their own module on the

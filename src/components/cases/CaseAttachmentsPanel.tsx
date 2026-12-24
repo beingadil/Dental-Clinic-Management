@@ -1,6 +1,7 @@
-import React, { useState } from 'react';
+import React, { useEffect, useState } from 'react';
 import { useTransientMessage, TransientBanner } from '../common/useTransient';
-import { useApp } from '../../context/AppContext';
+import { useAppAuth, useAppData, useAppActions } from '../../context/AppContext';
+import { attachmentUrlFor } from '../../db/attachmentStore';
 import { CaseAttachment } from '../../types';
 import { isSafeFileUrl, openFileInBrowser, readFileAsDataUrl } from '../../utils/fileUtils';
 import { CASE_ATTACHMENT_FILE_OPTIONS, validateFileContent } from '../../services/fileValidation';
@@ -21,8 +22,34 @@ interface CaseAttachmentsPanelProps {
 }
 
 export const CaseAttachmentsPanel: React.FC<CaseAttachmentsPanelProps> = ({ caseId }) => {
-  const { caseAttachments, addCaseAttachment, deleteCaseAttachment, user } = useApp();
+  const { user } = useAppAuth();
+  const { caseAttachments } = useAppData();
+  const { addCaseAttachment, deleteCaseAttachment } = useAppActions();
   const attachments = (caseAttachments && caseAttachments[caseId]) || [];
+
+  /* External attachment bytes are not held in React state at boot. Load the
+     files for THIS case only, and only when the list renders. */
+  const [loadedUrls, setLoadedUrls] = useState<Record<string, string>>({});
+  useEffect(() => {
+    let cancelled = false;
+    const pending = attachments.filter((a) => a.blob_ref && !a.file_url);
+    if (pending.length === 0) return;
+    (async () => {
+      const entries = await Promise.all(
+        pending.map(async (a) => [a.id, await attachmentUrlFor(a.blob_ref!, a.file_type || '')] as const),
+      );
+      if (cancelled) return;
+      setLoadedUrls((prev) => {
+        const next = { ...prev };
+        for (const [id, url] of entries) if (url) next[id] = url;
+        return next;
+      });
+    })();
+    return () => { cancelled = true; };
+  }, [attachments]);
+
+  /** Display URL for an attachment: inline/session URL first, else the lazy one. */
+  const urlFor = (att: CaseAttachment) => att.file_url || loadedUrls[att.id] || '';
 
   const [previewItem, setPreviewItem] = useState<CaseAttachment | null>(null);
   const [dragActive, setDragActive] = useState(false);
@@ -180,7 +207,7 @@ export const CaseAttachmentsPanel: React.FC<CaseAttachmentsPanelProps> = ({ case
                       title="Inspect metadata & preview"
                     >
                       {isImage ? (
-                        <img src={att.file_url} alt={att.filename} className="w-full h-full object-cover group-hover:scale-105 transition-transform" />
+                        <img src={urlFor(att)} alt={att.filename} className="w-full h-full object-cover group-hover:scale-105 transition-transform" />
                       ) : cat.kind === 'cad' ? (
                         <Box className="w-6 h-6 text-indigo-600" />
                       ) : cat.kind === 'dicom' ? (
@@ -207,7 +234,7 @@ export const CaseAttachmentsPanel: React.FC<CaseAttachmentsPanelProps> = ({ case
                   <div className="flex items-center gap-1 shrink-0">
                     <button
                       type="button"
-                      onClick={() => openFileInBrowser(att.file_url, att.filename, att.file_type)}
+                      onClick={() => openFileInBrowser(urlFor(att), att.filename, att.file_type)}
                       className="p-1.5 text-slate-600 hover:text-ink-info hover:bg-blue-50 rounded-md transition-colors cursor-pointer"
                       title="Open file in browser tab"
                     >
@@ -222,7 +249,7 @@ export const CaseAttachmentsPanel: React.FC<CaseAttachmentsPanelProps> = ({ case
                       <Eye className="w-4 h-4" />
                     </button>
                     <a
-                      href={isSafeFileUrl(att.file_url) ? att.file_url : undefined}
+                      href={isSafeFileUrl(urlFor(att)) ? urlFor(att) : undefined}
                       download={att.filename}
                       className="p-1.5 text-ink-body hover:text-ink-success hover:bg-emerald-50 rounded-md transition-colors"
                       title="Download to computer"
@@ -271,7 +298,7 @@ export const CaseAttachmentsPanel: React.FC<CaseAttachmentsPanelProps> = ({ case
 
             <div className="max-h-[60vh] overflow-auto flex items-center justify-center bg-slate-950/95 rounded-xl p-4 mb-4">
               {(previewItem.file_type || '').startsWith('image/') ? (
-                <img src={previewItem.file_url} alt={previewItem.filename} className="max-h-[50vh] object-contain rounded-lg shadow" />
+                <img src={urlFor(previewItem)} alt={previewItem.filename} className="max-h-[50vh] object-contain rounded-lg shadow" />
               ) : getAttachmentCategory(previewItem.filename, previewItem.file_type).kind === 'cad' ? (
                 <div className="text-center py-8 text-white space-y-2">
                   <Box className="w-12 h-12 text-indigo-400 mx-auto" />
@@ -298,13 +325,13 @@ export const CaseAttachmentsPanel: React.FC<CaseAttachmentsPanelProps> = ({ case
             <div className="flex items-center justify-end gap-2">
               <button
                 type="button"
-                onClick={() => openFileInBrowser(previewItem.file_url, previewItem.filename, previewItem.file_type)}
+                onClick={() => openFileInBrowser(urlFor(previewItem), previewItem.filename, previewItem.file_type)}
                 className="inline-flex items-center gap-1.5 px-4 py-2 ds-glass-pill text-xs font-semibold transition-colors cursor-pointer"
               >
                 <ExternalLink className="w-4 h-4" /> Open in Browser
               </button>
               <a
-                href={isSafeFileUrl(previewItem.file_url) ? previewItem.file_url : undefined}
+                href={isSafeFileUrl(urlFor(previewItem)) ? urlFor(previewItem) : undefined}
                 download={previewItem.filename}
                 className="inline-flex items-center gap-1.5 px-4 py-2 bg-blue-600 hover:bg-blue-700 text-white text-xs font-semibold rounded-xl shadow-xs transition-colors"
               >

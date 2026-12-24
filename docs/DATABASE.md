@@ -19,14 +19,18 @@
 
 - `src/db/migrations.ts` — ordered, append-only; each runs inside a transaction.
 - Applied versions recorded in `schema_migrations`; re-runs skip applied versions (idempotent).
-- Current: 48 applied migrations, `001_initial_schema` through
-  `048_attachment_blob_ref` (for example `002_pragmas_and_fts`,
+- Current: 49 applied migrations, `001_initial_schema` through
+  `049_audit_event_retention` (for example `002_pragmas_and_fts`,
   `003_demo_fixtures` (reserved), `006_qc_inspections` (append-only quality
   stream), `018_doc_sequences`, `023_catalog_categories`, `024_remove_reversal`).
 - **048** adds `attachments.blob_ref` (plus an index). Attachment file bytes live
   in an external blob store keyed by SHA-256 (`src/db/attachmentStore.ts`); the
   row keeps metadata, `blob_ref` and checksum. Rows not yet moved keep their
   inline `data_url`, so the move resumes after a restart.
+- **049** adds `idx_audit_events_timestamp` and gates the `audit_events` delete
+  trigger: DELETE aborts unless the sync retention pass marker is set for that
+  transaction. The sync keeps the newest 10,000 audit events and skips older
+  mirrored rows afterwards. UPDATE still always aborts.
   See `src/db/migrations.ts` for the full numbered list; it changes with every
   release, so that source is the authority.
 - **Never edit an applied migration.** Add a new numbered one.
@@ -43,7 +47,7 @@
   `PRAGMA foreign_key_check` is structurally blind to a dangling category, so
   `integrityCheck.ts` carries a targeted query for it.
 
-## Schema (v48)
+## Schema (v49)
 
 ```
 users ─┬─< sessions
@@ -62,7 +66,7 @@ labs (clinics) ─┬─< lab_contacts / lab_addresses / lab_pricing_overrides /
                 └─< doctor_preferred_labs
 journal_entries ─< journal_lines (double entry)
 
-reconciliation_items, notifications, saved_vouchers, audit_events (append-only)
+reconciliation_items, notifications, saved_vouchers, audit_events (append-only; newest 10,000 kept by the sync retention pass)
 settings (namespaced K/V), notification_config, email_templates
 clinical_materials / clinical_prep_types / shade_guides / implant_brands
 catalog_categories (operator-managed; case_types.category is a soft reference)

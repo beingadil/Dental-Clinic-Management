@@ -1,6 +1,6 @@
 import React, { useEffect, useMemo, useState } from 'react';
 import { createPortal } from 'react-dom';
-import { useApp } from '../../context/AppContext';
+import { useAppAuth, useAppData, useAppActions, useAppUi, useAppToast } from '../../context/AppContext';
 import { can, deniedTooltip } from '../../services/permissions';
 import { deriveQcStates, nextCaseStatus } from '../../services/qcDomain';
 import { DentalCase, CaseStatus, PriorityLevel, QcCaseState } from '../../types';
@@ -223,7 +223,11 @@ export interface CaseListViewProps {
 }
 
 export const CaseListView: React.FC<CaseListViewProps> = ({ onOpenNewCaseModal }) => {
-  const { cases, labs, qcInspections, searchTerm: globalSearchTerm, updateCase, brandingSettings, todayStr, archiveCase, restoreCase, deleteCasePermanently, user, showToast } = useApp();
+  const { user } = useAppAuth();
+  const { cases, labs, qcInspections, brandingSettings, todayStr } = useAppData();
+  const { updateCase, archiveCase, restoreCase, deleteCasePermanently } = useAppActions();
+  const { searchTerm: globalSearchTerm } = useAppUi();
+  const { showToast } = useAppToast();
 
   /*
    * The workstation keeps its OWN search string.

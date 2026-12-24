@@ -1,7 +1,7 @@
 import { formatPKR, invoiceBalanceDue } from '../../services/financeDomain';
 import { compareInvoiceEntryOrder, invoiceEntryDate } from '../../services/invoiceOrder';
 import React, { useState, useMemo, useEffect, useRef } from 'react';
-import { useApp } from '../../context/AppContext';
+import { useAppAuth, useAppData, useAppActions } from '../../context/AppContext';
 import { PaymentAttachment, PaymentRecord } from '../../types';
 import { validateFileContent, PAYMENT_PROOF_FILE_OPTIONS } from '../../services/fileValidation';
 import { readFileAsDataUrl } from '../../utils/fileUtils';
@@ -54,14 +54,9 @@ export const RecordTransactionModal: React.FC<RecordTransactionModalProps> = ({
   onSuccess
 }) => {
   const effectiveClinicId = initialClinicId || initialLabId;
-  const {
-    labs,
-    invoices,
-    advancePayments,
-    recordTransactionV2,
-    recordAdvanceDepositV2,
-    user
-  } = useApp();
+  const { user } = useAppAuth();
+  const { labs, invoices, advancePayments } = useAppData();
+  const { recordTransactionV2, recordAdvanceDepositV2 } = useAppActions();
 
   /* One of two things, never switched mid-form: `advance_deposit` is the name
      the callers use for a button labelled "Advance Deposit", and `advance` is

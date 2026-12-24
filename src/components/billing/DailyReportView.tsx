@@ -1,5 +1,5 @@
 import React, { useMemo, useState } from 'react';
-import { useApp } from '../../context/AppContext';
+import { useAppAuth, useAppData, useAppToast } from '../../context/AppContext';
 import { can, deniedTooltip } from '../../services/permissions';
 import { DatePickerRange, todayISO } from '../common/DatePickerRange';
 import { EmptyState, DataTable, GlassSelect, Modal, usePagination } from '../common/ui';
@@ -42,7 +42,9 @@ import {
  * that prints, so the browser's own print (Ctrl+P) produces the same sheet.
  */
 export const DailyReportView: React.FC = () => {
-  const { cases, invoices, advancePayments, labs, brandingSettings, showToast, user } = useApp();
+  const { user } = useAppAuth();
+  const { cases, invoices, advancePayments, labs, brandingSettings } = useAppData();
+  const { showToast } = useAppToast();
 
   // Today by default: the report is a daily instrument first and foremost.
   const [from, setFrom] = useState<string>(() => todayISO());

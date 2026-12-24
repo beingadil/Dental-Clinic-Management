@@ -179,8 +179,14 @@ export const encryptSnapshot = async (bytes: Uint8Array, dek: CryptoKey): Promis
 export const decryptSnapshot = async (file: Uint8Array, dek: CryptoKey): Promise<Uint8Array | null> => {
   if (!isEncryptedSnapshot(file)) return null;
   try {
-    const iv = file.slice(MAGIC.length, MAGIC.length + 12);
-    const raw = await crypto.subtle.decrypt({ name: 'AES-GCM', iv }, dek, file.slice(MAGIC.length + 12) as unknown as BufferSource);
+    // Views, not copies: `file.slice(...)` would clone the whole ciphertext
+    // (tens of MB) before WebCrypto sees it, so a sealed open held 2x the file.
+    const iv = file.subarray(MAGIC.length, MAGIC.length + 12);
+    const raw = await crypto.subtle.decrypt(
+      { name: 'AES-GCM', iv },
+      dek,
+      file.subarray(MAGIC.length + 12) as unknown as BufferSource,
+    );
     return new Uint8Array(raw);
   } catch {
     return null;

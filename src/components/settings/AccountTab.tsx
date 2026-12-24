@@ -1,6 +1,6 @@
 import React, { useState } from 'react';
 import { useTransientMessage, TransientBanner } from '../common/useTransient';
-import { useApp } from '../../context/AppContext';
+import { useAppAuth, useAppActions } from '../../context/AppContext';
 import { sessionsRepo } from '../../db/repos';
 import {
   User,
@@ -16,7 +16,8 @@ import {
 
 /** TAB: MY ACCOUNT & SECURITY — read-only summary first, edit on demand. */
 export const AccountTab: React.FC = () => {
-  const { user, users, updateUser, changePassword, logout } = useApp();
+  const { user, users } = useAppAuth();
+  const { updateUser, changePassword, logout } = useAppActions();
 
   /* Sessions this account holds. A session is a row in SQLite and the token in
      localStorage is only a pointer to it, so the list is read from the DB and

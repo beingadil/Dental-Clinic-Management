@@ -1,5 +1,5 @@
 import React, { useState } from 'react';
-import { useApp } from '../../context/AppContext';
+import { useAppAuth, useAppData, useAppActions } from '../../context/AppContext';
 import { PERMISSION_MODULES, DESTRUCTIVE_ACTIONS, ROLE_BASELINE, roleBaselineFor } from '../../services/permissions';
 import type { UserProfile } from '../../types';
 import {
@@ -29,7 +29,9 @@ const ROLE_RIGHTS: Record<UserProfile['role'], string[]> = {
 };
 
 export const UsersTab: React.FC = () => {
-  const { user, users, addUser, updateUser, deleteUser, labs, setUserClinicScope, setUserPermissions, roles, addRole, updateRole, deleteRole } = useApp();
+  const { user, users, roles } = useAppAuth();
+  const { labs } = useAppData();
+  const { addUser, updateUser, deleteUser, setUserClinicScope, setUserPermissions, addRole, updateRole, deleteRole } = useAppActions();
 
   const [showAddUserModal, setShowAddUserModal] = useState(false);
   const [newUserForm, setNewUserForm] = useState({

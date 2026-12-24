@@ -1,5 +1,5 @@
 import React, { useMemo, useState } from 'react';
-import { useApp } from '../../context/AppContext';
+import { useAppAuth, useAppData, useAppToast } from '../../context/AppContext';
 import { Modal } from '../common/ui';
 import { canPost } from '../../services/permissions';
 import {
@@ -62,7 +62,9 @@ export const MonthEndCloseModal: React.FC<{ open: boolean; onClose: () => void }
 };
 
 const MonthEndCloseBody: React.FC<{ onClose: () => void }> = ({ onClose }) => {
-  const { labs, invoices, advancePayments, accountAdjustments, brandingSettings, user, showToast } = useApp();
+  const { user } = useAppAuth();
+  const { labs, invoices, advancePayments, accountAdjustments, brandingSettings } = useAppData();
+  const { showToast } = useAppToast();
   const mayClose = canPost(user, 'billing:close');
 
   /* The one date that anchors the closing cycle: where the operator's work

@@ -167,6 +167,22 @@ reading the old payload rows into JS.
 
 Each step lands separately with a journal entry and the full gate. Steps 1-3 are ordered because step 2 and step 3 both change the backup format.
 
+## 4c. Low-end laptop wave (2026-12-24)
+
+Target machine: 4 GB RAM, 2nd-gen i5/i3, 1000+ entries/day. See `docs/PERF-JOURNAL.md`
+"Low-end laptop wave".
+
+| Item | Status | Evidence |
+|---|---|---|
+| 1. Measure baseline + budgets | done | `PERF_DB=1 npx vitest run tests/perf/dbScale.test.ts` numbers in the journal |
+| 2. Cut memory copies in save/restore/load | done (JS checks; Rust not compiled here) | `persistenceDesktop`, `atRest` tests; `db_save_bytes` borrows the raw body |
+| 3. Control database growth | done | audit retention cap 10,000 (migration 049, `tests/db/auditRetention.test.ts`); attachment bytes load per open case, not at boot (`tests/db/attachmentStore.test.ts`) |
+| 4. Native Rust SQLite + WAL | **deferred** | full data-layer rewrite; needs a Rust toolchain and a dedicated wave (§5 also lists it as out of scope) |
+| 5. Stop loading whole tables into React state | partial/done | attachments metadata-only at boot; lists already paginated/virtualized (CaseList, Billing, GeneralLedger, case queue) |
+| 6. Split-context consumer migration | done | all `src/components` consumers on slice hooks; test mocks updated; `App.tsx` on auth + ui slices |
+| 7. Startup/bundle lazy-load | done earlier | entry lazy, voice + Reports tabs + Insights split; build verified |
+| 8. WebView2 settings | done (unmeasured) | `additionalBrowserArgs` in `tauri.conf.json` |
+
 ## 5. Non-goals
 
 - No rewrite of sql.js/IndexedDB as part of optimization (that is the remote-sync track).

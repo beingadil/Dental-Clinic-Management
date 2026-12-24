@@ -13,12 +13,22 @@ const app = vi.hoisted(() => ({
   userPreferences: { theme_mode: 'light' as string },
 }));
 
-vi.mock('../../src/context/AppContext', () => ({
+vi.mock('../../src/context/AppContext', () => {
+  const __app: any = {
   useApp: () => ({
     userPreferences: app.userPreferences,
     updateUserPreferences: app.updateUserPreferences,
   }),
-}));
+};
+  return {
+    ...__app,
+    useAppData: __app.useAppData ?? __app.useApp,
+    useAppAuth: __app.useAppAuth ?? __app.useApp,
+    useAppActions: __app.useAppActions ?? __app.useApp,
+    useAppUi: __app.useAppUi ?? __app.useApp,
+    useAppToast: __app.useAppToast ?? __app.useApp,
+  };
+});
 
 import { ThemeToggle } from '../../src/components/common/ThemeToggle';
 

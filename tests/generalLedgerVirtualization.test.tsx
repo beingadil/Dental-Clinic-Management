@@ -23,7 +23,8 @@ const store = vi.hoisted(() => {
   return { entries };
 });
 
-vi.mock('../src/context/AppContext', () => ({
+vi.mock('../src/context/AppContext', () => {
+  const __app: any = {
   useApp: () => ({
     labs: [{ id: 'lab-1', name: 'Cases Clinic' }],
     cases: [],
@@ -33,7 +34,16 @@ vi.mock('../src/context/AppContext', () => ({
     getLedgerEntries: () => store.entries,
     user: { id: 'u1', name: 'Tester', role: 'Super Admin' },
   }),
-}));
+};
+  return {
+    ...__app,
+    useAppData: __app.useAppData ?? __app.useApp,
+    useAppAuth: __app.useAppAuth ?? __app.useApp,
+    useAppActions: __app.useAppActions ?? __app.useApp,
+    useAppUi: __app.useAppUi ?? __app.useApp,
+    useAppToast: __app.useAppToast ?? __app.useApp,
+  };
+});
 
 import { GeneralLedgerView } from '../src/components/billing/GeneralLedgerView';
 

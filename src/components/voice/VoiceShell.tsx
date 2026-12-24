@@ -5,7 +5,7 @@ import { VOICE_TOOLS, type VoiceToolContext } from '../../services/voiceRegistry
 import { newTraceId } from '../../services/voiceSession';
 import { listMemories, clearMemories } from '../../services/voiceMemory';
 import { X, SendHorizonal, AudioLines, CheckCircle2, Maximize2 } from 'lucide-react';
-import { useApp } from '../../context/AppContext';
+import { useAppAuth, useAppData, useAppActions, useAppUi } from '../../context/AppContext';
 import { moduleForView, isViewProtected, isModuleUnlocked } from '../../services/moduleSecurity';
 import { speak, cancelSpeech } from '../../services/voiceUtterance';
 import { askAssistant } from '../../services/voiceAssistant';
@@ -81,19 +81,10 @@ const GATE_YES = /^(confirm|confirmed|yes|yeah|yep|ok|okay|do it|go ahead|procee
 const GATE_NO = /^(no|nope|cancel|cancelled|stop|nahi|nahin|na|mat karo|rehne do)\.?$/i;
 
 export const VoiceShell: React.FC = () => {
-  const {
-    user, currentView, userPreferences, labs, invoices, advancePayments, accountAdjustments, cases,
-    caseTypes, labContacts, labAddresses, pricingOverrides, qcInspections, caseNotes, caseAttachments,
-    templates, doctorPreferences, allPayments, reconciliationItems, auditEvents, savedVouchers,
-    addLabContact, addLabAddress, addPricingOverride, addCase, applyAdvanceCreditV2, bulkMarkPaid,
-    recordTransactionV2, recordAdvanceDepositV2, setCurrentView, addLab, updateLab, updateCase, addCaseNote, recordQcCase, archiveCase,
-    restoreCase, deleteCasePermanently, saveAsTemplate,
-    deleteCaseNote, deleteCaseAttachment, deleteLab, deleteLabContact, deleteLabAddress,
-    deletePricingOverride, setDoctorPreferredLab, addCaseType, updateCaseType, deleteCaseType,
-    recordAccountAdjustment, deleteAccountAdjustment, deletePaymentV2, updatePaymentAmountV2,
-    deleteInvoice, issueCreditNoteV2, reconcileItemV2, flagReconciliationExceptionV2,
-    saveVoucherToSystem, deleteSavedVoucher,
-  } = useApp();
+  const { user } = useAppAuth();
+  const { userPreferences, labs, invoices, advancePayments, accountAdjustments, cases, caseTypes, labContacts, labAddresses, pricingOverrides, qcInspections, caseNotes, caseAttachments, templates, doctorPreferences, allPayments, reconciliationItems, auditEvents, savedVouchers } = useAppData();
+  const { addLabContact, addLabAddress, addPricingOverride, addCase, applyAdvanceCreditV2, bulkMarkPaid, recordTransactionV2, recordAdvanceDepositV2, addLab, updateLab, updateCase, addCaseNote, recordQcCase, archiveCase, restoreCase, deleteCasePermanently, saveAsTemplate, deleteCaseNote, deleteCaseAttachment, deleteLab, deleteLabContact, deleteLabAddress, deletePricingOverride, setDoctorPreferredLab, addCaseType, updateCaseType, deleteCaseType, recordAccountAdjustment, deleteAccountAdjustment, deletePaymentV2, updatePaymentAmountV2, deleteInvoice, issueCreditNoteV2, reconcileItemV2, flagReconciliationExceptionV2, saveVoucherToSystem, deleteSavedVoucher } = useAppActions();
+  const { currentView, setCurrentView } = useAppUi();
   const [open, setOpen] = useState(false);
   const [online, setOnline] = useState(true);
   const [expanded, setExpanded] = useState(false);

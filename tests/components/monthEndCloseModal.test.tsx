@@ -17,7 +17,8 @@ const store = vi.hoisted(() => ({
 }));
 const showToast = vi.hoisted(() => ({ fn: vi.fn() }));
 
-vi.mock('../../src/context/AppContext', () => ({
+vi.mock('../../src/context/AppContext', () => {
+  const __app: any = {
   useApp: () => ({
     labs: [{ id: 'lab-1', name: 'Mir Dental', opening_balance: 0, opening_balance_type: 'debit', created_at: '2025-01-01' }],
     invoices: store.invoices,
@@ -29,7 +30,16 @@ vi.mock('../../src/context/AppContext', () => ({
     showToast: showToast.fn,
     setCurrentView: () => {},
   }),
-}));
+};
+  return {
+    ...__app,
+    useAppData: __app.useAppData ?? __app.useApp,
+    useAppAuth: __app.useAppAuth ?? __app.useApp,
+    useAppActions: __app.useAppActions ?? __app.useApp,
+    useAppUi: __app.useAppUi ?? __app.useApp,
+    useAppToast: __app.useAppToast ?? __app.useApp,
+  };
+});
 
 import { MonthEndCloseModal } from '../../src/components/billing/MonthEndCloseModal';
 import { closedMonthFor } from '../../src/services/monthClose';

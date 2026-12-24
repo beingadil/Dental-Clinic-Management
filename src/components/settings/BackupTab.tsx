@@ -3,7 +3,7 @@ import { TransientBanner } from '../common/useTransient';
 import { getTodayStr } from '../../utils/dateUtils';
 import { sha256Hex } from '../../db/crypto';
 import { saveFile } from '../../lib/saveFile';
-import { useApp } from '../../context/AppContext';
+import { useAppAuth, useAppData } from '../../context/AppContext';
 import { canManageSystem, deniedTooltip } from '../../services/permissions';
 import {
   createBackup,
@@ -91,16 +91,8 @@ export const BackupTab: React.FC<{
    (SettingsView) so an unmount cannot leave one running. */
   setBackupMessage: (m: { type: 'success' | 'error'; text: string } | null, durationMs?: number) => void;
 }> = ({ backupMessage, setBackupMessage }) => {
-  const {
-    cases,
-    labs,
-    invoices,
-    caseTypes,
-    savedVouchers,
-    caseNotes,
-    caseAttachments,
-    user,
-  } = useApp();
+  const { user } = useAppAuth();
+  const { cases, labs, invoices, caseTypes, savedVouchers, caseNotes, caseAttachments } = useAppData();
 
   const [backupRuns] = useState<BackupRun[]>(() => getBackupRuns());
 
@@ -1116,7 +1108,7 @@ export const BackupTab: React.FC<{
 
 /** Boot integrity verdict panel — reads the AppContext-computed report. */
 function IntegrityPanel() {
-  const { integrityReport } = useApp();
+  const { integrityReport } = useAppData();
 
   if (!integrityReport) {
     return (

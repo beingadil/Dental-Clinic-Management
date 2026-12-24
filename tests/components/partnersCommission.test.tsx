@@ -90,7 +90,8 @@ const app = vi.hoisted(() => ({
   user: { id: 'u1', name: 'Mateen', role: 'Super Admin' } as any,
 }));
 
-vi.mock('../../src/context/AppContext', () => ({
+vi.mock('../../src/context/AppContext', () => {
+  const __app: any = {
   useApp: () => ({
     labs: app.labs,
     invoices: app.invoices,
@@ -98,7 +99,16 @@ vi.mock('../../src/context/AppContext', () => ({
     user: app.user,
     showToast: () => undefined,
   }),
-}));
+};
+  return {
+    ...__app,
+    useAppData: __app.useAppData ?? __app.useApp,
+    useAppAuth: __app.useAppAuth ?? __app.useApp,
+    useAppActions: __app.useAppActions ?? __app.useApp,
+    useAppUi: __app.useAppUi ?? __app.useApp,
+    useAppToast: __app.useAppToast ?? __app.useApp,
+  };
+});
 
 import { buildMonthPeriods } from '../../src/services/commission';
 import { PartnersTab } from '../../src/components/billing/PartnersTab';

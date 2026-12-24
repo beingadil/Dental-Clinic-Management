@@ -11,7 +11,8 @@ import { describe, it, expect, afterEach, vi } from 'vitest';
 import { render, screen, fireEvent, cleanup } from '@testing-library/react';
 import type { Invoice } from '../../src/types';
 
-vi.mock('../../src/context/AppContext', () => ({
+vi.mock('../../src/context/AppContext', () => {
+  const __app: any = {
   useApp: () => ({
     cases: [],
     accountAdjustments: [
@@ -34,7 +35,16 @@ vi.mock('../../src/context/AppContext', () => ({
     advancePayments: [],
     applyAdvanceCreditV2: () => true,
   }),
-}));
+};
+  return {
+    ...__app,
+    useAppData: __app.useAppData ?? __app.useApp,
+    useAppAuth: __app.useAppAuth ?? __app.useApp,
+    useAppActions: __app.useAppActions ?? __app.useApp,
+    useAppUi: __app.useAppUi ?? __app.useApp,
+    useAppToast: __app.useAppToast ?? __app.useApp,
+  };
+});
 
 import { InvoiceDetailDrawer } from '../../src/components/billing/InvoiceDetailDrawer';
 

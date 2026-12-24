@@ -56,7 +56,8 @@ const { CASE, INVOICE } = vi.hoisted(() => {
 // The factory only closes over the name; the value is read at render time.
 let activeCase = CASE;
 
-vi.mock('../../src/context/AppContext', () => ({
+vi.mock('../../src/context/AppContext', () => {
+  const __app: any = {
   useApp: () => ({
     cases: [activeCase],
     accountAdjustments: [],
@@ -64,7 +65,16 @@ vi.mock('../../src/context/AppContext', () => ({
     advancePayments: [],
     applyAdvanceCreditV2: () => true,
   }),
-}));
+};
+  return {
+    ...__app,
+    useAppData: __app.useAppData ?? __app.useApp,
+    useAppAuth: __app.useAppAuth ?? __app.useApp,
+    useAppActions: __app.useAppActions ?? __app.useApp,
+    useAppUi: __app.useAppUi ?? __app.useApp,
+    useAppToast: __app.useAppToast ?? __app.useApp,
+  };
+});
 
 import { InvoiceDetailDrawer } from '../../src/components/billing/InvoiceDetailDrawer';
 import { caseDetailLines } from '../../src/services/ledgerCaseDetail';

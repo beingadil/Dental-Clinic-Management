@@ -22,7 +22,7 @@
  * worth keeping.
  */
 import React, { useMemo, useState } from 'react';
-import { useApp } from '../../context/AppContext';
+import { useAppAuth, useAppData, useAppActions } from '../../context/AppContext';
 import { can, deniedTooltip } from '../../services/permissions';
 import { GlassSelect } from '../common/ui/GlassSelect';
 import {
@@ -51,7 +51,9 @@ interface CaseQcPanelProps {
 type ComposerResult = QcResult | '';
 
 export const CaseQcPanel: React.FC<CaseQcPanelProps> = ({ caseId, caseNumber, locked = false }) => {
-  const { qcInspections, getQcState, recordQcCase, user } = useApp();
+  const { user } = useAppAuth();
+  const { qcInspections, getQcState } = useAppData();
+  const { recordQcCase } = useAppActions();
 
   const state = getQcState(caseId);
 

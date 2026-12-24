@@ -8,6 +8,8 @@ import { generateDek } from '../../src/db/atRest';
 import { AT_REST_MAGIC } from '../../src/db/atRest';
 import {
   attachmentRowsToMirror,
+  attachmentRowsToMirrorMeta,
+  attachmentUrlFor,
   bytesToDataUrl,
   externalizeAttachments,
   getAttachmentBlob,
@@ -55,7 +57,7 @@ beforeEach(async () => {
 
 describe('attachment blob store', () => {
   it('schema 48 adds blob_ref to attachments', () => {
-    expect(Number(engine.scalar('SELECT MAX(version) FROM schema_migrations'))).toBe(48);
+    expect(Number(engine.scalar('SELECT MAX(version) FROM schema_migrations'))).toBeGreaterThanOrEqual(48);
     const cols = engine.all<{ name: string }>('PRAGMA table_info(attachments)').map((c) => c.name);
     expect(cols).toContain('blob_ref');
   });
@@ -104,6 +106,22 @@ describe('attachment blob store', () => {
     expect(after.missing).toBe(1);
     expect(after.map.c1[0].filename).toBe('a1.png');
     expect(after.map.c1[0].file_url).toBe('');
+  });
+
+  it('metadata mirror loads no blob bytes; the URL resolves on demand', async () => {
+    row('a1', 'c1');
+    await externalizeAttachments(engine, { dek: null });
+    const rows = attachmentsRepo.all();
+
+    const map = attachmentRowsToMirrorMeta(rows);
+    expect(map.c1).toHaveLength(1);
+    expect(map.c1[0].filename).toBe('a1.png');
+    expect(map.c1[0].blob_ref).toBe(rows[0].blob_ref);
+    expect(map.c1[0].file_url).toBe(''); // no bytes in React state
+
+    const url = await attachmentUrlFor(rows[0].blob_ref!, 'image/png', { dek: null });
+    expect(url).toBe(dataUrl(FILE_BYTES));
+    expect(await attachmentUrlFor('missing-ref', 'image/png', { dek: null })).toBeNull();
   });
 
   it('keeps legacy inline rows readable when the blob store is absent', async () => {

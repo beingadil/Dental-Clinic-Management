@@ -43,6 +43,10 @@ struct DbLoadResult {
     /// The frontend uses this to show the unlock screen WITHOUT loading the
     /// whole file into the WebView2 JS heap first (a large DB would OOM/crash).
     sealed: bool,
+    /// Size of the database file in bytes. The chunked reader preallocates one
+    /// buffer of this size, so a load keeps ~1x the file in memory instead of
+    /// holding all chunks plus the joined copy (2x).
+    bytes: u64,
 }
 
 #[derive(Serialize)]
@@ -442,12 +446,14 @@ fn db_load(app: AppHandle, state: State<DbState>) -> Result<DbLoadResult, String
         }
     }
 
+    let bytes = fs::metadata(&db_path).map(|m| m.len()).unwrap_or(0);
     *state.path.lock().unwrap() = Some(db_path.clone());
 
     Ok(DbLoadResult {
         path: db_path.to_string_lossy().to_string(),
         existed,
         sealed,
+        bytes,
     })
 }
 
@@ -671,8 +677,11 @@ fn db_save_bytes(state: State<'_, DbState>, request: Request<'_>) -> Result<Save
             .clone()
     };
 
-    let bytes = match request.body() {
-        InvokeBody::Raw(data) => data.clone(),
+    // Borrow the raw body straight from the request instead of cloning the
+    // whole database: a 50 MB DB would otherwise double in memory every save.
+    let decoded: Vec<u8>;
+    let bytes: &[u8] = match request.body() {
+        InvokeBody::Raw(data) => data.as_slice(),
         /* Fallback shape: the webview sent a JSON payload with base64. Kept
            so an older/failed raw path can never lose a save. */
         InvokeBody::Json(value) => {
@@ -680,11 +689,12 @@ fn db_save_bytes(state: State<'_, DbState>, request: Request<'_>) -> Result<Save
                 .get("bytesB64")
                 .and_then(|v| v.as_str())
                 .ok_or_else(|| "db_save_bytes expects raw bytes or { bytesB64 }".to_string())?;
-            base64_decode(b64)?
+            decoded = base64_decode(b64)?;
+            &decoded
         }
         _ => return Err("db_save_bytes expects raw bytes".to_string()),
     };
-    let saved = save_db_bytes_to(&path, &bytes);
+    let saved = save_db_bytes_to(&path, bytes);
     // Remember the outcome: update_apply must not exit the app on top of an
     // unflushed database (flushNow() in the webview swallows this error).
     *state.last_save_ok.lock().unwrap() = Some(saved.is_ok());

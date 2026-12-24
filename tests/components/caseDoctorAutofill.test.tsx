@@ -15,7 +15,8 @@ const clinics = [
   { id: 'lab-2', name: 'Beta Dental', contact_person: 'Bilal Ahmed', doctor_name: 'Bilal Ahmed' },
 ];
 
-vi.mock('../../src/context/AppContext', () => ({
+vi.mock('../../src/context/AppContext', () => {
+  const __app: any = {
   useApp: () => ({
     labs: clinics,
     caseTypes: [{ id: 'ct-1', name: 'Zirconia', base_price: 500 }],
@@ -32,7 +33,16 @@ vi.mock('../../src/context/AppContext', () => ({
     user: { id: 'u1', name: 'Tester', role: 'Super Admin' },
   }),
   useOptionalApp: () => null,
-}));
+};
+  return {
+    ...__app,
+    useAppData: __app.useAppData ?? __app.useApp,
+    useAppAuth: __app.useAppAuth ?? __app.useApp,
+    useAppActions: __app.useAppActions ?? __app.useApp,
+    useAppUi: __app.useAppUi ?? __app.useApp,
+    useAppToast: __app.useAppToast ?? __app.useApp,
+  };
+});
 
 import { CaseDetailModal } from '../../src/components/cases/CaseDetailModal';
 

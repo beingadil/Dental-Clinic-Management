@@ -1,6 +1,6 @@
 import { formatPKR } from '../../services/financeDomain';
 import React, { useState } from 'react';
-import { useApp } from '../../context/AppContext';
+import { useAppData, useAppActions } from '../../context/AppContext';
 import { getTodayStr } from '../../utils/dateUtils';
 import { Plus, Trash2, Tag } from 'lucide-react';
 import { DataTable } from '../common/ui';
@@ -11,7 +11,8 @@ interface LabPricingManagerProps {
 }
 
 export const LabPricingManager: React.FC<LabPricingManagerProps> = ({ labId }) => {
-  const { caseTypes, pricingOverrides, addPricingOverride, deletePricingOverride } = useApp();
+  const { caseTypes, pricingOverrides } = useAppData();
+  const { addPricingOverride, deletePricingOverride } = useAppActions();
   const labOverrides = pricingOverrides.filter((po) => po.lab_id === labId);
 
   const [showAddForm, setShowAddForm] = useState(false);

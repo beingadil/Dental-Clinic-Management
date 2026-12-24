@@ -456,6 +456,83 @@ machine. Timings are logged only.
   whole context. A first migration was reverted because 33 component test files
   mock `useApp()` directly; each needs its test mocks updated in the same change.
 
+## Low-end laptop wave — 2026-12-24
+
+Target: 4 GB RAM, 2nd-gen i5/i3, 1000+ entries/day. Plan in
+`docs/OPTIMIZATION_PLAN.md` §4c. All numbers below are from this VM, not from the
+target laptop; the runnable harness is the same one as above.
+
+### Item 2 — memory copies in save / restore / load
+
+No timing row (the change targets peak memory on the desktop path, which cannot be
+measured in this VM). Changes:
+
+| Where | Change |
+|---|---|
+| `src-tauri/src/lib.rs` `db_save_bytes` | borrows the raw IPC body (`as_slice()`) instead of cloning the whole database; JSON base64 is decoded lazily only for the fallback shape |
+| `src-tauri/src/lib.rs` `db_load` | returns the file size (`bytes`) with the snapshot |
+| `src/db/persistence.ts` | chunked unlock read preallocates one buffer when the size is known (1× peak) instead of holding a chunk array and a joined copy |
+| `src/db/atRest.ts` | IV and ciphertext are `subarray` views, not full `slice` copies |
+| `src/db/persistence.ts` | sealed save drops the plaintext export reference; browser base64 is built only in the localStorage fallback |
+
+Guards: `tests/db/persistenceDesktop.test.ts` (new preallocated chunk-join test),
+`atRest`, `persistenceEncrypted`, `persistenceStaleSave`; `npm run lint` clean.
+The Rust edits are not compiled here (no Rust toolchain in the VM).
+
+### Item 3 — database growth
+
+| Metric | Before | After | Kind | Guard |
+|---|---|---|---|---|
+| `audit_events` rows kept by sync | unbounded (append-only) | newest **10,000** | count | `tests/db/auditRetention.test.ts` |
+| attachment bytes held in React state after boot | every file, base64, loaded + decrypted | metadata only; bytes load per open case | size | `tests/db/attachmentStore.test.ts` |
+| notification cap | newest 500 read/archived | unchanged | count | `tests/db/notificationRetention.test.ts` |
+
+- Migration 049 (`audit_event_retention`) adds `idx_audit_events_timestamp` and
+  replaces the delete trigger with a gated one: DELETE aborts unless the
+  retention pass marker is set for that transaction. UPDATE still always aborts.
+  `auditRepo.clear()` reinstalls the same gated trigger.
+- Retention pass runs after `inc.apply` inside the same transaction: over the cap it
+  deletes rows outside the newest 10,000, records `audit_retention_cutoff`, and removes
+  the marker. The mirror merge skips rows older than the cutoff, so old React rows do
+  not come back on the next save. Boot hydration reads `auditRepo.recent(10_000)`.
+- The fixture's 1,000 attachments were ~40 KB each: boot used to build ~55 MB of base64
+  strings and keep them in `caseAttachments`. `attachmentRowsToMirrorMeta` keeps only
+  row metadata; `attachmentUrlFor` resolves one file when `CaseAttachmentsPanel` opens.
+  `attachmentRowsToMirror` (load all) stays for tests and callers that need it.
+
+### Items 5–7 — render, loading, bundle
+
+- **Item 5 (pagination/virtualization):** already in place from earlier waves
+  (`DataTable` windowing + GeneralLedger `virtualize`, `usePagination` on CaseList and
+  Billing, windowed case queue). The new item-5 work is the attachment change above:
+  the largest table no longer loads its payloads into React state.
+- **Item 6 (split contexts):** all 62 `useApp()` destructures in `src/components` and
+  `src/context` now read narrow slices (`useAppAuth/Data/Actions/Ui/Toast`). `App.tsx`
+  reads only auth + navigation; the DEV fixture handle reads the full surface through
+  `getLatestAppContext()`. `useApp()` remains for compatibility and tests. Test mocks
+  were updated to expose the slice hooks (73 factories + 3 hand-edited mocks).
+- **Item 7 (bundle/startup):** no new split needed: voice and every Reports tab
+  (including Insights/recharts) are already lazy chunks. Production build
+  (`npm run build`, 2026-12-24): entry `index` 287.92 kB (gzip 74.63), shell `App`
+  253.38 kB (gzip 76.60), `charts` 416.92 kB is imported only by `ReportsView` and
+  `InsightsView`; `index.html` references only the entry script. The demo-fixture
+  marker is absent from `dist/assets`. Live browser preview on v2.48.21 created the
+  administrator, signed in, and rendered the dashboard and the case workstation with
+  no application console errors.
+
+### Item 8 — WebView2 window arguments
+
+`src-tauri/tauri.conf.json` adds `additionalBrowserArgs`:
+`--disable-features=msWebOOUI,msPdfOOUI,msSmartScreenProtection --renderer-process-limit=2 --js-flags=--max-old-space-size=512`.
+Not measured in this VM (no WebView2 / desktop run).
+
+### Item 4 — native Rust SQLite with WAL: deferred
+
+Not done. It replaces the whole data layer (sql.js engine, 83 DB test files, migrations,
+incremental sync, encryption, backup/restore) and cannot be compiled here (no Rust
+toolchain). `docs/OPTIMIZATION_PLAN.md` §5 also lists a sql.js rewrite as out of scope for
+optimization. It stays as a separate structural project.
+
 ## History
 
 - **2026-12-23 (attachments off SQLite, v2.48.14):** attachment bytes moved to an

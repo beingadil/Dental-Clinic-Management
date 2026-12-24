@@ -16,7 +16,8 @@ const app = vi.hoisted(() => ({
   logout: vi.fn(),
 }));
 
-vi.mock('../../src/context/AppContext', () => ({
+vi.mock('../../src/context/AppContext', () => {
+  const __app: any = {
   useApp: () => ({
     user: { id: 'u-admin', name: 'Admin', username: 'admin', email: 'admin@lab.local', role: 'Super Admin' },
     users: [
@@ -36,7 +37,16 @@ vi.mock('../../src/context/AppContext', () => ({
     changePassword: app.changePassword,
     logout: app.logout,
   }),
-}));
+};
+  return {
+    ...__app,
+    useAppData: __app.useAppData ?? __app.useApp,
+    useAppAuth: __app.useAppAuth ?? __app.useApp,
+    useAppActions: __app.useAppActions ?? __app.useApp,
+    useAppUi: __app.useAppUi ?? __app.useApp,
+    useAppToast: __app.useAppToast ?? __app.useApp,
+  };
+});
 
 import { UsersTab } from '../../src/components/settings/UsersTab';
 import { AccountTab } from '../../src/components/settings/AccountTab';

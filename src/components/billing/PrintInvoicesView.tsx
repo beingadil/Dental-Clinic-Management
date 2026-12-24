@@ -2,7 +2,7 @@ import { buildStatementAccountPosition } from '../../services/invoiceAccount';
 import { printCurrentDocument } from '../../utils/printDocument';
 
 import React, { useEffect, useMemo, useRef, useState } from 'react';
-import { useApp } from '../../context/AppContext';
+import { useAppData, useAppActions, useAppUi } from '../../context/AppContext';
 import { Invoice } from '../../types';
 import { DatePickerRange, describeQuickRange, todayISO } from '../common/DatePickerRange';
 import { statementFileName } from '../../utils/printFileName';
@@ -73,17 +73,9 @@ const dateOf = (inv: Invoice) => invoiceEntryDate(inv);
  * place, writing straight through to the stored lists Settings → Print owns.
  */
 export const PrintInvoicesView: React.FC = () => {
-  const {
-    labs,
-    invoices,
-    cases,
-    brandingSettings,
-    saveVoucherToSystem,
-    advancePayments,
-    accountAdjustments,
-    setCurrentView,
-    updateBrandingSettings,
-  } = useApp();
+  const { labs, invoices, cases, brandingSettings, advancePayments, accountAdjustments } = useAppData();
+  const { saveVoucherToSystem, updateBrandingSettings } = useAppActions();
+  const { setCurrentView } = useAppUi();
 
   const [labId, setLabId] = useState<string>(labs[0]?.id || '');
   // Default the period to today, matching every other billing tab; the range

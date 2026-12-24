@@ -1,5 +1,5 @@
 import React, { Suspense, lazy, useState } from 'react';
-import { AppProvider, useApp } from './context/AppContext';
+import { AppProvider, getLatestAppContext, useAppAuth, useAppUi } from './context/AppContext';
 import { Header } from './components/common/Header';
 import { AutoUpdatePanel } from './components/common/AutoUpdatePanel';
 import { SaveFailureBanner } from './components/common/SaveFailureBanner';
@@ -59,28 +59,21 @@ const ExpensesView = lazy(() =>
 );
 
 const MainAppContent: React.FC = () => {
-  // The whole context object is kept (not just the fields the shell needs)
-  // because the dev fixture handle below has to call the SAME setters the UI
-  // calls. A ref is used rather than a dependency so the handle survives every
-  // re-render and always sees the current state — `addCase` numbers cases from
-  // the render closure it was created in, so a stale handle books duplicates.
-  const app = useApp();
+  // Two narrow slices: a toast, a case edit or a search keystroke no longer
+  // re-renders the whole shell. The dev fixture handle below reads the full
+  // surface through getLatestAppContext(), which always sees the latest render
+  // (a stale handle would book duplicate case numbers).
+  const { user, signingIn, atRestMigration, acknowledgeAtRestMigration } = useAppAuth();
   const {
-    user,
-    signingIn,
     currentView,
     selectedCaseForModal,
     setSelectedCaseForModal,
-    atRestMigration,
-    acknowledgeAtRestMigration,
     setCurrentView,
-  } = app;
+  } = useAppUi();
   // Analytics & Reports is a nav GROUP of two views; the rail (and the role
   // login redirect) hands over a view id, this resolves which surface it is.
   const reportsTab = reportsTabForView(currentView);
   const [isNewCaseModalOpen, setIsNewCaseModalOpen] = useState(false);
-  const appRef = React.useRef(app);
-  appRef.current = app;
 
   /**
    * Module locks are opened per visit, not per session. The gate components
@@ -118,7 +111,7 @@ const MainAppContent: React.FC = () => {
     if (import.meta.env.DEV) {
       let uninstall: (() => void) | undefined;
       void import('./dev/demoFixtures').then((m) => {
-        uninstall = m.installDemoFixtures(() => appRef.current);
+        uninstall = m.installDemoFixtures(() => getLatestAppContext()!);
       });
       return () => uninstall?.();
     }

@@ -2417,6 +2417,21 @@ export const AUDIT_APPEND_ONLY_TRIGGERS: string[] = [
   `CREATE TRIGGER IF NOT EXISTS trg_audit_events_no_delete BEFORE DELETE ON audit_events BEGIN SELECT RAISE(ABORT, 'audit_events is append-only'); END`,
 ];
 
+/**
+ * The append-only guard as it stands after migration 049: an UPDATE always
+ * aborts, and a DELETE aborts unless the retention pass has set the
+ * `audit_retention_pass` marker for this one transaction. The factory reset
+ * reinstalls THIS delete trigger (repos.ts) so the retention pass keeps
+ * working after a reset. Migration 044 keeps the original string above; its
+ * hash is pinned.
+ */
+export const AUDIT_RETENTION_PASS_KEY = 'audit_retention_pass';
+export const AUDIT_RETENTION_CUTOFF_KEY = 'audit_retention_cutoff';
+export const AUDIT_APPEND_ONLY_DELETE_TRIGGER =
+  `CREATE TRIGGER IF NOT EXISTS trg_audit_events_no_delete BEFORE DELETE ON audit_events ` +
+  `WHEN NOT EXISTS (SELECT 1 FROM app_meta WHERE key = '${AUDIT_RETENTION_PASS_KEY}' AND value = '1') ` +
+  `BEGIN SELECT RAISE(ABORT, 'audit_events is append-only'); END`;
+
 /** 043 - the audit trail can be appended to and read, never rewritten. */
 export const MIGRATION_044_AUDIT_APPEND_ONLY: Migration = {
   version: 44,
@@ -2505,6 +2520,19 @@ export const MIGRATION_048_ATTACHMENT_BLOB_REF: Migration = {
   ],
 };
 
+/** 049 - bound the audit trail. The delete guard opens only during the sync
+   retention pass; the timestamp index makes the oldest-row prune cheap. */
+export const MIGRATION_049_AUDIT_EVENT_RETENTION: Migration = {
+  version: 49,
+  name: 'audit_event_retention',
+  statements: [
+    `DROP TRIGGER IF EXISTS trg_audit_events_no_delete`,
+    AUDIT_APPEND_ONLY_DELETE_TRIGGER,
+    `CREATE INDEX IF NOT EXISTS idx_audit_events_timestamp ON audit_events(timestamp)`,
+    `INSERT OR REPLACE INTO app_meta (key, value) VALUES ('schema_version', '49')`,
+  ],
+};
+
 export const MIGRATIONS: Migration[] = [  MIGRATION_001_INITIAL_SCHEMA,
   MIGRATION_002_PRAGMAS_AND_FTS,
   MIGRATION_003_DEMO_FIXTURES,
@@ -2553,6 +2581,7 @@ export const MIGRATIONS: Migration[] = [  MIGRATION_001_INITIAL_SCHEMA,
   MIGRATION_046_DROP_SYNC_TRIGGERS,
   MIGRATION_047_CLEAN_ORPHAN_JOURNALS,
   MIGRATION_048_ATTACHMENT_BLOB_REF,
+  MIGRATION_049_AUDIT_EVENT_RETENTION,
 ];
 
 /**

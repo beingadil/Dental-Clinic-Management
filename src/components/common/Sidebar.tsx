@@ -28,7 +28,7 @@
  */
 import React, { useState, useMemo, useRef } from 'react';
 import '../../theme/rail.css';
-import { useApp, navActionFor } from '../../context/AppContext';
+import { useAppAuth, useAppData, useAppUi, navActionFor } from '../../context/AppContext';
 import { useMediaQuery } from './useMediaQuery';
 import { useDialogBehavior } from './ui/useDialogBehavior';
 import { can, deniedTooltip } from '../../services/permissions';
@@ -61,8 +61,9 @@ import {
  */
 
 export const Sidebar: React.FC = () => {
-  const { currentView, setCurrentView, sidebarOpen, setSidebarOpen, unreadCount, overdueCount, invoices, brandingSettings, user } =
-    useApp();
+  const { user } = useAppAuth();
+  const { unreadCount, overdueCount, invoices, brandingSettings } = useAppData();
+  const { currentView, setCurrentView, sidebarOpen, setSidebarOpen } = useAppUi();
 
   const [isCollapsed, setIsCollapsed] = useState(false);
   const [expanded, setExpanded] = useState<Record<string, boolean>>({});

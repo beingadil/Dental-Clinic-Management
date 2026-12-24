@@ -17,7 +17,7 @@
  */
 
 import React, { useEffect, useState } from 'react';
-import { useApp } from '../../context/AppContext';
+import { useAppAuth } from '../../context/AppContext';
 import { canManageSystem } from '../../services/permissions';
 import {
   ArrowUpCircle,
@@ -46,7 +46,7 @@ function formatBytes(n: number): string {
 }
 
 export function UpdatePill() {
-  const { user } = useApp();
+  const { user } = useAppAuth();
   const [phase, setPhase] = useState<AutoUpdatePhase>({ state: 'idle' });
   const [dismissed, setDismissed] = useState(false);
 

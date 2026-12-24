@@ -11,7 +11,8 @@ import { render, screen, fireEvent, cleanup, act } from '@testing-library/react'
 
 const COUNT = 55;
 
-vi.mock('../../src/context/AppContext', () => ({
+vi.mock('../../src/context/AppContext', () => {
+  const __app: any = {
   useApp: () => ({
     labs: [{ id: 'lab-1', name: 'Bajwa Dental' }],
     invoices: Array.from({ length: COUNT }, (_, i) => {
@@ -47,7 +48,16 @@ vi.mock('../../src/context/AppContext', () => ({
     cases: [],
     user: { id: 'u-1', name: 'Mateen', role: 'Super Admin', isSuperAdmin: true },
   }),
-}));
+};
+  return {
+    ...__app,
+    useAppData: __app.useAppData ?? __app.useApp,
+    useAppAuth: __app.useAppAuth ?? __app.useApp,
+    useAppActions: __app.useAppActions ?? __app.useApp,
+    useAppUi: __app.useAppUi ?? __app.useApp,
+    useAppToast: __app.useAppToast ?? __app.useApp,
+  };
+});
 
 import { ClinicPaymentsView } from '../../src/components/reports/ClinicPaymentsView';
 

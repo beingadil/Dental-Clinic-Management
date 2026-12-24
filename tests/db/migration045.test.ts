@@ -88,7 +88,8 @@ describe('migration 045 — sync bookkeeping is bounded', () => {
     const e = await v44Engine();
     e.migrate();
     const row = e.get<{ value: string }>("SELECT value FROM app_meta WHERE key = 'schema_version'");
-    expect(row?.value).toBe('48');
+    // The chain ran to the latest migration, so the stamp is the latest version.
+    expect(row?.value).toBe(String(MIGRATIONS[MIGRATIONS.length - 1].version));
   });
 });
 

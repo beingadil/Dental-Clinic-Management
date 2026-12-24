@@ -1,5 +1,5 @@
 import React, { useState } from 'react';
-import { useApp } from '../../context/AppContext';
+import { useAppAuth, useAppData, useAppActions } from '../../context/AppContext';
 import { GlassSelect } from '../common/ui/GlassSelect';
 import { auditRepo } from '../../db/repos';
 import { Sliders, Lock, LockOpen, Save, Trash2, Play, RotateCcw, Sun, Moon, Monitor } from 'lucide-react';
@@ -73,7 +73,9 @@ const Field: React.FC<{ label: string; hint?: string; children: React.ReactNode 
  * disabled), anything else = unlocked for arranging.
  */
 const DashboardLayoutSection: React.FC = () => {
-  const { user, userPreferences, updateUserPreferences } = useApp();
+  const { user } = useAppAuth();
+  const { userPreferences } = useAppData();
+  const { updateUserPreferences } = useAppActions();
   const userId = user?.id;
   const layout = useDashboardLayout(userId, PANEL_KEYS);
   // The lock is a UserPreferences field and lives in context state. It used to
@@ -230,7 +232,8 @@ const DashboardLayoutSection: React.FC = () => {
 };
 
 export const PreferencesTab: React.FC = () => {
-  const { userPreferences, updateUserPreferences } = useApp();
+  const { userPreferences } = useAppData();
+  const { updateUserPreferences } = useAppActions();
   const themeMode: ThemeMode = isThemeMode(userPreferences?.theme_mode) ? userPreferences.theme_mode : 'system';
 
   return (

@@ -1,6 +1,6 @@
 import { useTransientFlag } from '../common/useTransient';
 import React, { useState, useRef } from 'react';
-import { useApp } from '../../context/AppContext';
+import { useAppData, useAppActions } from '../../context/AppContext';
 import { validateFile } from '../../services/fileValidation';
 import { BRAND_SWATCHES, resolveBrandSwatch, applyBrandColor } from '../../services/brandingTheme';
 import { PreviewFrame, SaveBar } from '../common/ui';
@@ -13,7 +13,8 @@ import {
 
 /** TAB: BRANDING & IDENTITY — extracted verbatim from SettingsView (P3 split). */
 export const BrandingTab: React.FC = () => {
-  const { brandingSettings, updateBrandingSettings } = useApp();
+  const { brandingSettings } = useAppData();
+  const { updateBrandingSettings } = useAppActions();
 
   const [brandingForm, setBrandingForm] = useState(brandingSettings);
   const [saveSuccess, flashSaveSuccess] = useTransientFlag(3000);

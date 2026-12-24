@@ -1,6 +1,6 @@
 import React, { useEffect, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
-import { useApp } from '../../context/AppContext';
+import { useAppAuth } from '../../context/AppContext';
 import { verifyPassword } from '../../db/crypto';
 import { usersRepo, auditRepo } from '../../db/repos';
 import { backoffStore, backoffWaitMs, recordAttempt } from '../../context/hooks/loginBackoff';
@@ -68,7 +68,7 @@ const unlockBackoff = backoffStore();
  * audited; the overlay cannot be dismissed without the password.
  */
 export const LockScreen: React.FC = () => {
-  const { user } = useApp();
+  const { user } = useAppAuth();
   const [locked, setLocked] = useState<boolean>(() => readLockFlag());
   const [password, setPassword] = useState('');
   const [error, setError] = useState<string | null>(null);

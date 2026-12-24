@@ -29,7 +29,8 @@ const BASE = {
   advance_balance: 5000,
 };
 
-vi.mock('../../src/context/AppContext', () => ({
+vi.mock('../../src/context/AppContext', () => {
+  const __app: any = {
   useApp: () => {
     const ctx: Record<string, unknown> = {
       labs: [{ id: 'lab-1', name: 'Al-Noor Clinic', contact_person: 'Dr. Aslam' }],
@@ -50,7 +51,16 @@ vi.mock('../../src/context/AppContext', () => ({
     if (advances) ctx.advancePayments = advances;
     return ctx;
   },
-}));
+};
+  return {
+    ...__app,
+    useAppData: __app.useAppData ?? __app.useApp,
+    useAppAuth: __app.useAppAuth ?? __app.useApp,
+    useAppActions: __app.useAppActions ?? __app.useApp,
+    useAppUi: __app.useAppUi ?? __app.useApp,
+    useAppToast: __app.useAppToast ?? __app.useApp,
+  };
+});
 
 import { ClinicStatementModal } from '../../src/components/billing/ClinicStatementModal';
 

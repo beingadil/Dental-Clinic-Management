@@ -1,7 +1,7 @@
 import { formatPKR, roundMoney } from '../../services/financeDomain';
 import React, { useState, useEffect, useRef, useMemo, useCallback } from 'react';
 import { useTransientMessage } from '../common/useTransient';
-import { useApp } from '../../context/AppContext';
+import { useAppAuth, useAppData, useAppActions } from '../../context/AppContext';
 import { can, canPost } from '../../services/permissions';
 import { DentalCase, CaseStatus, PriorityLevel, ToothDetail, CaseAttachment } from '../../types';
 import Odontogram, { type OdontogramData } from './Odontogram';
@@ -151,24 +151,9 @@ export const CaseDetailModal: React.FC<CaseDetailModalProps> = ({
   initialShade,
   onClose,
 }) => {
-  const {
-    labs,
-    caseTypes,
-    pricingOverrides,
-    cases,
-    invoices,
-    addCase,
-    updateCase,
-    deleteCase,
-    saveAsTemplate,
-    getDoctorPreferredLab,
-    setDoctorPreferredLab,
-    caseAttachments,
-    addCaseAttachment,
-    deleteCaseAttachment,
-    user,
-    userPreferences
-  } = useApp();
+  const { user } = useAppAuth();
+  const { labs, caseTypes, pricingOverrides, cases, invoices, getDoctorPreferredLab, caseAttachments, userPreferences } = useAppData();
+  const { addCase, updateCase, deleteCase, saveAsTemplate, setDoctorPreferredLab, addCaseAttachment, deleteCaseAttachment } = useAppActions();
 
   /* The `normal`-priority turnaround fallback from Settings → Preferences. That
    * preference is a real control with real input, and for years nothing read

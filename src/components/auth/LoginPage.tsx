@@ -1,5 +1,5 @@
 import React, { useState, useEffect } from 'react';
-import { useApp } from '../../context/AppContext';
+import { useAppAuth, useAppData, useAppActions, useAppToast } from '../../context/AppContext';
 import { isThemeMode, resolveTheme, type ThemeMode } from '../../theme/theme';
 import {
   Lock,
@@ -14,15 +14,10 @@ import {
 } from 'lucide-react';
 
 export const LoginPage: React.FC = () => {
-  const {
-    login,
-    brandingSettings,
-    showToast,
-    users,
-    createInitialAdmin,
-    userPreferences,
-    updateUserPreferences,
-  } = useApp();
+  const { users } = useAppAuth();
+  const { brandingSettings, userPreferences } = useAppData();
+  const { login, createInitialAdmin, updateUserPreferences } = useAppActions();
+  const { showToast } = useAppToast();
 
   const [usernameOrEmail, setUsernameOrEmail] = useState('');
   const [password, setPassword] = useState('');

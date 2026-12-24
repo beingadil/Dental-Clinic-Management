@@ -13,7 +13,7 @@ import { DocumentKind, PRINT_SECTIONS, DEFAULT_ENABLED } from '../print/printRen
 import { PrintSectionPicker } from '../common/PrintSectionPicker';
 import { PreviewFrame } from '../common/ui';
 import { GlassSelect } from '../common/ui/GlassSelect';
-import { useApp } from '../../context/AppContext';
+import { useAppData } from '../../context/AppContext';
 import {
   CheckCircle2,
   Printer,
@@ -26,7 +26,7 @@ const PAPER_ASPECT: Record<PrintSettings['paper'], string> = { a4: '210 / 297', 
 
 /** TAB: PRINT & DOCUMENTS — extracted verbatim from SettingsView (P3 split). */
 export const PrintTab: React.FC = () => {
-  const { brandingSettings } = useApp();
+  const { brandingSettings } = useAppData();
   const [printSettingsForm, setPrintSettingsForm] = useState<PrintSettings>(() => loadPrintSettings());
   const [printSaved, flashPrintSaved] = useTransientFlag(3000);
 

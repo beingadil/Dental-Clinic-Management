@@ -402,3 +402,31 @@ export async function attachmentRowsToMirror(
   }
   return { map, missing };
 }
+
+/**
+ * Metadata-only mirror: rows load without touching the blob store. Inline
+ * rows keep their `data_url`; external rows keep an empty `file_url`.
+ *
+ * The attachment store is the largest part of the database, so boot must not
+ * turn every file into a base64 data URL inside React state. The attachments
+ * panel resolves the bytes for the case that is open instead.
+ */
+export function attachmentRowsToMirrorMeta(rows: AttachmentRow[]): Record<string, CaseAttachment[]> {
+  const map: Record<string, CaseAttachment[]> = {};
+  for (const r of rows) {
+    (map[r.entity_id] ||= []).push(attachmentRowToCaseAttachment(r, r.data_url || ''));
+  }
+  return map;
+}
+
+/** Load and decrypt one external attachment as a data URL (null when missing). */
+export async function attachmentUrlFor(
+  blobRef: string,
+  mimeType: string,
+  opts: { dek?: CryptoKey | null } = {},
+): Promise<string | null> {
+  if (!blobRef) return null;
+  const dek = opts.dek === undefined ? attachmentSealDek() : opts.dek;
+  const bytes = await getAttachmentBlob(blobRef, dek);
+  return bytes ? bytesToDataUrl(bytes, mimeType || 'application/octet-stream') : null;
+}

@@ -24,9 +24,15 @@ const shell = vi.hoisted(() => ({
 
 vi.mock('../../src/context/AppContext', async (importOriginal) => {
   const actual = await importOriginal<typeof import('../../src/context/AppContext')>();
+  const value = { setCurrentView: shell.setCurrentView, user: shell.user };
   return {
     ...actual,
-    useApp: () => ({ setCurrentView: shell.setCurrentView, user: shell.user }),
+    useApp: () => value,
+    useAppData: () => value,
+    useAppAuth: () => value,
+    useAppActions: () => value,
+    useAppUi: () => value,
+    useAppToast: () => value,
   };
 });
 

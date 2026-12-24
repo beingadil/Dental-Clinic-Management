@@ -1,5 +1,5 @@
 import React, { useState, useMemo, useEffect, useCallback, Suspense, lazy } from 'react';
-import { useApp } from '../../context/AppContext';
+import { useAppAuth } from '../../context/AppContext';
 import { useTransientMessage, TransientBanner } from '../common/useTransient';
 import { initBackupScheduler } from '../../services/backupScheduler';
 import { getDatabase } from '../../db';
@@ -60,7 +60,7 @@ const UpdatesTab = lazy(() =>
 /** Settings container (P3 split): header, tabs, shared backupMessage +
     liveTableStats; each tab lives in its own file. */
 export const SettingsView: React.FC = () => {
-  const { user } = useApp();
+  const { user } = useAppAuth();
   // F2: tab visibility now FOLLOWS the permission matrix. canManageSystem is
   // the single owner of "may this role touch this area"; every guarded tab
   // re-checks at its action sites too (hiding is not enforcement). The old
