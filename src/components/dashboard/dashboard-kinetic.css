@@ -859,6 +859,28 @@
   .dk-stage-track > span { transform: scaleX(1); }
 }
 
+/* =========================================================================
+   Desktop interaction performance: neutralise dashboard kinetic motion.
+   The global neutraliser in index.css can be hoisted above @import'd
+   dashboard layers by the CSS processor, so these rules repeat with
+   !important directly in this file to guarantee they win.
+   ========================================================================= */
+@media screen {
+  *,
+  *::before,
+  *::after {
+    animation: none !important;
+    transition: none !important;
+    filter: none !important;
+  }
+  html *,
+  html *::before,
+  html *::after {
+    backdrop-filter: none !important;
+    -webkit-backdrop-filter: none !important;
+  }
+}
+
 @media print {
   .dk-hero-grid {
     display: none !important;

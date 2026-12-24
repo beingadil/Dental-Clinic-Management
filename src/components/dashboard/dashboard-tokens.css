@@ -697,3 +697,24 @@
   padding-left: 0;
   padding-right: 0;
 }
+
+/* =========================================================================
+   Desktop interaction performance: neutralise dashboard token motion and blur.
+   Repeated here with !important so it cannot be overridden by CSS layer
+   ordering or @import hoisting.
+   ========================================================================= */
+@media screen {
+  *,
+  *::before,
+  *::after {
+    animation: none !important;
+    transition: none !important;
+    filter: none !important;
+  }
+  html *,
+  html *::before,
+  html *::after {
+    backdrop-filter: none !important;
+    -webkit-backdrop-filter: none !important;
+  }
+}
