@@ -63,6 +63,7 @@ const HeaderInner: React.FC = () => {
   const searchInputRef = useRef<HTMLInputElement>(null);
   const notifContainerRef = useRef<HTMLDivElement>(null);
   const userMenuContainerRef = useRef<HTMLDivElement>(null);
+  const searchDebounceRef = useRef<ReturnType<typeof setTimeout> | null>(null);
 
   const getUserInitials = (name?: string) => {
     if (!name) return '?';
@@ -214,7 +215,10 @@ const HeaderInner: React.FC = () => {
     document.addEventListener('mousedown', handleClickOutside);
     // The listener stays until unmount: removing it here made the
     // outside-click close (search results, notifications, user menu) dead.
-    return () => document.removeEventListener('mousedown', handleClickOutside);
+    return () => {
+      document.removeEventListener('mousedown', handleClickOutside);
+      if (searchDebounceRef.current) clearTimeout(searchDebounceRef.current);
+    };
   }, []);
 
   const handleOpenCase = (c: DentalCase) => {
@@ -299,8 +303,12 @@ const HeaderInner: React.FC = () => {
             value={searchTerm}
             onFocus={() => setShowGlobalResults(true)}
             onChange={(e) => {
-              setSearchTerm(e.target.value);
+              const value = e.target.value;
               setShowGlobalResults(true);
+              if (searchDebounceRef.current) clearTimeout(searchDebounceRef.current);
+              searchDebounceRef.current = setTimeout(() => {
+                setSearchTerm(value);
+              }, 150);
             }}
             onKeyDown={handleSearchKeyDown}
             aria-label="Search cases, clinics and invoices"
