@@ -1,7 +1,14 @@
 import { describe, it, expect } from 'vitest';
-import { readFileSync } from 'node:fs';
+import { readFileSync, readdirSync, statSync } from 'node:fs';
+import { join } from 'node:path';
 
 const read = (path: string) => readFileSync(new URL(`../../${path}`, import.meta.url), 'utf8');
+
+const tsxFiles = (dir: string): string[] =>
+  readdirSync(dir).flatMap((name) => {
+    const full = join(dir, name);
+    return statSync(full).isDirectory() ? tsxFiles(full) : name.endsWith('.tsx') ? [full] : [];
+  });
 
 /**
  * Desktop performance contract: no deferred view chunks (each sidebar click
@@ -9,18 +16,22 @@ const read = (path: string) => readFileSync(new URL(`../../${path}`, import.meta
  * backdrop-filter blurs (WebView2 software compositing drops frames on hover).
  */
 describe('no lazy screens or lazy animations', () => {
-  it('does not lazy-load the app shell or views', () => {
+  it('does not lazy-load the app shell or any view/tab/modal anywhere in src', () => {
     const main = read('src/main.tsx');
-    const app = read('src/App.tsx');
     expect(main).not.toMatch(/\blazy\(/);
     expect(main).not.toMatch(/<Suspense\b/);
     expect(main).toMatch(/^import App from '\.\/App'/m);
-    expect(app).not.toMatch(/\blazy\(/);
-    expect(app).not.toMatch(/<Suspense\b/);
-    expect(app).not.toContain('ViewLoadingFallback');
-    const settings = read('src/components/settings/SettingsView.tsx');
-    expect(settings).not.toMatch(/\blazy\(/);
-    expect(settings).not.toMatch(/<Suspense\b/);
+    expect(read('src/App.tsx')).toMatch(/^import \{ DashboardView \} from /m);
+
+    // Sweeps App.tsx, SettingsView.tsx, ReportsView.tsx and every other screen.
+    for (const file of tsxFiles('src')) {
+      const src = readFileSync(file, 'utf8');
+      expect(src, file).not.toMatch(/\blazy\(/);
+      expect(src, file).not.toMatch(/<Suspense\b/);
+      if (!file.endsWith('ViewFallbacks.tsx')) {
+        expect(src, file).not.toContain('ViewLoadingFallback');
+      }
+    }
   });
 
   it('globally disables animation, transition and blur effects', () => {

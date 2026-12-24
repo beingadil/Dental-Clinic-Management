@@ -1,36 +1,19 @@
-import React, { Suspense, lazy, useState } from 'react';
+import React, { useState } from 'react';
 import { useAppData } from '../../context/AppContext';
 import { Invoice } from '../../types';
 import { PageHeader } from '../common/ui';
-import { ViewLoadingFallback } from '../common/ViewFallbacks';
 import { REPORTS_TABS, labelOf, type ReportsTab } from '../common/financeTabs';
-
-// Each reports tab is its own chunk. Opening the ledger no longer downloads
-// every other tab (and the charts, and the statement printers) first.
-const GeneralLedgerView = lazy(() =>
-  import('../billing/GeneralLedgerView').then((m) => ({ default: m.GeneralLedgerView })),
-);
-const InsightsView = lazy(() =>
-  import('../insights/InsightsView').then((m) => ({ default: m.InsightsView })),
-);
-const BillingReportsView = lazy(() =>
-  import('../billing/BillingReportsView').then((m) => ({ default: m.BillingReportsView })),
-);
-const ClinicPaymentsView = lazy(() =>
-  import('./ClinicPaymentsView').then((m) => ({ default: m.ClinicPaymentsView })),
-);
-const PartnersCommissionView = lazy(() =>
-  import('../partners/PartnersCommissionView').then((m) => ({ default: m.PartnersCommissionView })),
-);
-const JournalEntryModal = lazy(() =>
-  import('../billing/JournalEntryModal').then((m) => ({ default: m.JournalEntryModal })),
-);
-const InvoiceStatementModal = lazy(() =>
-  import('../billing/InvoiceStatementModal').then((m) => ({ default: m.InvoiceStatementModal })),
-);
-const CaseJobSlipModal = lazy(() =>
-  import('../cases/CaseJobSlipModal').then((m) => ({ default: m.CaseJobSlipModal })),
-);
+/* Static reports tabs and modals: on a local desktop app a lazy chunk only
+   adds a visible stall on each tab switch (measured ~516 ms with two chunk
+   fetches) with no network latency to hide. */
+import { GeneralLedgerView } from '../billing/GeneralLedgerView';
+import { InsightsView } from '../insights/InsightsView';
+import { BillingReportsView } from '../billing/BillingReportsView';
+import { ClinicPaymentsView } from './ClinicPaymentsView';
+import { PartnersCommissionView } from '../partners/PartnersCommissionView';
+import { JournalEntryModal } from '../billing/JournalEntryModal';
+import { InvoiceStatementModal } from '../billing/InvoiceStatementModal';
+import { CaseJobSlipModal } from '../cases/CaseJobSlipModal';
 
 export interface ReportsViewProps {
   /**
@@ -77,19 +60,18 @@ export const ReportsView: React.FC<ReportsViewProps> = ({ activeTab }) => {
         />
       )}
 
-      <Suspense fallback={<ViewLoadingFallback />}>
-        {activeTab === 'general_ledger' && (
-          <GeneralLedgerView />
-        )}
+      {activeTab === 'general_ledger' && (
+        <GeneralLedgerView />
+      )}
 
-        {activeTab === 'insights' && <InsightsView />}
+      {activeTab === 'insights' && <InsightsView />}
 
-        {activeTab === 'payments' && <ClinicPaymentsView />}
+      {activeTab === 'payments' && <ClinicPaymentsView />}
 
-        {activeTab === 'partner_commission' && <PartnersCommissionView />}
+      {activeTab === 'partner_commission' && <PartnersCommissionView />}
 
-        {activeTab === 'statements' && (
-          <BillingReportsView
+      {activeTab === 'statements' && (
+        <BillingReportsView
             onPrintInvoice={(inv) => setPrintInvoice(inv)}
             onViewCaseSlip={(caseItem) => setViewSlipCase(caseItem)}
             /* `journalRefId` was initialised to null and rendered into a modal
@@ -100,16 +82,14 @@ export const ReportsView: React.FC<ReportsViewProps> = ({ activeTab }) => {
                where an auditor wants to trace one to its journal lines, so this
                is wired rather than deleted. */
             onOpenJournalModal={(refId) => setJournalRefId(refId)}
-          />
-        )}
-      </Suspense>
+        />
+      )}
 
 
 
 
       {/* Double-Entry Journal Entry Inspector Modal */}
-      <Suspense fallback={null}>
-        <JournalEntryModal
+      <JournalEntryModal
           isOpen={!!journalRefId}
           onClose={() => setJournalRefId(null)}
           referenceId={journalRefId || ''}
@@ -130,10 +110,9 @@ export const ReportsView: React.FC<ReportsViewProps> = ({ activeTab }) => {
         )}
 
         {/* Case Job Slip Modal */}
-        {viewSlipCase && (
-          <CaseJobSlipModal caseData={viewSlipCase} onClose={() => setViewSlipCase(null)} />
-        )}
-      </Suspense>
+      {viewSlipCase && (
+        <CaseJobSlipModal caseData={viewSlipCase} onClose={() => setViewSlipCase(null)} />
+      )}
     </div>
   );
 };
