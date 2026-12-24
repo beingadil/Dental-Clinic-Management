@@ -265,11 +265,11 @@ export const VoiceShell: React.FC = () => {
             }
           }
           if (session === vadSession.current && vadRef.current) {
-            vadRef.current.timer = window.setTimeout(poll, 300);
+            vadRef.current.timer = window.setTimeout(poll, 500);
           }
         };
 
-        const timer = window.setTimeout(poll, 300);
+        const timer = window.setTimeout(poll, 500);
         vadRef.current = { stream, ctx, timer };
         void ctx.resume();
       } catch (err) {
