@@ -1,3 +1,9 @@
+## [2.48.23] - 2026-12-25
+
+### Changed
+- **perf(desktop): eliminate lazy screens and cursor-hover animation jank**: the App shell, all views, VoiceLayer and all 11 Settings tabs are now static imports (no lazy JS chunks); a global CSS neutraliser disables animation/transition/filter/backdrop-filter effects that repaint on cursor hover; Settings' per-table COUNT(*) sweep is deferred to idle. Opening Settings went from ~487ms with two lazy chunks to ~87ms with zero chunks.
+
+
 ## [2.48.22] - 2026-12-24
 
 ### Changed
