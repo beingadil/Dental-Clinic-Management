@@ -7,7 +7,7 @@ export type VoiceOrbState = 'idle' | 'listening' | 'thinking' | 'locked' | 'alwa
  * Speaking/listening orb for the assistant. Inline keyframes so the shell stays
  * self-contained (Tailwind has no slow-spin keyframe wired for custom widths).
  */
-export const VoiceOrb: React.FC<{ state: VoiceOrbState; locked?: boolean; onClick: () => void }> = ({ state, locked, onClick }) => {
+export const VoiceOrb = React.memo(function VoiceOrb({ state, locked, onClick }: { state: VoiceOrbState; locked?: boolean; onClick: () => void }) {
   const palette =
     state === 'always_on'
       ? ['#22c55e', '#34d399', '#bbf7d0']
@@ -54,4 +54,4 @@ export const VoiceOrb: React.FC<{ state: VoiceOrbState; locked?: boolean; onClic
       )}
     </button>
   );
-};
+});

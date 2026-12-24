@@ -1,4 +1,4 @@
-import React, { useEffect, useMemo, useRef, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { VoiceOrb, type VoiceOrbState } from './VoiceOrb';
 import { VoiceStudio, type VoiceTurn } from './VoiceStudio';
 import { VOICE_TOOLS, type VoiceToolContext } from '../../services/voiceRegistry';
@@ -311,14 +311,14 @@ const VoiceShellInner: React.FC = () => {
     ].slice(0, 24));
   };
   const dropPendingTurns = () => setTurns((prev) => prev.filter((t) => !t.pending));
-  const toggle = () => {
+  const toggle = useCallback(() => {
     if (locked || sessionLocked) {
       setStatus('locked');
       setAnswer(sessionLocked ? 'The session is locked.' : 'This module is locked.');
       return;
     }
     setOpen((v) => { const next = !v; if (next) setStatus('idle'); return next; });
-  };
+  }, [locked, sessionLocked]);
 
   /** Record one AI action in the live trail (Settings → Jarvis Audit) and, for
       writes, in the durable `audit_events` history so it survives a restart.
