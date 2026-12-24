@@ -1,6 +1,6 @@
 import React, { useEffect, useMemo, useState } from 'react';
 import { createPortal } from 'react-dom';
-import { useAppAuth, useAppData, useAppActions, useAppUi, useAppToast } from '../../context/AppContext';
+import { useAppAuth, useAppData, useAppActions, useAppSearch, useAppToast } from '../../context/AppContext';
 import { can, deniedTooltip } from '../../services/permissions';
 import { deriveQcStates, nextCaseStatus } from '../../services/qcDomain';
 import { DentalCase, CaseStatus, PriorityLevel, QcCaseState } from '../../types';
@@ -226,7 +226,7 @@ export const CaseListView: React.FC<CaseListViewProps> = ({ onOpenNewCaseModal }
   const { user } = useAppAuth();
   const { cases, labs, qcInspections, brandingSettings, todayStr } = useAppData();
   const { updateCase, archiveCase, restoreCase, deleteCasePermanently } = useAppActions();
-  const { searchTerm: globalSearchTerm } = useAppUi();
+  const { searchTerm: globalSearchTerm } = useAppSearch();
   const { showToast } = useAppToast();
 
   /*

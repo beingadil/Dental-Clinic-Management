@@ -516,9 +516,10 @@ type AppActionsSlice = Pick<
 
 type AppUiSlice = Pick<
   AppContextType,
-  | 'currentView' | 'setCurrentView' | 'sidebarOpen' | 'setSidebarOpen' | 'searchTerm'
-  | 'setSearchTerm' | 'selectedCaseForModal' | 'setSelectedCaseForModal'
+  | 'currentView' | 'setCurrentView' | 'sidebarOpen' | 'setSidebarOpen' | 'selectedCaseForModal' | 'setSelectedCaseForModal'
 >;
+
+type AppSearchSlice = Pick<AppContextType, 'searchTerm' | 'setSearchTerm'>;
 
 type AppToastSlice = Pick<AppContextType, 'toast' | 'showToast' | 'hideToast'>;
 
@@ -526,6 +527,7 @@ const AppAuthContext = createContext<AppAuthSlice | undefined>(undefined);
 const AppDataContext = createContext<AppDataSlice | undefined>(undefined);
 const AppActionsContext = createContext<AppActionsSlice | undefined>(undefined);
 const AppUiContext = createContext<AppUiSlice | undefined>(undefined);
+const AppSearchContext = createContext<AppSearchSlice | undefined>(undefined);
 const AppToastContext = createContext<AppToastSlice | undefined>(undefined);
 
 const sliceHook = <T,>(ctx: React.Context<T | undefined>, name: string) => (): T => {
@@ -541,8 +543,11 @@ export const useAppData = sliceHook(AppDataContext, 'useAppData');
 export const useAppAuth = sliceHook(AppAuthContext, 'useAppAuth');
 /** Subscribe to the command functions slice only (its identity is stable). */
 export const useAppActions = sliceHook(AppActionsContext, 'useAppActions');
-/** Subscribe to navigation/sidebar/search/selected-case state only. */
+/** Subscribe to navigation/sidebar/selected-case state only. */
 export const useAppUi = sliceHook(AppUiContext, 'useAppUi');
+/** Subscribe to the quick-search term only - isolated so typing does not
+     ripple to the sidebar, rail or any other shell consumer. */
+export const useAppSearch = sliceHook(AppSearchContext, 'useAppSearch');
 /** Subscribe to the transient toast only. */
 export const useAppToast = sliceHook(AppToastContext, 'useAppToast');
 
@@ -3961,14 +3966,17 @@ const deleteLab = (id: string, authority?: SystemAuthority) => {
     setCurrentView: navigate,
     sidebarOpen,
     setSidebarOpen,
-    searchTerm,
-    setSearchTerm,
     selectedCaseForModal: visibleSelectedCaseForModal,
     setSelectedCaseForModal: guardedSetSelectedCaseForModal,
   }), [
-    currentView, navigate, sidebarOpen, setSidebarOpen, searchTerm, setSearchTerm,
+    currentView, navigate, sidebarOpen, setSidebarOpen,
     visibleSelectedCaseForModal, guardedSetSelectedCaseForModal,
   ]);
+
+  const searchValue = useMemo<AppSearchSlice>(() => ({
+    searchTerm,
+    setSearchTerm,
+  }), [searchTerm, setSearchTerm]);
 
   const toastValue = useMemo<AppToastSlice>(
     () => ({ toast, showToast, hideToast }),
@@ -3983,8 +3991,9 @@ const deleteLab = (id: string, authority?: SystemAuthority) => {
     ...dataValue,
     ...actionsValue,
     ...uiValue,
+    ...searchValue,
     ...toastValue,
-  }), [authValue, dataValue, actionsValue, uiValue, toastValue]);
+  }), [authValue, dataValue, actionsValue, uiValue, searchValue, toastValue]);
   // The DEV-only demo fixture handle needs the whole surface on demand.
   // Keeping a snapshot here lets the shell subscribe to its own slices instead
   // of re-rendering on every slice change.
@@ -3996,9 +4005,11 @@ const deleteLab = (id: string, authority?: SystemAuthority) => {
         <AppDataContext.Provider value={dataValue}>
           <AppActionsContext.Provider value={actionsValue}>
             <AppUiContext.Provider value={uiValue}>
-              <AppToastContext.Provider value={toastValue}>
+              <AppSearchContext.Provider value={searchValue}>
+                <AppToastContext.Provider value={toastValue}>
                 {children}
               </AppToastContext.Provider>
+            </AppSearchContext.Provider>
             </AppUiContext.Provider>
           </AppActionsContext.Provider>
         </AppDataContext.Provider>

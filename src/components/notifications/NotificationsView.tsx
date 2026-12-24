@@ -1,5 +1,5 @@
 import React, { useState, useMemo } from 'react';
-import { useAppAuth, useAppData, useAppActions, useAppUi } from '../../context/AppContext';
+import { useAppAuth, useAppData, useAppActions, useAppUi, useAppSearch } from '../../context/AppContext';
 import { can, deniedTooltip } from '../../services/permissions';
 import { AppNotification } from '../../types';
 import { GlassSelect } from '../common/ui/GlassSelect';
@@ -34,7 +34,8 @@ export const NotificationsView: React.FC = () => {
   const { user } = useAppAuth();
   const { notifications, cases } = useAppData();
   const { markNotificationRead, markNotificationUnread, markAllNotificationsRead, clearReadNotifications, clearAllNotifications, archiveNotification, restoreNotification, deleteNotification, addNotification } = useAppActions();
-  const { setCurrentView, setSearchTerm, setSelectedCaseForModal } = useAppUi();
+  const { setCurrentView, setSelectedCaseForModal } = useAppUi();
+  const { setSearchTerm } = useAppSearch();
 
   /* The inbox opens on what is UNRESOLVED, not on everything.
 
