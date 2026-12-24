@@ -45,7 +45,7 @@ describe('the microphone follows the session lock (SHELL-02)', () => {
   it('arms always-on only while unlocked and gates the mic toggle', () => {
     expect(shell).toMatch(/const alwaysOnActive = [^\n]*!sessionLocked/);
     expect(shell).toMatch(/if \(open && userPreferences\?\.voice_always_listen && !sessionLocked\)/);
-    const toggle = shell.slice(shell.indexOf('const toggle = () =>'), shell.indexOf('/** Record one AI action'));
+    const toggle = shell.slice(shell.indexOf('const toggle = useCallback(() =>'), shell.indexOf('/** Record one AI action'));
     expect(toggle).toContain('sessionLocked');
     const listen = shell.slice(shell.indexOf('const listen = () =>'), shell.indexOf('useEffect(() => {\n    if (!voiceEnabled || !user) return;'));
     expect(listen).toContain('sessionLocked');
