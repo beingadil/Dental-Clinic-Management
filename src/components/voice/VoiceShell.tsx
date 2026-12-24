@@ -80,7 +80,7 @@ const findLabByHint = (labs: { id: string; name: string }[], hint?: string): { i
 const GATE_YES = /^(confirm|confirmed|yes|yeah|yep|ok|okay|do it|go ahead|proceed|apply|save it|haan|han|ha|ji|ji haan|theek|theek hai|thik hai|bilkul|sahi|acha|achha|kardo|kar do)\.?$/i;
 const GATE_NO = /^(no|nope|cancel|cancelled|stop|nahi|nahin|na|mat karo|rehne do)\.?$/i;
 
-export const VoiceShell: React.FC = () => {
+const VoiceShellInner: React.FC = () => {
   const { user } = useAppAuth();
   const { userPreferences, labs, invoices, advancePayments, accountAdjustments, cases, caseTypes, labContacts, labAddresses, pricingOverrides, qcInspections, caseNotes, caseAttachments, templates, doctorPreferences, allPayments, reconciliationItems, auditEvents, savedVouchers } = useAppData();
   const { addLabContact, addLabAddress, addPricingOverride, addCase, applyAdvanceCreditV2, bulkMarkPaid, recordTransactionV2, recordAdvanceDepositV2, addLab, updateLab, updateCase, addCaseNote, recordQcCase, archiveCase, restoreCase, deleteCasePermanently, saveAsTemplate, deleteCaseNote, deleteCaseAttachment, deleteLab, deleteLabContact, deleteLabAddress, deletePricingOverride, setDoctorPreferredLab, addCaseType, updateCaseType, deleteCaseType, recordAccountAdjustment, deleteAccountAdjustment, deletePaymentV2, updatePaymentAmountV2, deleteInvoice, issueCreditNoteV2, reconcileItemV2, flagReconciliationExceptionV2, saveVoucherToSystem, deleteSavedVoucher } = useAppActions();
@@ -1856,3 +1856,5 @@ export const VoiceShell: React.FC = () => {
     </aside>
   );
 };
+
+export const VoiceShell = React.memo(VoiceShellInner);

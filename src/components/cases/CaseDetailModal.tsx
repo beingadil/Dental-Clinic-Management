@@ -146,7 +146,7 @@ type StepKey = 'basics' | 'chart' | 'schedule';
   { key: 'schedule', numeral: '03', label: 'Schedule & Price', caption: 'SLA, delivery, billing & review' },
 ];
 
-export const CaseDetailModal: React.FC<CaseDetailModalProps> = ({
+const CaseDetailModalInner: React.FC<CaseDetailModalProps> = ({
   initialCase,
   initialShade,
   onClose,
@@ -2030,4 +2030,6 @@ export const CaseDetailModal: React.FC<CaseDetailModalProps> = ({
     </div>
   );
 };
+
+export const CaseDetailModal = React.memo(CaseDetailModalInner);
 
