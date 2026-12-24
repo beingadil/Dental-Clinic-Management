@@ -60,7 +60,7 @@ import {
  * renders the disabled state, but it asks the same shared function.
  */
 
-export const Sidebar: React.FC = () => {
+const SidebarInner: React.FC = () => {
   const { user } = useAppAuth();
   const { unreadCount, overdueCount, invoices, brandingSettings } = useAppData();
   const { currentView, setCurrentView, sidebarOpen, setSidebarOpen } = useAppUi();
@@ -358,3 +358,5 @@ export const Sidebar: React.FC = () => {
     </>
   );
 };
+
+export const Sidebar = React.memo(SidebarInner);

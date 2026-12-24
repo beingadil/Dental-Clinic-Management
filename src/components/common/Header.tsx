@@ -49,7 +49,7 @@ import { ThemeToggle } from './ThemeToggle';
 import { formatDoctorName } from '../../utils/doctorName';
 import { invoiceSettlementStatus } from '../../services/financeDomain';
 
-export const Header: React.FC = () => {
+const HeaderInner: React.FC = () => {
   const { user } = useAppAuth();
   const { notifications, unreadCount, cases, labs, invoices, brandingSettings } = useAppData();
   const { logout, markNotificationRead, markAllNotificationsRead } = useAppActions();
@@ -748,6 +748,8 @@ export const Header: React.FC = () => {
     </header>
   );
 };
+
+export const Header = React.memo(HeaderInner);
 
 /** The default mark, shared with the rail so both draw the same glyph. */
 const ActivityGlyph: React.FC = () => (
