@@ -1,4 +1,4 @@
-import React, { Suspense, lazy, useCallback, useEffect, useRef, useState } from 'react';
+import React, { useCallback, useEffect, useRef, useState } from 'react';
 import { StrictMode } from 'react';
 import { createRoot } from 'react-dom/client';
 import './index.css';
@@ -18,6 +18,7 @@ import {
   type RestoreCredentials,
 } from './services/backupService';
 import { invoke } from '@tauri-apps/api/core';
+import App from './App';
 
 // Re-apply from the mirror at module scope, before createRoot paints. The
 // inline script in index.html already did this for the first frame; running it
@@ -35,21 +36,6 @@ applyStoredTheme();
 // mode is the same misleading "expected magic word" WASM error. BASE_URL is
 // '/' for the default build and the desktop shell, so nothing changes there.
 const WASM_URL = `${import.meta.env.BASE_URL}vendor/sql-wasm.wasm`;
-
-/**
- * The application shell is its own chunk, fetched while the database opens.
- *
- * Boot paints a splash before any data can be read, but a static `import App`
- * meant the browser had to parse and evaluate the whole shell - every view
- * module's shared services, the shell components, the context - before that
- * splash could paint. `import()` starts the fetch immediately, React only
- * evaluates the shell when <App /> actually renders (after the database is
- * ready), and the splash paints from the small entry chunk in the meantime.
- * The prefetched promise is reused, so the ready transition never waits for a
- * second round trip.
- */
-const appShell = import('./App');
-const App = lazy(() => appShell);
 
 // Global uncaught error & promise rejection safety guards
 if (typeof window !== 'undefined') {
@@ -472,14 +458,7 @@ const Boot: React.FC = () => {
     return <BootFailureScreen error={error} />;
   }
 
-  /* The shell is a lazy chunk: the splash is the gap while it evaluates.
-     It is already being fetched since module load, so this is a paint, not a
-     network wait. */
-  return (
-    <Suspense fallback={<BootSplash />}>
-      <App />
-    </Suspense>
-  );
+  return <App />;
 };
 
 createRoot(document.getElementById('root')!).render(

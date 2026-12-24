@@ -1,4 +1,4 @@
-import React, { useState, useMemo, useEffect, useCallback, Suspense, lazy } from 'react';
+import React, { useState, useEffect, useCallback } from 'react';
 import { useAppAuth } from '../../context/AppContext';
 import { useTransientMessage, TransientBanner } from '../common/useTransient';
 import { initBackupScheduler } from '../../services/backupScheduler';
@@ -19,42 +19,20 @@ import {
 } from 'lucide-react';
 import { TabsNav } from '../common/ui';
 import { canManageSystem, type SystemAction } from '../../services/permissions';
-/* One chunk per tab: opening Settings used to parse all eleven tab modules
-   even though exactly one renders. Ids, labels and order in `tabDefs` are
-   untouched; the lazy wrappers keep the same named exports and props. */
-const BrandingTab = lazy(() =>
-  import('./BrandingTab').then((m) => ({ default: m.BrandingTab }))
-);
-const AccountTab = lazy(() =>
-  import('./AccountTab').then((m) => ({ default: m.AccountTab }))
-);
-const UsersTab = lazy(() =>
-  import('./UsersTab').then((m) => ({ default: m.UsersTab }))
-);
-const BackupTab = lazy(() =>
-  import('./BackupTab').then((m) => ({ default: m.BackupTab }))
-);
-const TestingTab = lazy(() =>
-  import('./TestingTab').then((m) => ({ default: m.TestingTab }))
-);
-const PreferencesTab = lazy(() =>
-  import('./PreferencesTab').then((m) => ({ default: m.PreferencesTab }))
-);
-const ModuleSecurityTab = lazy(() =>
-  import('./ModuleSecurityTab').then((m) => ({ default: m.ModuleSecurityTab }))
-);
-const PrintTab = lazy(() =>
-  import('./PrintTab').then((m) => ({ default: m.PrintTab }))
-);
-const JarvisAuditTab = lazy(() =>
-  import('./JarvisAuditTab').then((m) => ({ default: m.JarvisAuditTab }))
-);
-const JarvisAiTab = lazy(() =>
-  import('./JarvisAiTab').then((m) => ({ default: m.JarvisAiTab }))
-);
-const UpdatesTab = lazy(() =>
-  import('./UpdatesTab').then((m) => ({ default: m.UpdatesTab }))
-);
+/* Static tab imports: on a local desktop app a lazy tab chunk adds a visible
+   stall (measured ~487 ms click-to-content, two chunk fetches) with no network
+   latency to hide. Ids, labels and order in `tabDefs` are untouched. */
+import { BrandingTab } from './BrandingTab';
+import { AccountTab } from './AccountTab';
+import { UsersTab } from './UsersTab';
+import { BackupTab } from './BackupTab';
+import { TestingTab } from './TestingTab';
+import { PreferencesTab } from './PreferencesTab';
+import { ModuleSecurityTab } from './ModuleSecurityTab';
+import { PrintTab } from './PrintTab';
+import { JarvisAuditTab } from './JarvisAuditTab';
+import { JarvisAiTab } from './JarvisAiTab';
+import { UpdatesTab } from './UpdatesTab';
 
 
 /** Settings container (P3 split): header, tabs, shared backupMessage +
@@ -93,21 +71,26 @@ export const SettingsView: React.FC = () => {
     initBackupScheduler();
   }, []);
 
-  // Live SQLite table statistics (real database, not legacy localStorage counts)
-  const liveTableStats = useMemo(() => {
-    try {
-      const db = getDatabase();
-      return db
-        .all<{ name: string }>(
+  /* Live SQLite row total (real database, not legacy localStorage counts).
+     `rowCount` issues one COUNT(*) per table: on a large database running all
+     of them synchronously during Settings' first render stalls the click.
+     Deferred to idle so the screen paints first and fills the number in. */
+  const [totalRows, setTotalRows] = useState<number | null>(null);
+  useEffect(() => {
+    const run = () => {
+      try {
+        const db = getDatabase();
+        const tables = db.all<{ name: string }>(
           `SELECT name FROM sqlite_master WHERE type='table' AND name NOT LIKE 'sqlite_%' AND name NOT LIKE 'schema_migrations' AND name NOT LIKE 'legacy_%' ORDER BY name`
-        )
-        .map((t) => ({
-        name: t.name,
-        rows: db.rowCount(t.name),
-      }));
-    } catch {
-      return [];
-    }
+        );
+        setTotalRows(tables.reduce((sum, t) => sum + db.rowCount(t.name), 0));
+      } catch {
+        setTotalRows(null);
+      }
+    };
+    const ric = (globalThis as { requestIdleCallback?: (cb: () => void, opts?: { timeout: number }) => number }).requestIdleCallback;
+    if (typeof ric === 'function') ric(run, { timeout: 2000 });
+    else setTimeout(run, 300);
   }, []);
 
   // D9 — one registry drives both the wide-screen rail and the narrow-screen
@@ -171,7 +154,7 @@ export const SettingsView: React.FC = () => {
         {/* Quick Storage Badge */}
         <div className="flex items-center gap-2 bg-ds-sunken border border-ds-line px-3.5 py-1.5 rounded-2xl text-xs font-semibold text-ds-ink-soft self-start md:self-auto">
           <HardDrive className="w-4 h-4 text-ds-accent" />
-          <span>SQLite Database: <strong className="text-ds-ink font-mono tabular-nums">{liveTableStats.reduce((a, t) => a + t.rows, 0).toLocaleString()} rows</strong></span>
+          <span>SQLite Database: <strong className="text-ds-ink font-mono tabular-nums">{totalRows === null ? '…' : totalRows.toLocaleString()} rows</strong></span>
         </div>
       </div>
 
@@ -240,35 +223,30 @@ export const SettingsView: React.FC = () => {
 
       <TransientBanner message={backupMessage} />
 
-      {/* One boundary for all tabs: only one renders at a time, and the chunks
-          are local files that resolve in milliseconds, so a fallback would
-          only flash. Same reasoning as the shell-level Suspense in App.tsx. */}
-      <Suspense fallback={null}>
-        {activeTab === 'branding' && may('branding:edit') && <BrandingTab />}
-        {activeTab === 'account' && (
-          <>
-            <AccountTab />
-            {may('users:manage') && (
-              <div className='mt-6'>
-                <UsersTab />
-              </div>
-            )}
-          </>
-        )}
-        {activeTab === 'backup' && may('backup:restore') && (
-          <BackupTab
-            backupMessage={backupMessage}
-            setBackupMessage={setBackupMessage}
-          />
-        )}
-        {activeTab === 'testing' && may('data:wipe') && <TestingTab />}
-        {activeTab === 'preferences' && <PreferencesTab />}
-        {activeTab === 'audit' && <JarvisAuditTab />}
-        {activeTab === 'jarvis' && may('ai:configure') && <JarvisAiTab />}
-        {activeTab === 'security' && may('users:manage') && <ModuleSecurityTab />}
-        {activeTab === 'print' && may('print:edit') && <PrintTab />}
-        {activeTab === 'updates' && may('updates:install') && <UpdatesTab />}
-      </Suspense>
+      {activeTab === 'branding' && may('branding:edit') && <BrandingTab />}
+      {activeTab === 'account' && (
+        <>
+          <AccountTab />
+          {may('users:manage') && (
+            <div className='mt-6'>
+              <UsersTab />
+            </div>
+          )}
+        </>
+      )}
+      {activeTab === 'backup' && may('backup:restore') && (
+        <BackupTab
+          backupMessage={backupMessage}
+          setBackupMessage={setBackupMessage}
+        />
+      )}
+      {activeTab === 'testing' && may('data:wipe') && <TestingTab />}
+      {activeTab === 'preferences' && <PreferencesTab />}
+      {activeTab === 'audit' && <JarvisAuditTab />}
+      {activeTab === 'jarvis' && may('ai:configure') && <JarvisAiTab />}
+      {activeTab === 'security' && may('users:manage') && <ModuleSecurityTab />}
+      {activeTab === 'print' && may('print:edit') && <PrintTab />}
+      {activeTab === 'updates' && may('updates:install') && <UpdatesTab />}
       
         </div>
       </div>

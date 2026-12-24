@@ -1,4 +1,4 @@
-import React, { Suspense, lazy, useState } from 'react';
+import React, { useState } from 'react';
 import { AppProvider, getLatestAppContext, useAppAuth, useAppUi } from './context/AppContext';
 import { Header } from './components/common/Header';
 import { AutoUpdatePanel } from './components/common/AutoUpdatePanel';
@@ -9,54 +9,26 @@ import { LoginPage } from './components/auth/LoginPage';
 import { AtRestMigrationDialog } from './components/auth/AtRestMigrationDialog';
 import { GlobalToast } from './components/common/GlobalToast';
 import { ErrorBoundary } from './components/common/ErrorBoundary';
-import { UnknownView, ViewLoadingFallback } from './components/common/ViewFallbacks';
+import { UnknownView } from './components/common/ViewFallbacks';
 import { reportsTabForView } from './components/common/financeTabs';
 import { ModuleAccessGate } from './components/common/ModuleAccessGate';
 import { lockAllModules, lockModule, moduleForView } from './services/moduleSecurity';
 
-// Voice is its own chunk: prefetched when the shell evaluates, mounted when it
-// resolves, so the orb and the Jarvis listener never sit in the shell payload.
-const voiceLayer = import('./components/voice/VoiceLayer');
-const VoiceLayer = lazy(() => voiceLayer);
-
-// View modules are code-split: each mounts only when its tab is opened. The
-// app shell (auth, sidebar, header, toasts) stays in the eager chunk so first
-// paint doesn't download every screen. The Suspense fallback is a lightweight
-// skeleton (ViewFallbacks) rather than null: on a slow disk or during an update
-// a chunk can take visibly long, and a blank page reads as a failed click.
-const DashboardView = lazy(() =>
-  import('./components/dashboard/DashboardView').then((m) => ({ default: m.DashboardView }))
-);
-const CaseListView = lazy(() =>
-  import('./components/cases/CaseListView').then((m) => ({ default: m.CaseListView }))
-);
-const CaseDetailModal = lazy(() =>
-  import('./components/cases/CaseDetailModal').then((m) => ({ default: m.CaseDetailModal }))
-);
-const LabListView = lazy(() =>
-  import('./components/labs/LabListView').then((m) => ({ default: m.LabListView }))
-);
-const BillingView = lazy(() =>
-  import('./components/billing/BillingView').then((m) => ({ default: m.BillingView }))
-);
-const ReportsView = lazy(() =>
-  import('./components/reports/ReportsView').then((m) => ({ default: m.ReportsView }))
-);
-const NotificationsView = lazy(() =>
-  import('./components/notifications/NotificationsView').then((m) => ({ default: m.NotificationsView }))
-);
-const SettingsView = lazy(() =>
-  import('./components/settings/SettingsView').then((m) => ({ default: m.SettingsView }))
-);
-const CatalogView = lazy(() =>
-  import('./components/catalog/CatalogView').then((m) => ({ default: m.CatalogView }))
-);
-const PrintInvoicesView = lazy(() =>
-  import('./components/billing/PrintInvoicesView').then((m) => ({ default: m.PrintInvoicesView }))
-);
-const ExpensesView = lazy(() =>
-  import('./components/expenses/ExpensesView').then((m) => ({ default: m.ExpensesView }))
-);
+// Every view is static: on a local desktop app a deferred chunk only adds a
+// visible stall (and a skeleton flash) on every sidebar click with no disk
+// latency to hide. Eager modules make navigation a single synchronous render.
+import { VoiceLayer } from './components/voice/VoiceLayer';
+import { DashboardView } from './components/dashboard/DashboardView';
+import { CaseListView } from './components/cases/CaseListView';
+import { CaseDetailModal } from './components/cases/CaseDetailModal';
+import { LabListView } from './components/labs/LabListView';
+import { BillingView } from './components/billing/BillingView';
+import { ReportsView } from './components/reports/ReportsView';
+import { NotificationsView } from './components/notifications/NotificationsView';
+import { SettingsView } from './components/settings/SettingsView';
+import { CatalogView } from './components/catalog/CatalogView';
+import { PrintInvoicesView } from './components/billing/PrintInvoicesView';
+import { ExpensesView } from './components/expenses/ExpensesView';
 
 const MainAppContent: React.FC = () => {
   // Two narrow slices: a toast, a case edit or a search keystroke no longer
@@ -105,7 +77,7 @@ const MainAppContent: React.FC = () => {
     // Rollup inferring unreachable code after an unconditional return, which is
     // a much weaker guarantee for the one thing this file must never do: ship.
     //
-    // Do NOT hoist this into a module-level `lazy(() => import(...))` either —
+    // Do NOT hoist this into a module-level React.lazy wrapper either —
     // that call is real, Rollup keeps it, and the fixture ships.
     // tests/dev/demoFixturesDevOnly.test.ts guards this arrangement.
     if (import.meta.env.DEV) {
@@ -303,10 +275,7 @@ const MainAppContent: React.FC = () => {
         >
           <div className="w-full max-w-[1880px] 2xl:max-w-[2100px] mx-auto space-y-6">
             <ErrorBoundary>
-              {/* A lazy chunk resolving is a real gap: the previous view is
-                  already unmounted, so `null` paints an empty page that reads
-                  as a failed navigation. The skeleton is cheap and announced. */}
-              <Suspense fallback={<ViewLoadingFallback />}>{renderCurrentView()}</Suspense>
+              {renderCurrentView()}
             </ErrorBoundary>
           </div>
         </main>
@@ -343,9 +312,7 @@ const MainAppContent: React.FC = () => {
 
       {/* Global In-App Toast & Confirmation Modal */}
       <GlobalToast />
-      <Suspense fallback={null}>
-        <VoiceLayer />
-      </Suspense>
+      <VoiceLayer />
     </div>
   );
 };

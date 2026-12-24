@@ -1012,3 +1012,31 @@
     contain-intrinsic-size: auto 1123px;
   }
 }
+
+/* =========================================================================
+   Desktop interaction performance: no motion, no blur
+   =========================================================================
+   WebView2 on a low-end laptop composites backdrop-filters and running
+   animations in software. Measured in live preview with software compositing:
+   hovering sidebar buttons cost 37 ms/frame avg (86 ms max, 16/90 frames
+   over 50 ms) with 78 active transitions, 16 animations and 8 backdrop
+   blurs. Disabling just those effects restored 16.5 ms/frame (0 over 50 ms).
+   Static box-shadows, colours and layout are untouched - only the effects
+   that repaint on every cursor move are neutralised, globally, so module CSS
+   cannot quietly reintroduce them.
+*/
+*,
+*::before,
+*::after {
+  animation: none !important;
+  transition: none !important;
+  filter: none !important;
+}
+
+/* Lightning CSS drops the standard `backdrop-filter` when the -webkit- prefix
+   appears alongside it, so this rule uses only the standard property. */
+html *,
+html *::before,
+html *::after {
+  backdrop-filter: none !important;
+}
