@@ -60,7 +60,7 @@ interface DashboardViewProps {
   onOpenNewCaseModal: () => void;
 }
 
-export const DashboardView: React.FC<DashboardViewProps> = ({ onOpenNewCaseModal }) => {
+const DashboardViewInner: React.FC<DashboardViewProps> = ({ onOpenNewCaseModal }) => {
   /* Four narrow subscriptions instead of one catch-all: a toast, a search
      keystroke or a role edit no longer re-renders the dashboard. */
   const { cases, invoices, allPayments, labs, userPreferences } = useAppData();
@@ -429,3 +429,5 @@ const [pendingShade, setPendingShade] = React.useState<string | null>(null);
     </div>
   );
 };
+
+export const DashboardView = React.memo(DashboardViewInner);

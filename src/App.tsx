@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useState, useCallback } from 'react';
 import { AppProvider, getLatestAppContext, useAppAuth, useAppUi } from './context/AppContext';
 import { Header } from './components/common/Header';
 import { AutoUpdatePanel } from './components/common/AutoUpdatePanel';
@@ -46,6 +46,14 @@ const MainAppContent: React.FC = () => {
   // login redirect) hands over a view id, this resolves which surface it is.
   const reportsTab = reportsTabForView(currentView);
   const [isNewCaseModalOpen, setIsNewCaseModalOpen] = useState(false);
+
+  /* Stable callbacks so memoised child views (DashboardView, CaseListView,
+     CaseDetailModal) do not re-render when the shell re-renders. Without these
+     the inline arrow functions get a new identity on every shell render and
+     React.memo cannot bail out. */
+  const handleOpenNewCaseModal = useCallback(() => setIsNewCaseModalOpen(true), [setIsNewCaseModalOpen]);
+  const handleCloseNewCaseModal = useCallback(() => setIsNewCaseModalOpen(false), [setIsNewCaseModalOpen]);
+  const handleCloseSelectedCaseModal = useCallback(() => setSelectedCaseForModal(null), [setSelectedCaseForModal]);
 
   /**
    * Module locks are opened per visit, not per session. The gate components
@@ -119,7 +127,7 @@ const MainAppContent: React.FC = () => {
       case 'dashboard':
         return (
           <ModuleAccessGate module="dashboard" view={currentView}>
-            <DashboardView onOpenNewCaseModal={() => setIsNewCaseModalOpen(true)} />
+            <DashboardView onOpenNewCaseModal={handleOpenNewCaseModal} />
           </ModuleAccessGate>
         );
       case 'cases':
@@ -127,7 +135,7 @@ const MainAppContent: React.FC = () => {
            own dialog would be positioned by `<main>`, not by the window. */
         return (
           <ModuleAccessGate module="cases" view={currentView}>
-            <CaseListView onOpenNewCaseModal={() => setIsNewCaseModalOpen(true)} />
+            <CaseListView onOpenNewCaseModal={handleOpenNewCaseModal} />
           </ModuleAccessGate>
         );
       case 'labs':
@@ -287,7 +295,7 @@ const MainAppContent: React.FC = () => {
       {isNewCaseModalOpen && (
         <ErrorBoundary>
           <ModuleAccessGate module="cases" view="cases">
-            <CaseDetailModal onClose={() => setIsNewCaseModalOpen(false)} />
+            <CaseDetailModal onClose={handleCloseNewCaseModal} />
           </ModuleAccessGate>
         </ErrorBoundary>
       )}
@@ -299,7 +307,7 @@ const MainAppContent: React.FC = () => {
           <ModuleAccessGate module="cases" view="cases">
             <CaseDetailModal
               initialCase={selectedCaseForModal}
-              onClose={() => setSelectedCaseForModal(null)}
+              onClose={handleCloseSelectedCaseModal}
             />
           </ModuleAccessGate>
         </ErrorBoundary>

@@ -222,7 +222,7 @@ export interface CaseListViewProps {
   onOpenNewCaseModal?: () => void;
 }
 
-export const CaseListView: React.FC<CaseListViewProps> = ({ onOpenNewCaseModal }) => {
+const CaseListViewInner: React.FC<CaseListViewProps> = ({ onOpenNewCaseModal }) => {
   const { user } = useAppAuth();
   const { cases, labs, qcInspections, brandingSettings, todayStr } = useAppData();
   const { updateCase, archiveCase, restoreCase, deleteCasePermanently } = useAppActions();
@@ -1645,3 +1645,5 @@ export const CaseListView: React.FC<CaseListViewProps> = ({ onOpenNewCaseModal }
     </div>
   );
 };
+
+export const CaseListView = React.memo(CaseListViewInner);
