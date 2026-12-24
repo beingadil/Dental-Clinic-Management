@@ -23,6 +23,10 @@ export const NOTIFICATION_CAP = 500;
 /** Newest audit events kept by the sync retention pass (O6). Older ones are
  *  dropped so the append-only trail cannot grow without bound. */
 export const AUDIT_EVENT_CAP = 10_000;
+/** Newest audit events mirrored in React state. The database keeps
+ *  AUDIT_EVENT_CAP; the mirror carries the same rows on every audit change and
+ *  each row can hold before/after snapshots, so only the newest are loaded. */
+export const AUDIT_MIRROR_CAP = 500;
 
 export interface SyncCollections {
   cases: any[];

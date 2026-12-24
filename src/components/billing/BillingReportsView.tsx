@@ -922,6 +922,7 @@ export const BillingReportsView: React.FC<BillingReportsViewProps> = ({
             <DataTable<SavedVoucher>
               data={filteredVouchers}
               rowKey={(v) => v.id}
+              virtualize={{ rowHeight: 56, overscan: 8, maxHeight: '70vh' }}
               columns={[
                 {
                   header: 'Voucher #',

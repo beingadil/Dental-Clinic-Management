@@ -5,6 +5,7 @@ import { setDatabase } from '../../src/db/core';
 import { auditRepo } from '../../src/db/repos';
 import {
   AUDIT_EVENT_CAP,
+  AUDIT_MIRROR_CAP,
   syncCollectionsToDb,
   type SyncCollections,
 } from '../../src/db/syncCore';
@@ -119,5 +120,31 @@ describe('audit event retention', () => {
     expect(rows).toHaveLength(3);
     expect(rows[0].entity_id).toBe('case-4');
     expect(rows[2].entity_id).toBe('case-2');
+  });
+
+  it('syncs a capped mirror without failing or rewriting older history', () => {
+    for (let i = 0; i < 700; i += 1) {
+      auditRepo.log({ action: 'case.updated', entity_type: 'case', entity_id: `case-${i}`, timestamp: stamp(i) });
+    }
+    // React holds only the newest AUDIT_MIRROR_CAP rows; SQLite holds all 700.
+    const mirror = auditRepo.recent(AUDIT_MIRROR_CAP);
+    expect(mirror).toHaveLength(AUDIT_MIRROR_CAP);
+    expect(mirror[0].entity_id).toBe('case-699');
+
+    const newest = { ...event(999), id: 'a-newest', timestamp: stamp(2000), entity_id: 'case-new' };
+    expect(() => flush(collections({ auditEvents: [newest, ...mirror] }))).not.toThrow();
+
+    expect(engine.rowCount('audit_events')).toBe(701);
+    expect(engine.get('SELECT id FROM audit_events WHERE id = ?', ['a-newest'])).toBeTruthy();
+    // A row outside the mirror is still there and was not rewritten.
+    expect(engine.get("SELECT entity_id FROM audit_events WHERE entity_id = 'case-0'")).toBeTruthy();
+  });
+
+  it('voidedInvoiceRefs() returns every retired invoice number, in any mirror size', () => {
+    auditRepo.log({ action: 'INVOICE_VOIDED', entity_type: 'invoice', entity_id: 'i1', entity_ref: 'INV-0003' });
+    auditRepo.log({ action: 'case.updated', entity_type: 'case', entity_id: 'c1', entity_ref: 'INV-0099' });
+    auditRepo.log({ action: 'INVOICE_VOIDED', entity_type: 'invoice', entity_id: 'i2', entity_ref: 'INV-0005' });
+
+    expect(auditRepo.voidedInvoiceRefs().sort()).toEqual(['INV-0003', 'INV-0005']);
   });
 });

@@ -3,6 +3,7 @@ import { useAppAuth, useAppData, useAppActions, useAppUi } from '../../context/A
 import { can, deniedTooltip } from '../../services/permissions';
 import { AppNotification } from '../../types';
 import { GlassSelect } from '../common/ui/GlassSelect';
+import { usePagination } from '../common/ui';
 import {
   Bell, 
   AlertTriangle, 
@@ -92,6 +93,13 @@ export const NotificationsView: React.FC = () => {
       archived: notifications.filter(n => n.is_archived).length,
     };
   }, [notifications]);
+
+  /* Pagination: a capped inbox still holds up to 500 alerts, each row with
+     badges, actions and a checkbox. Only the current page is mounted. */
+  const { pageItems, pagination } = usePagination(filteredNotifications, {
+    initialPageSize: 50,
+    resetKey: `${activeTab}:${searchQuery}`,
+  });
 
   // Selection handlers
   const handleSelectAll = () => {
@@ -448,7 +456,7 @@ export const NotificationsView: React.FC = () => {
           </div>
         ) : (
           <div className="divide-y divide-slate-100">
-            {filteredNotifications.map((n) => {
+            {pageItems.map((n) => {
               const isRead = Boolean(n.is_read ?? n.read);
               const isSelected = selectedIds.includes(n.id);
               const isArchived = Boolean(n.is_archived);
@@ -583,6 +591,7 @@ export const NotificationsView: React.FC = () => {
             })}
           </div>
         )}
+        {pagination && <div>{pagination}</div>}
       </div>
 
       {/* Test Notification Creation Modal */}

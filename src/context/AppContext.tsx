@@ -124,7 +124,7 @@ import {
   putAttachmentBlob,
 } from '../db/attachmentStore';
 import { DEFAULT_BRANDING_SETTINGS } from '../db/defaults';
-import { syncCollectionsToDb, primeSyncedCollections, markCollectionsSynced, AUDIT_EVENT_CAP } from '../db/syncCore';
+import { syncCollectionsToDb, primeSyncedCollections, markCollectionsSynced, AUDIT_MIRROR_CAP } from '../db/syncCore';
 import { peekPendingSignIn, takePendingSignIn } from '../services/pendingSignIn';
 import { runIntegrityCheckSafe, IntegrityReport } from '../db/integrityCheck';
 import {
@@ -1093,8 +1093,25 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     invoices, setInvoices, notifications, setNotifications,
     savedVouchers, setSavedVouchers, advancePayments, setAdvancePayments,
     accountAdjustments, setAccountAdjustments, journalEntries, setJournalEntries,
-    auditEvents, setAuditEvents, reconciliationItems, setReconciliationItems,
+    auditEvents, setAuditEvents: setAuditEventsRaw, reconciliationItems, setReconciliationItems,
   } = useBillingDomain();
+
+  /* SQLite keeps the newest 10,000 audit events; React mirrors only the newest
+     AUDIT_MIRROR_CAP. Each row can carry before/after snapshots, and the sync
+     merge re-sends every mirrored row on an audit change, so a full mirror
+     costs memory at boot and statements on every save. */
+  const setAuditEvents: React.Dispatch<React.SetStateAction<AuditEvent[]>> = useCallback((action) => {
+    setAuditEventsRaw((prev) => {
+      const next = typeof action === 'function' ? action(prev) : action;
+      if (!Array.isArray(next) || next.length <= AUDIT_MIRROR_CAP) return next;
+      const ordered = next.every(
+        (e, i) => i === 0 || String(next[i - 1]?.timestamp ?? '') >= String(e?.timestamp ?? ''),
+      )
+        ? next
+        : [...next].sort((a, b) => String(b?.timestamp ?? '').localeCompare(String(a?.timestamp ?? '')));
+      return ordered.slice(0, AUDIT_MIRROR_CAP);
+    });
+  }, [setAuditEventsRaw]);
 
   // Notification list management + voucher logging live in their own domain
   // hooks (audit F2) — same surface AppContext exposed before the split.
@@ -1166,9 +1183,9 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         console.warn('[attachments] externalization skipped:', e);
       }
       try {
-        // Only the newest rows are mirrored: the sync retention pass keeps the
-        // same cap in SQLite, so older rows would never be persisted again.
-        const loadedAudit = auditRepo.recent(AUDIT_EVENT_CAP) as AuditEvent[];
+        // Only the newest rows are mirrored: SQLite keeps the full retention
+        // window (10,000) and the sync merge re-sends every mirrored row.
+        const loadedAudit = auditRepo.recent(AUDIT_MIRROR_CAP) as AuditEvent[];
         // Metadata only: attachment bytes stay in the blob store and load on
         // demand when a case's attachments panel opens. The files are the
         // largest part of the database and must not sit in React state.
@@ -1842,8 +1859,17 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   };
   // Voided invoice numbers stay retired: the audit trail is the only place a
   // removed invoice's number still exists, and it must never be re-issued.
-  const generateInvoiceNumber = () =>
-    nextInvoiceNumber(invoices || [], auditEvents.filter((a) => a.action === 'INVOICE_VOIDED').map((a) => a.entity_ref));
+  const generateInvoiceNumber = () => {
+    // The mirror is capped, so the full retired-number trail comes from SQLite.
+    let retiredFromDb: string[] = [];
+    try {
+      if (isDatabaseReady()) retiredFromDb = auditRepo.voidedInvoiceRefs();
+    } catch { /* mirror refs only */ }
+    return nextInvoiceNumber(invoices || [], [
+      ...auditEvents.filter((a) => a.action === 'INVOICE_VOIDED').map((a) => a.entity_ref),
+      ...retiredFromDb,
+    ]);
+  };
   const generatePaymentNumber = () => nextPaymentNumber(invoices);
   const generateAdjustmentNumber = (type: 'credit_note' | 'debit_adjustment' | 'refund') =>
     nextAdjustmentNumber(accountAdjustments, type);

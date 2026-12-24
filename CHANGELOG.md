@@ -1,3 +1,14 @@
+## [2.48.22] - 2026-12-24
+
+### Changed
+- **Audit mirror capped at 500 rows**: app state now keeps only the newest 500 audit events; the database keeps its 10,000-row retention. Voided invoice numbers are read from the database when generating a new invoice number, so the cap does not change numbering.
+- **Notifications paginated**: the Notification & Alert Center now shows 50 alerts per page with a page footer, instead of rendering every alert at once.
+- **Saved vouchers virtualized**: the Reports -> Archived Slips & Vouchers table now renders only the visible rows.
+
+### Notes
+- Native Rust SQLite + WAL rewrite remains blocked (no Rust toolchain in the build environment; full data-layer rewrite). Save cost is already inside the 100 ms budget after attachment externalization.
+
+
 ## [2.48.21] - 2026-12-24
 
 ### Fixed

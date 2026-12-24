@@ -2479,13 +2479,17 @@ export const auditRepo = {  all(): AuditEntry[] {
     };
   },
   forEntity(entityId: string): AuditEntry[] {
-    return requireEngine().all<AuditRow>('SELECT * FROM audit_events WHERE entity_id = ? ORDER BY timestamp DESC', [entityId]).map((r) => ({
-      ...r,
-      timestamp: normalizeTimestamp(r.timestamp),
-      entity_ref: r.entity_ref ?? undefined,
-      old_state: decodeAuditState(r.old_state),
-      new_state: decodeAuditState(r.new_state),
-    }));
+    return requireEngine().all<AuditRow>('SELECT * FROM audit_events WHERE entity_id = ? ORDER BY timestamp DESC', [entityId]).map(mapAuditRow);
+  },
+  /** Invoice numbers retired by an INVOICE_VOIDED event. The React mirror is
+   *  capped, so allocation reads the full trail straight from the database. */
+  voidedInvoiceRefs(): string[] {
+    return requireEngine()
+      .all<{ entity_ref: string | null }>(
+        "SELECT entity_ref FROM audit_events WHERE action = 'INVOICE_VOIDED' AND entity_ref IS NOT NULL",
+      )
+      .map((r) => r.entity_ref!)
+      .filter(Boolean);
   },
   clear(): void {
     const engine = requireEngine();

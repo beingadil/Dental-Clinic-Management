@@ -33,6 +33,8 @@ import { encryptSnapshot, generateDek, wrapDekForUser } from '../../src/db/atRes
 import { adoptDek } from '../../src/db/atRestSession';
 import { AUTH_INDEX_WEB_KEY } from '../../src/db/authIndexStore';
 import { applyRestoredBytes, parseBackupFile } from '../../src/services/backupService';
+import { externalizeAttachments } from '../../src/db/attachmentStore';
+import { getDatabase } from '../../src/db/core';
 import type { BackupPackage } from '../../src/services/backupService';
 import { runScheduledBackup } from '../../src/services/backupScheduler';
 import { buildLargeDataset, type LargeDataset } from './helpers/largeDataset';
@@ -294,5 +296,39 @@ describe.skipIf(!RUN_PERF)('database scale - O0 baseline', () => {
     expect(outcome.ok).toBe(true);
     logMetric('one restore (validate+swap+write-back)', ms, 'ms', `${outcome.rowsRestored} manifest rows, schema v${outcome.schemaVersion}`);
     logMetric('memory during restore (heap delta)', Math.max(0, heapAfter - heapBefore), 'bytes', `heap delta ${memMb(Math.max(0, heapAfter - heapBefore))}; rss ${memMb(rss)}`);
+  }, 180_000);
+
+  it('measures save cost after attachment externalization', async () => {
+    // Production shape after migration 048: attachment bytes live in the
+    // attachment store, and the database keeps only their metadata. Runs on a
+    // copy so the earlier baseline rows keep describing the inline fixture.
+    const live = await SqliteEngine.create(SQL, getDatabase().export());
+    try {
+      const beforeRaw = live.export();
+      const tMove = performance.now();
+      const moved = await externalizeAttachments(live, { dek });
+      const moveMs = performance.now() - tMove;
+      expect(moved.failed).toBe(0);
+      expect(moved.moved).toBe(dataset.scale.attachments);
+      logMetric('attachment externalization', moveMs, 'ms', `${moved.moved} attachments moved`);
+
+      const exportStart = performance.now();
+      const raw = live.export();
+      const exportMs = performance.now() - exportStart;
+      const sealStart = performance.now();
+      const sealed = await encryptSnapshot(raw, dek);
+      const sealMs = performance.now() - sealStart;
+      logMetric('externalized raw database', raw.length, 'bytes', `${formatMb(raw.length)} (was ${formatMb(beforeRaw.length)} with inline attachments)`);
+      logMetric('save breakdown after externalization: export', exportMs, 'ms');
+      logMetric('save breakdown after externalization: seal (AES-GCM)', sealMs, 'ms', `${formatMb(sealed.length)} sealed`);
+
+      const t0 = performance.now();
+      const ok = await saveSnapshot(live, { force: true });
+      const saveMs = performance.now() - t0;
+      expect(ok).toBe(true);
+      logMetric('one full save after externalization (export+seal+IndexedDB)', saveMs, 'ms');
+    } finally {
+      live.close();
+    }
   }, 180_000);
 });

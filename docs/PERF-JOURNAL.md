@@ -502,10 +502,24 @@ The Rust edits are not compiled here (no Rust toolchain in the VM).
 
 ### Items 5–7 — render, loading, bundle
 
-- **Item 5 (pagination/virtualization):** already in place from earlier waves
-  (`DataTable` windowing + GeneralLedger `virtualize`, `usePagination` on CaseList and
-  Billing, windowed case queue). The new item-5 work is the attachment change above:
-  the largest table no longer loads its payloads into React state.
+- **Item 5 (stop loading whole tables into React state / paginate + virtualize):**
+  - Attachment rows: metadata only at boot (item 3 above); bytes load per open case.
+  - Audit trail: React mirrors only the newest **500** rows (`AUDIT_MIRROR_CAP`);
+    SQLite keeps the newest 10,000. The sync merge runs one `ON CONFLICT DO NOTHING`
+    insert per mirrored row, so a full 10,000-row mirror meant up to 10,000 extra
+    statements on every audit change; 500 cuts that by 20x. Each row can carry
+    before/after snapshots, so the mirror is also the largest React collection.
+    Retired invoice numbers no longer come from the mirror: `generateInvoiceNumber`
+    adds `auditRepo.voidedInvoiceRefs()` (full DB trail) to the mirror rows, so an
+    older voided number is never re-issued. Tests: `auditRetention.test.ts` (capped
+    mirror syncs without failure and leaves older history intact; `voidedInvoiceRefs`).
+  - Notifications: `NotificationsView` paginates the filtered list at 50 per page
+    (`usePagination`, resets on tab/search change); select-all still covers the
+    whole filtered list. Test: `tests/components/notificationsPagination.test.tsx`.
+  - Saved Vouchers: the reports table uses `DataTable` windowing
+    (`rowHeight: 56`, `maxHeight: 70vh`); printing still mounts every row.
+  - Already in place from earlier waves: `DataTable` windowing + GeneralLedger
+    `virtualize`, `usePagination` on CaseList and Billing, windowed case queue.
 - **Item 6 (split contexts):** all 62 `useApp()` destructures in `src/components` and
   `src/context` now read narrow slices (`useAppAuth/Data/Actions/Ui/Toast`). `App.tsx`
   reads only auth + navigation; the DEV fixture handle reads the full surface through
@@ -526,12 +540,27 @@ The Rust edits are not compiled here (no Rust toolchain in the VM).
 `--disable-features=msWebOOUI,msPdfOOUI,msSmartScreenProtection --renderer-process-limit=2 --js-flags=--max-old-space-size=512`.
 Not measured in this VM (no WebView2 / desktop run).
 
-### Item 4 — native Rust SQLite with WAL: deferred
+### Item 4 — save cost after attachment work: budget met; native Rust + WAL blocked
 
-Not done. It replaces the whole data layer (sql.js engine, 83 DB test files, migrations,
-incremental sync, encryption, backup/restore) and cannot be compiled here (no Rust
-toolchain). `docs/OPTIMIZATION_PLAN.md` §5 also lists a sql.js rewrite as out of scope for
-optimization. It stays as a separate structural project.
+**Save cost (plan step 4), measured.** The harness now ends with a copy of the database
+with its 1,000 attachments externalized (the production shape after migration 048):
+
+| Metric | Inline fixture | Externalized (production shape) |
+|---|---|---|
+| raw database | 46.70 MB | **7.28 MB** |
+| export | 44.1 ms | **23.6 ms** |
+| seal (AES-GCM) | 183.3 ms | **19.3 ms** |
+| full save (export+seal+IndexedDB) | 167.9 ms | **5.0 ms** |
+
+Guards: `dbScale.test.ts` test 7 (`moved.failed === 0`, 1,000 attachments moved).
+The <100 ms save budget is met in the harness for the externalized database, so no
+new save-path code was needed. Timings are from this VM, not the target laptop.
+
+**Native Rust SQLite + WAL: not done.** It replaces the whole data layer (sql.js engine,
+83 DB test files, migrations, incremental sync, encryption, backup/restore), every DB
+call is synchronous while Tauri `invoke` is async, and it cannot be compiled here (no
+Rust toolchain). `docs/OPTIMIZATION_PLAN.md` §5 also lists a sql.js rewrite as out of
+scope for optimization. It stays as a separate structural project.
 
 ## History
 
@@ -541,9 +570,10 @@ optimization. It stays as a separate structural project.
   resumable externalizer runs at deferred hydration; backup format v3 carries a
   `blobs` map and Export gets an "Include attachment files" option (off = small
   backup, files reported missing on restore). Unit tests assert the database
-  shrinks once inline data moves and a backup without files is smaller. No new
-  harness run in this wave; the harness fixture still inserts inline rows, so
-  its numbers describe the pre-externalization database.
+  shrinks once inline data moves and a backup without files is smaller. The
+  fixture still inserts inline rows (the baseline rows describe that database);
+  the last harness test externalizes a copy and measures the production shape
+  (7.28 MB raw, full save 5.0 ms).
 - **2026-12-23 (follow-up wave):** backup format v2 (gzip plaintext before sealing,
   package 133.3% → 88.6% of raw); harness repaired and extended (save breakdown,
   memory rows); attachments raw rebuild skips the payload SELECT; shell 583 → 251.53 kB;

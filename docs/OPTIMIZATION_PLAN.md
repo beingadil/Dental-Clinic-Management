@@ -177,8 +177,8 @@ Target machine: 4 GB RAM, 2nd-gen i5/i3, 1000+ entries/day. See `docs/PERF-JOURN
 | 1. Measure baseline + budgets | done | `PERF_DB=1 npx vitest run tests/perf/dbScale.test.ts` numbers in the journal |
 | 2. Cut memory copies in save/restore/load | done (JS checks; Rust not compiled here) | `persistenceDesktop`, `atRest` tests; `db_save_bytes` borrows the raw body |
 | 3. Control database growth | done | audit retention cap 10,000 (migration 049, `tests/db/auditRetention.test.ts`); attachment bytes load per open case, not at boot (`tests/db/attachmentStore.test.ts`) |
-| 4. Native Rust SQLite + WAL | **deferred** | full data-layer rewrite; needs a Rust toolchain and a dedicated wave (§5 also lists it as out of scope) |
-| 5. Stop loading whole tables into React state | partial/done | attachments metadata-only at boot; lists already paginated/virtualized (CaseList, Billing, GeneralLedger, case queue) |
+| 4. Native Rust SQLite + WAL | **blocked / deferred** | full data-layer rewrite (sync sql.js API vs async IPC), needs a Rust toolchain and a dedicated wave; §5 lists it as out of scope. The plan's own step 4 (save cost) is done: after attachment externalization the raw DB is 7.28 MB and a full save is 5.0 ms (export 23.6 ms, seal 19.3 ms) in the harness, inside the <100 ms budget |
+| 5. Stop loading whole tables into React state | done | attachments metadata-only at boot; audit mirror capped at 500 rows (DB keeps 10,000; voided invoice numbers read from `auditRepo.voidedInvoiceRefs`); Notifications paginated (50/page); Saved Vouchers `DataTable` virtualized; CaseList, Billing, GeneralLedger, case queue already paginated/windowed |
 | 6. Split-context consumer migration | done | all `src/components` consumers on slice hooks; test mocks updated; `App.tsx` on auth + ui slices |
 | 7. Startup/bundle lazy-load | done earlier | entry lazy, voice + Reports tabs + Insights split; build verified |
 | 8. WebView2 settings | done (unmeasured) | `additionalBrowserArgs` in `tauri.conf.json` |
