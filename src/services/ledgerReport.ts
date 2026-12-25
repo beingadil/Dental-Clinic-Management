@@ -242,11 +242,29 @@ export const voucherBaseNumber = (num?: string): string => {
 export function buildLedgerReport(input: BuildLedgerReportInput): { rows: LedgerReportRow[]; summary: LedgerReportSummary } {
   const cases = input.cases || [];
   const invoices = input.invoices || [];
+  /* Index once instead of scanning every case/invoice per posting: the old
+     .find() chain made this O(entries × (cases + invoices)) on large ledgers.
+     First match wins on duplicate keys, keeping .find() semantics identical. */
+  type InvoiceRef = NonNullable<BuildLedgerReportInput['invoices']>[number];
+  const caseById = new Map<string | undefined, LedgerCaseInfo>();
+  const caseByNumber = new Map<string, LedgerCaseInfo>();
+  for (const c of cases) {
+    if (!caseById.has(c.case_id)) caseById.set(c.case_id, c);
+    const key = (c.case_number || '').toLowerCase();
+    if (!caseByNumber.has(key)) caseByNumber.set(key, c);
+  }
+  const invoiceById = new Map<string, InvoiceRef>();
+  const invoiceByVoucher = new Map<string, InvoiceRef>();
+  for (const i of invoices) {
+    if (i.id !== undefined && !invoiceById.has(i.id)) invoiceById.set(i.id, i);
+    const key = (i.invoice_number || '').toUpperCase();
+    if (!invoiceByVoucher.has(key)) invoiceByVoucher.set(key, i);
+  }
   const findCase = (e: { case_number?: string; case_id?: string }): LedgerCaseInfo | undefined =>
-    cases.find((c) => c.case_id === e.case_id) || cases.find((c) => (c.case_number || '').toLowerCase() === (e.case_number || '').toLowerCase());
-  const findInvoiceByVoucher = (v?: string) => invoices.find((i) => (i.invoice_number || '').toUpperCase() === String(v || '').toUpperCase());
+    caseById.get(e.case_id) || caseByNumber.get((e.case_number || '').toLowerCase());
+  const findInvoiceByVoucher = (v?: string) => invoiceByVoucher.get(String(v || '').toUpperCase());
   const findInvoiceForEntry = (e: { reference_id?: string; reference_number?: string; description?: string }) => {
-    const byId = e.reference_id ? invoices.find((i) => i.id === e.reference_id) : undefined;
+    const byId = e.reference_id ? invoiceById.get(e.reference_id) : undefined;
     if (byId) return byId;
     const byVoucher = findInvoiceByVoucher(e.reference_number);
     if (byVoucher) return byVoucher;
@@ -254,14 +272,15 @@ export function buildLedgerReport(input: BuildLedgerReportInput): { rows: Ledger
     return m ? findInvoiceByVoucher(m[0]) : undefined;
   };
 
-  /* 1. order chronologically, stable */
-  const sorted = input.entries.slice().sort((a, b) => {
-    const ta = Date.parse(a.posted_at || a.date || '');
-    const tb = Date.parse(b.posted_at || b.date || '');
-    const A = isNaN(ta) ? 0 : ta; const B = isNaN(tb) ? 0 : tb;
-    if (A !== B) return A - B;
-    return String(a.id).localeCompare(String(b.id));
-  });
+  /* 1. order chronologically, stable — parse each date once (decorate-sort-
+     undecorate) instead of once per comparison. */
+  const sorted = input.entries
+    .map((e) => {
+      const t = Date.parse(e.posted_at || e.date || '');
+      return { e, t: isNaN(t) ? 0 : t, id: String(e.id) };
+    })
+    .sort((a, b) => (a.t !== b.t ? a.t - b.t : a.id.localeCompare(b.id)))
+    .map((d) => d.e);
 
   /* 2. period + case filtering, tracking opening */
   const periodStart = isoDate(input.periodStart);

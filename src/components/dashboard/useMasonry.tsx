@@ -192,6 +192,7 @@ export const Masonry: React.FC<{
   const containerRef = React.useRef<HTMLDivElement>(null);
   const observers = React.useRef(new Map<string, ResizeObserver>());
   const nodes = React.useRef(new Map<string, HTMLElement>());
+  const batchFrame = React.useRef<number | null>(null);
 
   const [columnCount, setColumnCount] = React.useState(3);
   const [heights, setHeights] = React.useState<Record<string, number>>({});
@@ -215,6 +216,37 @@ export const Masonry: React.FC<{
     };
   }, []);
 
+  /* One batched measurement pass for every panel.
+     Reading `getBoundingClientRect()` inside each ref callback forced a
+     synchronous layout per panel during React's commit (20% of Dashboard
+     mount CPU in a 4x-throttled profile). Reading all nodes together in one
+     pass triggers one layout instead of N, with the same measured heights. */
+  const measureAll = React.useCallback(() => {
+    const measured: Record<string, number> = {};
+    nodes.current.forEach((node, key) => {
+      measured[key] = node.getBoundingClientRect().height;
+    });
+    setHeights((prev) => {
+      let changed = false;
+      for (const key of Object.keys(measured)) {
+        if (Math.abs((prev[key] ?? 0) - measured[key]) >= 0.5) { changed = true; break; }
+      }
+      return changed ? { ...prev, ...measured } : prev;
+    });
+  }, []);
+
+  const scheduleMeasure = React.useCallback(() => {
+    if (batchFrame.current !== null) return;
+    batchFrame.current = requestAnimationFrame(() => {
+      batchFrame.current = null;
+      measureAll();
+    });
+  }, [measureAll]);
+
+  React.useEffect(() => () => {
+    if (batchFrame.current !== null) cancelAnimationFrame(batchFrame.current);
+  }, []);
+
   // One callback per key, kept for the life of the component. An inline
   // `ref={(n) => attach(key, n)}` is a new function every render, so React
   // detaches and re-attaches every panel each time this renders.
@@ -234,15 +266,16 @@ export const Masonry: React.FC<{
     if (!node) return;
 
     nodes.current.set(key, node);
-    const read = () => {
-      const h = node.getBoundingClientRect().height;
-      setHeights((prev) => (Math.abs((prev[key] ?? 0) - h) < 0.5 ? prev : { ...prev, [key]: h }));
-    };
-    read();
-    const ro = new ResizeObserver(read);
+    const ro = new ResizeObserver(scheduleMeasure);
     ro.observe(node);
     observers.current.set(key, ro);
-  }, []);
+  }, [scheduleMeasure]);
+
+  // After commit, one synchronous pass keeps first paint balanced (no flash of
+  // unmeasured rows) while costing a single forced layout for all panels.
+  React.useLayoutEffect(() => {
+    measureAll();
+  }, [measureAll, items, columnCount]);
 
   const refFor = React.useCallback(
     (key: string) => {

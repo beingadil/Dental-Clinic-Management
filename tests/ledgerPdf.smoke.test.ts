@@ -125,7 +125,7 @@ describe('buildLedgerReportPdf', () => {
     expect(pdf).not.toContain('\u2026');
   });
 
-  it('rebalances only when the natural last page has three rows or fewer', () => {
+  it('greedily fills every page, even when a single row is left over', () => {
     const heights = Array(49).fill(20);
 
     const natural = planLedgerPagination(heights, {
@@ -135,11 +135,42 @@ describe('buildLedgerReportPdf', () => {
     expect(natural.rebalance).toBe(false);
     expect(natural.rowsPerPage).toBe(Number.POSITIVE_INFINITY);
 
+    /* The old even-split rebalance turned [23, 23, 3] into [17, 17, 15],
+       leaving ~95mm blank on page 1 of capsule-heavy statements. */
     const orphaned = planLedgerPagination(heights, {
       firstTop: 460, contTop: 460, bottom: 0, summaryNeed: 40,
     });
     expect(orphaned.pageRows).toEqual([23, 23, 3]);
-    expect(orphaned.rebalance).toBe(true);
-    expect(orphaned.rowsPerPage).toBe(17);
+    expect(orphaned.rebalance).toBe(false);
+    expect(orphaned.rowsPerPage).toBe(Number.POSITIVE_INFINITY);
+  });
+
+  it('fills page 1 before moving a single leftover row and the summary to page 2', () => {
+    const rows = Array.from({ length: 13 }, (_, i) => row({
+      id: `r${i}`,
+      voucherNumber: `INV-${String(i + 1).padStart(4, '0')}`,
+      caseNumber: `DS-${String(i + 1).padStart(4, '0')}`,
+      type: i % 3 === 2 ? 'payment' : 'invoice',
+      typeLabel: i % 3 === 2 ? 'Cash Receipt' : 'Invoice',
+      debit: i % 3 === 2 ? 0 : 1000,
+      credit: i % 3 === 2 ? 1000 : 0,
+      balance: 1000,
+      settlement: settlementPill(i % 4 === 0 ? 'unpaid' : 'paid'),
+    }));
+    const { pdf, pageCount } = buildLedgerReportPdf(rows, {
+      openingBalance: 0, totalDebits: 9000, totalCredits: 4000, closingBalance: 5000,
+      transactionCount: 13,
+    }, meta);
+    expect(pageCount).toBe(2);
+    const streams = Array.from(pdf.matchAll(/\/Length \d+ >>\nstream\n([\s\S]*?)\nendstream/g)).map((m) => m[1]);
+    expect(streams).toHaveLength(2);
+    /* Even-split rebalancing put only 7 rows on page 1; greedy filling puts
+       all rows that fit down to the summary reserve (at least 11 here). */
+    const vouchersOn = (s: string) => Array.from(s.matchAll(/INV-\d{4}/g)).map((m) => m[0]);
+    expect(vouchersOn(streams[0]).length).toBeGreaterThanOrEqual(11);
+    expect(streams[0]).not.toContain('TOTAL \\(13 TRANSACTIONS\\)');
+    expect(streams[1]).toContain('TOTAL \\(13 TRANSACTIONS\\)');
+    expect(streams[1]).toContain('ACCOUNT SUMMARY');
+    expect(vouchersOn(streams[0]).length + vouchersOn(streams[1]).length).toBe(13);
   });
 });

@@ -18,8 +18,13 @@
  *     preview shows (PAID / PARTIAL / UNPAID, plus the paid date when settled).
  *     No outstanding figure: the pill names the state, the money columns carry
  *     the amounts.
- *   - Rows never split across pages. The table frame ends at the last row,
- *     rather than drawing an empty full-height grid.
+ *   - Rows never split across pages. Every page is filled greedily from top to
+ *     bottom: the next row starts on a new page only when it (plus the
+ *     totals/summary reserve on the final row) cannot fit, so a single leftover
+ *     row moves to the next page with the grand total and account summary. This
+ *     deliberately avoids an even-split rebalance, which left large blank gaps
+ *     on page 1 of capsule-heavy statements. The table frame ends at the last
+ *     row, rather than drawing an empty full-height grid.
  *   - NO page subtotals. Grand total exactly once, immediately after the last
  *     transaction; account summary kept with it and moved as one block.
  */
@@ -615,11 +620,11 @@ type Page = {
 };
 
 export interface LedgerPagePlan {
-  /** Rows that would appear on each page if pages were filled top to bottom. */
+  /** Rows that fit on each page with greedy top-to-bottom filling. */
   pageRows: number[];
-  /** True when the natural last page is too short and rows are spread evenly. */
-  rebalance: boolean;
-  /** Row cap used while drawing; Infinity means natural filling. */
+  /** Always false: pages are never rebalanced after greedy filling. */
+  rebalance: false;
+  /** Always Infinity: only measured row height breaks a page, never a row cap. */
   rowsPerPage: number;
 }
 
@@ -631,9 +636,11 @@ export interface LedgerPaginationOptions {
 }
 
 /**
- * Decide page breaks from the measured row heights. Natural filling is the
- * default; only a final page with three rows or fewer is rebalanced, because
- * that is the case that reads as an orphaned fragment rather than a statement.
+ * Greedy page breaks from the measured row heights. Each page fills until the
+ * next row (plus the totals/summary reserve on the final row) does not fit;
+ * whatever is left moves to the next page, even a single row. No even-split
+ * rebalancing — spreading rows by count left ~95 mm blank at the bottom of
+ * page 1 on statements with tall case capsules.
  */
 export function planLedgerPagination(
   rowHeights: number[],
@@ -662,15 +669,7 @@ export function planLedgerPagination(
   pageRows.push(rows);
   if (y - summaryNeed < bottom) pageRows.push(0);
 
-  const lastPageRows = pageRows[pageRows.length - 1] || 0;
-  const rebalance = pageRows.length > 1 && lastPageRows <= 3;
-  return {
-    pageRows,
-    rebalance,
-    rowsPerPage: rebalance
-      ? Math.max(1, Math.ceil(rowHeights.length / pageRows.length))
-      : Number.POSITIVE_INFINITY,
-  };
+  return { pageRows, rebalance: false, rowsPerPage: Number.POSITIVE_INFINITY };
 }
 
 /** Build the professional A4-portrait General Ledger PDF. */
@@ -690,9 +689,6 @@ export function buildLedgerReportPdf(
   const summaryH = 16 + 4 * 11 + 8 + 10;
   const totalsH = 24;
   const summaryBlockH = totalsH + summaryH + 10;
-
-  const plan = planLedgerPagination(laid.map((r) => r.h), { summaryNeed: summaryBlockH });
-  const rowsPerPage = plan.rowsPerPage;
 
   const pages: Page[] = [];
   let page: Page;
@@ -714,7 +710,6 @@ export function buildLedgerReportPdf(
 
   page = openPage(true, true);
   let cursorY = page.top;
-  let rowsOnPage = 0;
 
   if (!laid.length) {
     page.ops.push({ kind: 'text', x: MARGIN + mm(1.5), y: cursorY - 14, size: 8, grey: 0.4, text: 'No transactions in this period.' });
@@ -723,13 +718,12 @@ export function buildLedgerReportPdf(
 
   for (let i = 0; i < laid.length; i++) {
     const r = laid[i];
-    /* The last transaction must stay with the totals and summary block. */
+    /* Greedy fill: break only when the row (and, on the last row, the totals
+       and summary block kept with it) cannot fit on this page. */
     const reserve = i === laid.length - 1 ? summaryBlockH : 0;
-    const pageIsFull = rowsOnPage >= rowsPerPage && i < laid.length - 1;
-    if (pageIsFull || cursorY - r.h < CONTENT_BOTTOM + reserve) {
+    if (cursorY - r.h < CONTENT_BOTTOM + reserve) {
       page = openPage(false, true);
       cursorY = page.top;
-      rowsOnPage = 0;
     }
     const yTop = cursorY;
     const yBottom = yTop - r.h;
@@ -780,7 +774,6 @@ export function buildLedgerReportPdf(
 
     cursorY = yBottom;
     page.frameBottom = yBottom;
-    rowsOnPage++;
   }
 
   /* ---- grand total + account summary, exactly once, kept together ---- */

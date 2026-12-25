@@ -4,34 +4,10 @@ import { Compass, LayoutDashboard } from 'lucide-react';
 /**
  * What the main area shows when there is no view to show.
  *
- * Two distinct empty states, because they mean different things to the
- * operator:
- *
- * - `ViewLoadingFallback` is the Suspense fallback while a lazy view chunk
- *   resolves. It must be something, not `null`: a nav click clears the old
- *   view instantly, and a blank page reads as a failed navigation.
- * - `UnknownView` is a view id the shell does not know (a hallucinated Jarvis
- *   target, a stale saved view, a renamed id). It names the id and offers the
- *   one action that always makes sense.
+ * `UnknownView` is a view id the shell does not know (a hallucinated
+ * target, a stale saved view, a renamed id). It names the id and offers
+ * one action that always makes sense.
  */
-
-export const ViewLoadingFallback: React.FC = () => (
-  <div
-    role="status"
-    aria-live="polite"
-    aria-label="Loading view"
-    className="animate-pulse space-y-4 p-1"
-  >
-    <div className="h-7 w-56 rounded-lg bg-ds-sunken" />
-    <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-4">
-      {[0, 1, 2, 3].map((i) => (
-        <div key={i} className="h-24 rounded-xl border border-ds-line bg-ds-surface/60" />
-      ))}
-    </div>
-    <div className="h-64 rounded-xl border border-ds-line bg-ds-surface/60" />
-  </div>
-);
-
 export const UnknownView: React.FC<{ view: string; onGoHome: () => void }> = ({ view, onGoHome }) => (
   <div
     role="alert"

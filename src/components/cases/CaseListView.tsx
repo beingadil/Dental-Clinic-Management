@@ -90,25 +90,40 @@ const compareCaseNumbers = (a: string, b: string): number => {
  * `YYYY-MM-DD HH:mm`, slash dates, date-only days and blanks. Comparing them as
  * raw strings put older timestamped rows above newer date-only ones and blanks
  * at the top of "Newest first".
+ *
+ * The parse is pure: memoize it per distinct text so sorting many cases with
+ * the same dates (the common case) does not re-parse on every comparison.
  */
+const parseCache = new Map<string, number | null>();
 const parseStoredDate = (value?: string | null): number | null => {
   const text = String(value ?? '').trim();
   if (!text) return null;
+  const cached = parseCache.get(text);
+  if (cached !== undefined) return cached;
   // ISO with an optional zone: Date.parse honours Z / ±HH:MM.
   if (/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}/.test(text)) {
     const ms = Date.parse(text);
-    return Number.isNaN(ms) ? null : ms;
+    const result = Number.isNaN(ms) ? null : ms;
+    parseCache.set(text, result);
+    return result;
   }
   // Local wall-clock shapes: YYYY-MM-DD [HH:MM[:SS]] or YYYY/MM/DD ...
   const m = /^(\d{4})[-/](\d{1,2})[-/](\d{1,2})(?:[ T](\d{1,2}):(\d{2})(?::(\d{2}))?)?$/.exec(text);
-  if (!m) return null;
+  if (!m) {
+    parseCache.set(text, null);
+    return null;
+  }
   const year = Number(m[1]);
   const month = Number(m[2]);
   const day = Number(m[3]);
   const ms = new Date(year, month - 1, day, Number(m[4] ?? 0), Number(m[5] ?? 0), Number(m[6] ?? 0)).getTime();
   const d = new Date(ms);
   // Reject impossible dates like 2026-02-31 instead of silently rolling over.
-  if (Number.isNaN(ms) || d.getFullYear() !== year || d.getMonth() !== month - 1 || d.getDate() !== day) return null;
+  if (Number.isNaN(ms) || d.getFullYear() !== year || d.getMonth() !== month - 1 || d.getDate() !== day) {
+    parseCache.set(text, null);
+    return null;
+  }
+  parseCache.set(text, ms);
   return ms;
 };
 
@@ -124,14 +139,22 @@ const hasTimeOfDay = (value?: string | null): boolean =>
  * were entered. Backdated history from other days is ignored, and when no time
  * is recoverable the comparator returns 0 (stable order, no guessed tie-break).
  */
+const caseCreatedMsCache = new WeakMap<DentalCase, number | null>();
 const caseCreatedMs = (c: DentalCase): number | null => {
+  const cached = caseCreatedMsCache.get(c);
+  if (cached !== undefined) return cached;
   const direct = parseStoredDate(c.created_at);
-  if (direct !== null && hasTimeOfDay(c.created_at)) return direct;
-  const day = String(c.created_at ?? '').trim().slice(0, 10);
-  const sameDay = (c.history || [])
-    .map((h) => parseStoredDate(h.timestamp))
-    .filter((ms): ms is number => ms !== null && getDateStr(new Date(ms)) === day);
-  return sameDay.length > 0 ? Math.min(...sameDay) : direct;
+  let result: number | null;
+  if (direct !== null && hasTimeOfDay(c.created_at)) result = direct;
+  else {
+    const day = String(c.created_at ?? '').trim().slice(0, 10);
+    const sameDay = (c.history || [])
+      .map((h) => parseStoredDate(h.timestamp))
+      .filter((ms): ms is number => ms !== null && getDateStr(new Date(ms)) === day);
+    result = sameDay.length > 0 ? Math.min(...sameDay) : direct;
+  }
+  caseCreatedMsCache.set(c, result);
+  return result;
 };
 
 /** Blank/unreadable values always sort last, even when the direction flips. */

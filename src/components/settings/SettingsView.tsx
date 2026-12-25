@@ -36,7 +36,7 @@ import { UpdatesTab } from './UpdatesTab';
 
 
 /** Settings container (P3 split): header, tabs, shared backupMessage +
-    liveTableStats; each tab lives in its own file. */
+    deferred SQLite row total; each tab lives in its own file. */
 export const SettingsView: React.FC = () => {
   const { user } = useAppAuth();
   // F2: tab visibility now FOLLOWS the permission matrix. canManageSystem is

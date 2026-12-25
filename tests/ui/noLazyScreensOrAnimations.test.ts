@@ -28,9 +28,7 @@ describe('no lazy screens or lazy animations', () => {
       const src = readFileSync(file, 'utf8');
       expect(src, file).not.toMatch(/\blazy\(/);
       expect(src, file).not.toMatch(/<Suspense\b/);
-      if (!file.endsWith('ViewFallbacks.tsx')) {
-        expect(src, file).not.toContain('ViewLoadingFallback');
-      }
+      expect(src, file).not.toContain('ViewLoadingFallback');
     }
   });
 

@@ -1,14 +1,25 @@
+## [2.48.25] - 2026-12-25
+
+### Fixed
+- **General Ledger PDF page-1 blank space**: removed the even-split "rebalance" rule in `src/lib/ledgerPdf.ts`. Every page is now filled greedily from measured row heights; leftover rows (even a single entry) move to the next page together with the grand total and account summary. The case capsule on invoice rows is unchanged. A 13-row capsule-heavy statement now fills page 1 with 12 rows instead of 7 with ~95 mm blank.
+
+### Changed
+- **`buildLedgerReport` lookup indexing**: case/invoice lookups now use prebuilt maps instead of scanning the arrays per posting (measured 22.5 ms → 5.0 ms for 400 entries × 400 cases × 400 invoices); the sort comparator parses each date once (decorate-sort-undecorate) instead of once per comparison.
+- **Case list sort memoization**: `parseStoredDate` and `caseCreatedMs` are now cached per distinct value/case, so `compareCases` no longer re-parses dates for every comparison.
+- **Dashboard masonry batching**: panel height reads are batched into one layout pass instead of one `getBoundingClientRect()` per panel (forced layout count during Dashboard mount dropped; 20% → 16% of dashboard-mount CPU in a 4x CPU-throttled profile).
+- **No lazy screens anywhere (reports finished)**: `ReportsView` still had 8 `lazy()` components (all Reports tabs + 3 modals) and 2 `Suspense` boundaries; v2.48.24 shipped the shell/settings no-lazy work but not reports. All reports tabs and modals are now static imports — no JS chunk fetch on a Reports tab click (~516 ms → no chunk fetch). The no-lazy test now sweeps every `.tsx` under `src/`.
+- **Dead lazy-loading code removed**: the unused `ViewLoadingFallback` Suspense placeholder is gone; `ViewFallbacks.tsx` keeps `UnknownView` (unknown screen / hallucinated Jarvis target).
+- **Dependency audit clean**: `npm audit` reports 0 vulnerabilities (`semver` 6.3.2 / 7.8.6).
+
 ## [2.48.24] - 2026-12-25
 
 ### Changed
 - **perf: eliminate interaction jank across measures A-C**: React.memo on Sidebar, Header, CaseListView, DashboardView, CaseDetailModal and VoiceShell/VoiceOrb; stable handler props in App.tsx; search input debounced 150ms (popover still opens immediately) with searchTerm isolated in AppSearchContext; VAD poll interval 300ms -> 500ms; VoiceShell toggle wrapped in useCallback; will-change: transform removed from `.app-room-orb`; global CSS neutraliser (animation/transition/filter/backdrop-filter disabled) added to index.css and the dashboard stylesheets, verified in the built bundle and at runtime (C2). C3 found no offscreen panels (views mount conditionally). Profiling (D1-D3) could not run in this environment (no React DevTools extension available).
 
-
 ## [2.48.23] - 2026-12-25
 
 ### Changed
 - **perf(desktop): eliminate lazy screens and cursor-hover animation jank**: the App shell, all views, VoiceLayer and all 11 Settings tabs are now static imports (no lazy JS chunks); a global CSS neutraliser disables animation/transition/filter/backdrop-filter effects that repaint on cursor hover; Settings' per-table COUNT(*) sweep is deferred to idle. Opening Settings went from ~487ms with two lazy chunks to ~87ms with zero chunks.
-
 
 ## [2.48.22] - 2026-12-24
 
