@@ -1,3 +1,9 @@
+## [2.48.24] - 2026-12-25
+
+### Changed
+- **perf: eliminate interaction jank across measures A-C**: React.memo on Sidebar, Header, CaseListView, DashboardView, CaseDetailModal and VoiceShell/VoiceOrb; stable handler props in App.tsx; search input debounced 150ms (popover still opens immediately) with searchTerm isolated in AppSearchContext; VAD poll interval 300ms -> 500ms; VoiceShell toggle wrapped in useCallback; will-change: transform removed from `.app-room-orb`; global CSS neutraliser (animation/transition/filter/backdrop-filter disabled) added to index.css and the dashboard stylesheets, verified in the built bundle and at runtime (C2). C3 found no offscreen panels (views mount conditionally). Profiling (D1-D3) could not run in this environment (no React DevTools extension available).
+
+
 ## [2.48.23] - 2026-12-25
 
 ### Changed
