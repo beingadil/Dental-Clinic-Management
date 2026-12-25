@@ -562,6 +562,40 @@ call is synchronous while Tauri `invoke` is async, and it cannot be compiled her
 Rust toolchain). `docs/OPTIMIZATION_PLAN.md` §5 also lists a sql.js rewrite as out of
 scope for optimization. It stays as a separate structural project.
 
+## L0 - 10x large-database baseline - 2026-12-25
+
+Harness: `$env:PERF_DB_LARGE=1; npx vitest run tests/perf/dbScaleLarge.test.ts`
+(`PERF_DB_LARGE=1 npx vitest run tests/perf/dbScaleLarge.test.ts` on bash).
+Fixture: 10,000 cases / 10,000 invoices / 50,000 payments / 60,000 journal
+entries / 120,000 journal lines / 500 notifications / 2,000 audit events,
+0 inline attachments (production externalized-blob shape). Raw database
+**63,217,664 B (60.29 MB)**, sealed 60.29 MB.
+
+| Metric | L0 value | Kind | Guard |
+|---|---|---|---|
+| boot-to-ready | 435.2 ms | timing | - |
+| boot statements | 131 (`run=59 all=16 get=56`) | count | <= 200 |
+| RSS after boot | 876.7 MB | memory | logged |
+| one full sync (dispatch->settled) | 5,271.4 ms | timing | - |
+| one full sync statements | 25,031 (25,000 `case_teeth` inserts) | count | <= 30,000 |
+| RSS after full sync | 1,008.3 MB | memory | logged |
+| one leaf-only sync (dispatch->settled) | 5,008.0 ms | timing | - |
+| one leaf-only sync statements | 31 | count | <= 100 |
+| export / seal / full save | 11.1 / 52.6 / 46.9 ms | timing | - |
+| RSS after save | 1,430.4 MB | memory | logged |
+| IndexedDB snapshot payload | 63,217,664 B (60.29 MB) | size | exact |
+| one scheduled backup | 1,475.4 ms | timing | - |
+| backup package | 15,886,193 B (25.1% of raw) | size | <= 50% raw |
+| one restore | 1,799.5 ms (133,938 manifest rows) | timing | - |
+| RSS after restore | 1,709.7 MB | memory | logged |
+
+**Reading L0:** even with attachment bytes externalized, 10x transactional rows
+produce a 60.29 MB SQLite file and **1.71 GB peak RSS** on a 60 MB database.
+The full sync is dominated by 25,000 `case_teeth` inserts; the leaf-only sync
+issues only 31 SQL statements yet still takes ~5 s wall clock, so the cost is
+JS-side diffing of whole tables in `IncrementalTx`, not SQLite. These are the
+targets for L1-L3.
+
 ## History
 
 - **2026-12-23 (attachments off SQLite, v2.48.14):** attachment bytes moved to an
