@@ -596,6 +596,33 @@ issues only 31 SQL statements yet still takes ~5 s wall clock, so the cost is
 JS-side diffing of whole tables in `IncrementalTx`, not SQLite. These are the
 targets for L1-L3.
 
+## L1 - native Rust SQLite WAL service - 2026-12-25
+
+**Shipped (L1a/L1b foundation):**
+- `src-tauri/src/native_db.rs`: persistent `rusqlite::Connection` with
+  `journal_mode=WAL`, `synchronous=NORMAL`, `foreign_keys=ON`, `busy_timeout`,
+  32 MB cache, mmap_size; atomic parameterised delta apply (`native_db_apply`),
+  bounded paged reads (`native_db_query_page`, limit <= 500, identifier/clause
+  validation), `PRAGMA optimize` + freelist-gated `VACUUM` + WAL checkpoint
+  (`native_db_maintenance`), `VACUUM INTO` online backup (`native_db_backup`),
+  stats + `quick_check`. Seven Tauri commands registered in `lib.rs`.
+- `src/db/nativeDb.ts`: typed desktop-only IPC client; `tests/db/nativeDb.test.ts`
+  guards command mapping and browser refusal.
+- Verification: `cargo test --release --manifest-path src-tauri/Cargo.toml --lib`
+  122/122 pass (4 new native_db tests cover WAL persistence, atomic rollback,
+  paged bounds/injection rejection, compaction and `VACUUM INTO`);
+  `npx vitest run tests/db/nativeDb.test.ts` 2/2 pass.
+
+**Deferred canonical cutover (explicit):** Rust taking ownership of the live
+database file is a structural rewrite, not an optimization step. It requires
+converting ~653 synchronous `getDatabase()`/`.run`/`.all`/`.get` call sites to
+async IPC, re-certifying AES-GCM at-rest encryption (SQLCipher or Rust-side
+page encryption), and re-validating backup/restore/single-instance contracts
+across ~83 DB test files. The whole-file sealed snapshot stays authoritative
+for this wave; L2-L6 reduce statement counts, JS diff work, growth and memory
+against the existing engine, and L5 uses the native service for `.bak`
+verification.
+
 ## History
 
 - **2026-12-23 (attachments off SQLite, v2.48.14):** attachment bytes moved to an
