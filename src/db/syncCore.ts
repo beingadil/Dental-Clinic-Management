@@ -5,6 +5,7 @@ import { toStoredNeedsTeeth } from '../utils/catalogToothRequirement';
 import { nextFreeNumber, realignSequences, SEQ_KEYS, storedDocumentNumber } from './sequences';
 import { normalizeTimestamp } from '../utils/dateUtils';
 import { IncrementalTx } from './incrementalTx';
+import type { SqlValue } from './engine';
 import { AUDIT_RETENTION_CUTOFF_KEY, AUDIT_RETENTION_PASS_KEY } from './migrations';
 
 /**
@@ -542,6 +543,9 @@ function syncNow(c: SyncCollections, prev?: SyncCollections | null): void {
     // Child tables are wiped explicitly: the rebuild below re-inserts every row,
     // and FK cascade cannot be relied upon on every engine/connection.
     // (children already emptied up front for FK-safe ordering)
+    // Batch case_teeth into multi-row INSERTs: one statement per 100 teeth
+    // instead of one per tooth (25,000 -> 250 statements at 10k cases).
+    const toothRows: SqlValue[][] = [];
     for (const cse of c.cases) {
       if (!liveLabIds.has(cse.lab_id)) continue; // cases.lab_id FK -> labs
       const caseNumber = healDocumentNumber(
@@ -578,12 +582,8 @@ function syncNow(c: SyncCollections, prev?: SyncCollections | null): void {
           if (seenTeeth.has(tooth)) continue; // PK (case_id, tooth_number): one row per tooth
           seenTeeth.add(tooth);
           const d = details[tooth] || {};
-          tx.run(
-            `INSERT INTO case_teeth (case_id, tooth_number, shade, prep_type, material, notes, implant_brand, implant_size)
-             VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
-            [cse.id, tooth, d.shade ?? null, d.prep_type ?? null, d.material ?? null,
-             d.notes ?? null, d.implant_brand ?? null, d.implant_size ?? null]
-          );
+          toothRows.push([cse.id, tooth, d.shade ?? null, d.prep_type ?? null, d.material ?? null,
+            d.notes ?? null, d.implant_brand ?? null, d.implant_size ?? null]);
         }
       }
       for (const h of cse.history || []) {
@@ -629,6 +629,18 @@ function syncNow(c: SyncCollections, prev?: SyncCollections | null): void {
            `cases/${cse.id}/${a.id}`, blobRef ? '' : (a.file_url ?? ''), a.uploaded_by ?? null, a.uploaded_at ?? now, blobRef]
         );
       }
+    }
+    // 100 rows x 8 columns = 800 bound parameters, safely under SQLite's
+    // 999-variable floor on older builds. Case rows are already inserted, so
+    // the case_teeth FK is satisfied by every chunk.
+    for (let i = 0; i < toothRows.length; i += 100) {
+      const chunk = toothRows.slice(i, i + 100);
+      const placeholders = chunk.map(() => '(?, ?, ?, ?, ?, ?, ?, ?)').join(', ');
+      tx.run(
+        `INSERT INTO case_teeth (case_id, tooth_number, shade, prep_type, material, notes, implant_brand, implant_size)
+         VALUES ${placeholders}`,
+        chunk.flat(),
+      );
     }
 
     // ── QC inspections (append-only stream, child of cases) — after cases ──

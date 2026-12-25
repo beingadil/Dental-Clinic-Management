@@ -623,6 +623,36 @@ for this wave; L2-L6 reduce statement counts, JS diff work, growth and memory
 against the existing engine, and L5 uses the native service for `.bak`
 verification.
 
+## L2 - indexed SQL and batched writes - 2026-12-25
+
+| Metric (L0 10x fixture) | L0 | After L2 | Kind | Guard |
+|---|---|---|---|---|
+| one full sync statements | 25,031 | **281** (-98.9%) | count | <= 500 (was 30,000) |
+| `case_teeth` inserts per sync | 25,000 | **250** multi-row INSERTs | count | `topSql` logged |
+| boot-to-ready | 435.2 ms | 342.9 ms | timing | - |
+| boot statements | 131 | 132 (migration 050) | count | <= 200 |
+| full suite | 2,767 tests | **2,771 tests** | count | all green |
+
+Changes:
+- `src/db/syncCore.ts`: batch `case_teeth` rows into 100-row multi-row
+  `INSERT ... VALUES (...), (...)` statements (800 bound parameters, under
+  SQLite's 999-variable floor), after all parent `cases` rows are inserted.
+- `src/db/migrations.ts` 050 `document_number_indexes`: index
+  `invoices.invoice_number`, `payments.payment_number`,
+  `advance_payments.payment_number`, `account_adjustments.adjustment_number`,
+  `journal_entries.journal_number` (cases already had `idx_cases_number`).
+  Index count guard raised deliberately 26 -> 31 in `dbFootprint.test.ts`;
+  `docs/DATABASE.md` updated to v50.
+- `src/db/sequences.ts`: `maxInDocuments` now computes the floor in SQL via a
+  `MAX(CASE ...)` over an index range (`'PREFIX-' <= v < 'PREFIX.'`) instead of
+  streaming every document number into JS. `tests/db/documentNumberIndex.test.ts`
+  pins equivalence with `maxDocumentSeq` across legacy/year/sliced formats and
+  asserts `EXPLAIN QUERY PLAN` uses the new indexes.
+
+Wall-clock note: full sync stayed ~4.9 s despite the 99% statement drop, and a
+leaf-only sync still takes ~4.9 s for 31 statements. The remaining cost is
+JS-side whole-table diffing in `IncrementalTx` and React state, addressed in L3.
+
 ## History
 
 - **2026-12-23 (attachments off SQLite, v2.48.14):** attachment bytes moved to an

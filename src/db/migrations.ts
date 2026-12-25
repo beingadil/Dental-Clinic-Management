@@ -2533,6 +2533,21 @@ export const MIGRATION_049_AUDIT_EVENT_RETENTION: Migration = {
   ],
 };
 
+/** 050 - index document-number columns so sequence floor queries are range
+ *  seeks instead of full-table scans on large databases. */
+export const MIGRATION_050_DOCUMENT_NUMBER_INDEXES: Migration = {
+  version: 50,
+  name: 'document_number_indexes',
+  statements: [
+    `CREATE INDEX IF NOT EXISTS idx_invoices_number ON invoices(invoice_number)`,
+    `CREATE INDEX IF NOT EXISTS idx_payments_number ON payments(payment_number)`,
+    `CREATE INDEX IF NOT EXISTS idx_advance_payments_number ON advance_payments(payment_number)`,
+    `CREATE INDEX IF NOT EXISTS idx_account_adjustments_number ON account_adjustments(adjustment_number)`,
+    `CREATE INDEX IF NOT EXISTS idx_journal_entries_number ON journal_entries(journal_number)`,
+    `INSERT OR REPLACE INTO app_meta (key, value) VALUES ('schema_version', '50')`,
+  ],
+};
+
 export const MIGRATIONS: Migration[] = [  MIGRATION_001_INITIAL_SCHEMA,
   MIGRATION_002_PRAGMAS_AND_FTS,
   MIGRATION_003_DEMO_FIXTURES,
@@ -2582,6 +2597,7 @@ export const MIGRATIONS: Migration[] = [  MIGRATION_001_INITIAL_SCHEMA,
   MIGRATION_047_CLEAN_ORPHAN_JOURNALS,
   MIGRATION_048_ATTACHMENT_BLOB_REF,
   MIGRATION_049_AUDIT_EVENT_RETENTION,
+  MIGRATION_050_DOCUMENT_NUMBER_INDEXES,
 ];
 
 /**

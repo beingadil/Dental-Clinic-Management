@@ -45,7 +45,7 @@ function envInt(name: string, fallback: number): number {
  * entry explaining why.
  */
 const BOOT_STATEMENT_CEILING = 200;
-const SYNC_STATEMENT_CEILING = 30_000;
+const SYNC_STATEMENT_CEILING = 500;
 const LEAF_SYNC_STATEMENT_CEILING = 100;
 const BACKUP_RATIO_CEILING = 0.5;
 

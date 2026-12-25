@@ -58,13 +58,26 @@ const SEQ_SOURCES: Record<string, SequenceSource> = {
   [SEQ_KEYS.journal]: { table: 'journal_entries', column: 'journal_number', prefix: 'JE' },
 };
 
-/** Highest sequence number the documents of one series already carry. */
+/**
+ * Highest sequence number the documents of one series already carry, computed
+ * in SQL instead of streaming every number column into JS. All prefixes are
+ * ASCII letters, so `PREFIX- <= v < PREFIX.` is an index range scan; the CASE
+ * mirrors `maxDocumentSeq` for year-prefixed (`PAY-2026-0009-2 -> 9`) and
+ * legacy/sliced (`PAY-0012-1 -> 12`) forms.
+ */
 function maxInDocuments(tx: TransactionApi, source: SequenceSource): number {
-  const rows = tx.all<Record<string, unknown>>(
-    `SELECT ${source.column} AS value FROM ${source.table}` +
-      ` WHERE ${source.column} IS NOT NULL${source.where ? ` AND ${source.where}` : ''}`
-  );
-  return maxDocumentSeq(rows.map((r) => String(r.value ?? '')), source.prefix);
+  const { table, column, prefix, where } = source;
+  const row = tx.all<{ value: number | null }>(
+    `SELECT MAX(
+       CASE WHEN ${column} GLOB '${prefix}-[0-9][0-9][0-9][0-9]-[0-9][0-9][0-9][0-9]*'
+            THEN CAST(SUBSTR(${column}, ${prefix.length + 7}) AS INTEGER)
+            ELSE CAST(SUBSTR(${column}, ${prefix.length + 2}) AS INTEGER)
+       END
+     ) AS value FROM ${table}
+      WHERE ${column} >= '${prefix}-' AND ${column} < '${prefix}.'` +
+      (where ? ` AND ${where}` : ''),
+  )[0];
+  return Number(row?.value ?? 0);
 }
 
 /** Smallest value a counter may take without colliding with a document. */
