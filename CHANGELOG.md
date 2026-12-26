@@ -1,3 +1,9 @@
+## [2.48.26] - 2026-12-26
+
+### Changed
+- **Workstation table row windowing**: `CaseListView` now enables `DataTable`'s existing virtualization (50-row page, ~15-20 rows mounted near the viewport), with `onRowClick` carrying the row instead of an index into `tbody`. Measured in the production bundle with 300 cases at 4x CPU throttle: Workstation switch max frame 1512 ms -> 714 ms (-53%), Layout 0.30 s -> 0.16 s (-46%), DOM nodes +3000 -> +1130 (-62%). Printing still mounts every row.
+- **Dashboard masonry without forced layout**: panel heights now come from `ResizeObserver` entries instead of `getBoundingClientRect()` in `useLayoutEffect`; the synchronous read remains only as a fallback for environments without a native observer. Measured with 2,000 cases at 4x CPU throttle: LayoutCount 26 -> 6 (-77%), Layout 0.29 s -> 0.15 s (-48%), Dashboard switch Task 1.79 s -> 1.44 s (-20%).
+
 ## [2.48.25] - 2026-12-25
 
 ### Fixed

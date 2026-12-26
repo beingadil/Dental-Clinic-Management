@@ -1276,27 +1276,19 @@ const CaseListViewInner: React.FC<CaseListViewProps> = ({ onOpenNewCaseModal }) 
               />
             </div>
           ) : (
-            /* `DataTable` has no per-row click slot, so this wrapper delegates:
-               the click is resolved back to a case by the clicked `<tr>`'s
-               position among this table's body rows (DataTable renders `data`
-               in order, one row per entry). The cells that used to swallow the
-               row click still do — the checkbox and the status/progress block
-               both call `e.stopPropagation()`, which stops this React handler
-               just as it used to stop the `<tr>` one. `cursor-pointer` now
-               lives in `rowClassName` for the same reason. */
-            <div
-              onClick={(e) => {
-                const table = e.currentTarget.querySelector('table');
-                const tr = (e.target as HTMLElement).closest('tbody tr');
-                const body = tr?.parentElement;
-                if (!table || !tr || !body || !table.contains(tr)) return;
-                const clicked = visibleFilteredCases[Array.from(body.children).indexOf(tr)];
-                if (clicked) setViewedCaseId(clicked.id);
-              }}
-            >
+            /* Windowed: a page of 50 cases mounts only the rows near the
+               viewport, so a large workstation does not pay for thousands of
+               DOM nodes on every view switch. `onRowClick` carries the actual
+               case (the old index-into-tbody delegation broke once rows were
+               windowed). Controls that must not open the viewer still call
+               `e.stopPropagation()`, and DataTable mounts every row while
+               printing so Ctrl+P keeps the whole page. */
+            <div>
               <DataTable
                 data={visibleFilteredCases}
                 rowKey={(c) => c.id}
+                onRowClick={(c) => setViewedCaseId(c.id)}
+                virtualize={{ rowHeight: 56, overscan: 6, maxHeight: 'calc(100vh - 360px)' }}
                 /* v3: a late row is marked by a 2px late rule at its leading
                    edge, not by a rose wash across the whole row.
 
