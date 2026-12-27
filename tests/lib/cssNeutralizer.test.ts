@@ -1,6 +1,7 @@
 import { describe, it, expect } from 'vitest';
 import { existsSync, readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
+import { fileURLToPath } from 'node:url';
 
 /**
  * The desktop interaction performance fix is a global CSS neutralizer: motion,
@@ -11,7 +12,7 @@ import { resolve } from 'node:path';
  * `dist` from the current tree is present (the `perf` / build workflow produces
  * one); it is skipped on a fresh checkout rather than failing the unit suite.
  */
-const root = resolve(new URL('../..', import.meta.url).pathname);
+const root = resolve(fileURLToPath(new URL('../..', import.meta.url)));
 const read = (path: string) => readFileSync(resolve(root, path), 'utf8');
 
 const NEUTRALIZER = [

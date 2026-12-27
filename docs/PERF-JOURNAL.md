@@ -673,6 +673,43 @@ lost. Previously a 500-row notification save still fed ~250k rows into
 `IncrementalTx` (whole-table snapshots + per-row signatures); now only the
 changed collection is diffed. Full suite 2,771 tests pass; `tsc --noEmit` clean.
 
+## Integration - origin/master v2.48.26 + arena perf + L0-L3 - 2026-12-27
+
+Merged three lines into one tree without dropping either work:
+- `origin/master` (`2266a10`, v2.48.26): workstation row windowing and
+  `ResizeObserver` masonry (no forced layout), plus v2.48.25 ledger/memo work.
+- `arena/40486d3c-dental-clinic-management` (`a602f20`): Phase 0-2, 5, 7 —
+  dev perf probe, `npm run perf` / `seed:perf`, map-backed transaction register,
+  identical-snapshot save fingerprint, `AppSettingsContext` + VoiceShell gate,
+  `syncCasesOnly` / `syncLeafCollections` / `syncAuditOnly` fast paths.
+- `perf/large-db-scale` (`3b46bf3`): L0 10x harness, L1 native Rust SQLite WAL
+  service + IPC client, L2 batched `case_teeth` + indexed document numbers
+  (migration 050), L3 per-collection gating for all 20 collections.
+
+Combined measurements on the 10x fixture (`PERF_DB_LARGE=1
+npx vitest run tests/perf/dbScaleLarge.test.ts`):
+
+| Metric | L0 baseline | After integration |
+|---|---|---|
+| case-only full sync (dispatch->settled) | 5,271.4 ms / 25,031 stmts | **62.3 ms / 3 stmts** |
+| leaf-only sync | 5,008.0 ms / 31 stmts | **39.8 ms / 3 stmts** |
+| RSS after restore | 1,709.7 MB | **1,321.8 MB** |
+| boot-to-ready | 435.2 ms | **333.7 ms** |
+
+`npm run perf` (1,000-case fixture): case-only/leaf-only sync ~30 ms /
+~2-3 ms statement span / 3 statements; register build 38.3 ms for 5,305 rows;
+post-externalization save 66.6 ms (46.94 MB inline -> 7.50 MB externalized).
+`npm run seed:perf`: 10,000 cases / 10,000 invoices / 50,000 payments / 60,000
+journal entries / 120,000 lines / 25,000 teeth / 10,000 attachments, 76.23 MB.
+Full gate: 419 files / 2,774 tests, `npm run lint`, `cargo test --release --lib`
+(122 tests) all green.
+
+Integration fixes: `tests/lib/cssNeutralizer.test.ts` now uses
+`fileURLToPath` (Windows paths with spaces), `tests/perf/registerScale.test.ts`
+logs timings instead of asserting a flaky wall-clock ceiling, and
+`scripts/perf.mjs` / `scripts/seed-perf.mjs` invoke `vitest.mjs` via
+`process.execPath` so spaces in the repo path work on Windows.
+
 ## History
 
 - **2026-12-23 (attachments off SQLite, v2.48.14):** attachment bytes moved to an

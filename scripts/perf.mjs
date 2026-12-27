@@ -8,8 +8,8 @@ import { fileURLToPath } from 'node:url';
 import { dirname, join } from 'node:path';
 
 const root = dirname(dirname(fileURLToPath(import.meta.url)));
-const bin = join(root, 'node_modules', '.bin', process.platform === 'win32' ? 'vitest.cmd' : 'vitest');
-const result = spawnSync(bin, ['run', 'tests/perf', '--reporter=verbose'], {
+const vitest = join(root, 'node_modules', 'vitest', 'vitest.mjs');
+const result = spawnSync(process.execPath, [vitest, 'run', 'tests/perf', '--reporter=verbose'], {
   cwd: root,
   stdio: 'inherit',
   env: { ...process.env, PERF_DB: '1' },
