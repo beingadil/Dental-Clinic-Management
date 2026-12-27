@@ -26,7 +26,7 @@ each phase below has exactly one owner and one verification command.
 | 2 Incremental sync | **done** | `syncCasesOnly`, `syncLeafCollections`, `syncAuditOnly`, `FAST_SYNC_KEYS`; `npm run perf` leaf-only/case-only ~30 ms / 2-3 ms span / 3 stmts |
 | 3 SQLite Web Worker | **not implemented** (see §2.1) | structural, shared with L1b/L6 |
 | 4 Per-domain contexts | **partial** (see §2.2) | `AppSettingsContext` only |
-| 5 Persistence/backup/memory | **partial** (see §2.3, §2.5) | identical-snapshot FNV-1a fingerprint; `.bak` `quick_check` now wired via `native_db_verify_file` |
+| 5 Persistence/backup/memory | **partial** (see §2.3, §2.5) | identical-snapshot FNV-1a fingerprint; `.bak` `quick_check` via `native_db_verify_file`; snapshot/backup sealing and opening now run in a Web Worker (§2.3) |
 | 6 Startup/bundle | **intentionally static** (see §2.4) | desktop shell static by design |
 | 7 10k seed load test | **done** | `npm run seed:perf`: 10k cases / 10k invoices / 50k payments / 60k journals / 120k lines / 25k teeth / 10k attachments, 76.23 MB; 10k single-case edit **41.1 ms / 11 stmts** (`tests/perf/dbScaleLarge.test.ts`) |
 | 8 Verification | **in progress** (see §3) | full gates green on integration branch; release pending |
@@ -76,6 +76,13 @@ still holds the whole DB in webview memory and saves via whole-file export/seal.
 and handle 50k+ cases / hundreds of MB. Not a safe same-session edit; production
 default remains the verified sql.js path.
 
+**Desktop confirmation (2026-12-27, §2.6 run):** the production WebView2 build
+with the 10k-case seed DB (79.93 MB) hits `Error code: Out of Memory` in the
+renderer before the login screen under the 512 MB heap cap. A 1k-case DB
+(9.12 MB) opens and passes the full UI checklist but sits at 602-1,031 MB
+private bytes (66-113x the DB). Both results are recorded in
+`docs/PERF-JOURNAL.md` (§2.6).
+
 ### 2.2 Full per-domain context split *(arena Phase 4)* — **done**
 `AppCasesContext`, `AppBillingContext`, `AppLabsContext`,
 `AppNotificationsContext`, `AppAuditContext` and `AppCascadeContext` are
@@ -84,11 +91,27 @@ both slice-level (`appContextRenderBudget.test.tsx`) and component-level
 (`renderBudget.test.tsx`) Profiler budgets pinned. See `docs/PERF-JOURNAL.md`
 Phase 4 section.
 
-### 2.3 Backup polish *(arena Phase 5 remainder)* — **partially done**
-`.bak` content verification is now done via `native_db_verify_file` (before
-rotation). Remaining: move snapshot sealing/export off the main thread (worker
-for browser / native pipeline for desktop — depends on §2.1). Resumable cloud
-upload bounded on close is already shipped.
+### 2.3 Backup polish *(arena Phase 5 remainder)* — **done (sealing off main thread)**
+`.bak` content verification is done via `native_db_verify_file` (before
+rotation). The seal/open step is now off the main thread:
+- `src/db/atRestWorker.ts` (Web Worker: AES-GCM seal/open, envelope
+  `DENTALDB1 ‖ IV ‖ ciphertext`, null on wrong key / non-envelope) and
+  `src/db/atRestWorkerClient.ts` (one lazy worker, transferred buffers, 120 s
+  timeout, automatic main-thread fallback on missing Worker, constructor error,
+  worker error or timeout — a save can never fail because of the worker hop).
+- Wired into every snapshot-level seal/open: database snapshot open/save
+  (`src/db/persistence.ts`), backup payload export / verify / restore
+  (`src/services/backupService.ts`), safety snapshot seal/open
+  (`src/services/safetySnapshotStore.ts`). Per-attachment blobs and the
+  one-time migration check stay on the main thread (small payloads).
+- Tests: `tests/db/atRestWorkerClient.test.ts` (6 tests: fallback, real worker
+  round trip via stub, wrong key → null, non-envelope → null, error fallback,
+  constructor throw fallback). Vite build emits `dist/assets/atRestWorker-*.js`.
+  Verified in Chromium against the dev server: real Worker created, 4 MB
+  payload round-trip equal, wrong key → null.
+- Remaining hand-off: `engine.export()` is synchronous sql.js on the main
+  thread; moving it needs the async engine in §2.1. Resumable cloud upload
+  bounded on close is already shipped.
 
 ### 2.4 Bundle/startup *(arena Phase 6)*
 **Decision: no change for the desktop shell.** Static imports avoid sidebar
@@ -100,18 +123,31 @@ build is added.
 Measured on the 10x fixture: peak RSS 1.32-1.45 GB for a 62.59 MB DB (~21x),
 far above the <2.5x target. WebView2 `--js-flags=--max-old-space-size=512`
 is present in `src-tauri/tauri.conf.json` (guarded by `tests/perf/webviewMemoryGuard.test.ts`) and
-caps JS heap but not WASM/external buffers. **Blocked on §2.1**; do not loosen
-the flag without a desktop measurement on the 4 GB target machine.
+caps JS heap but not WASM/external buffers. **Desktop measurement (2026-12-27):**
+WebView2 build with a 9.12 MB / 1,000-case DB: 602 MB private at login screen
+after boot, 748 MB after sign-in, 636 MB after a case edit, 1,031 MB after a
+restore, 864 MB after restart + sign-in. With the 79.93 MB / 10,000-case DB the
+renderer crashes with `Out of Memory` before the login screen. **Blocked on
+§2.1**; do not loosen the flag without a desktop measurement on the 4 GB
+target machine.
 
-### 2.6 Browser / desktop UI load-test checklist *(arena Phase 0 & 7)* — **checklist artifact ready, manual run pending**
+### 2.6 Browser / desktop UI load-test checklist *(arena Phase 0 & 7)* — **run 2026-12-27 (10k blocked by OOM; 1k checklist pass)**
 - **Done here:** Chromium headless runtime sidebar-hover computed-style scan
   (517 elements, 0 animation/transition/filter/backdrop-filter violations,
   0 page errors) + built-CSS neutralizer regression test.
 - **Checklist artifact:** `docs/WEBVIEW2-LOADTEST-CHECKLIST.md` (cold boot/login,
   dashboard, Cases 10k scroll/filter/edit, Billing/Reports/Ledger, Settings
   integrity/backup/restore, 5s WebView2 trace, memory recording, sign-off).
-- **Pending on a WebView2 machine:** execute the checklist on the built Tauri
-  installer with the 10k seed DB and record results in `docs/PERF-JOURNAL.md`.
+- **Run 2026-12-27:** executed the built Tauri binary (WebView2 159.0.4402.78,
+  v2.48.26, production browser args) on Windows 11 against an isolated app-data
+  identifier, through CDP. **10k seed (79.93 MB) → renderer `Out of Memory`
+  before login** (expected §2.5/§2.1 blocker). **1k seed (9.12 MB) → full
+  checklist pass:** login 0.35 s, cases open 53 ms, case save 40-58 ms,
+  billing/print/reports views render 64-842 ms, integrity 11/11 OK in 31 ms,
+  boot `.bak` verified `quick_check ok`, `.dentalbackup` export checksum OK,
+  restore reverted a divergent edit, schedule state persisted across restart.
+  Full numbers and caveats in `docs/PERF-JOURNAL.md` (§2.6) and the checklist
+  run record.
 
 ---
 

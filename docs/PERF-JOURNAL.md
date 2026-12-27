@@ -774,6 +774,75 @@ Still pending (structural / environment-gated, per plan): full §2.1 async engin
 cutover (replace sync sql.js call sites, SQLCipher/backup re-cert, <2.5x RSS
 budget), §2.3 main-thread seal/export move, §2.6 manual WebView2 run.
 
+## §2.3 off-main-thread snapshot sealing — 2026-12-27
+
+- New Web Worker `src/db/atRestWorker.ts` (AES-GCM seal/open, envelope
+  `DENTALDB1` ‖ IV ‖ ciphertext; `null` on wrong key or non-envelope) and
+  client `src/db/atRestWorkerClient.ts` (one lazy worker, transferred buffers,
+  120 s timeout that terminates a stuck worker, automatic main-thread fallback
+  on missing Worker / constructor error / worker error / timeout).
+- Wired into database snapshot open/save (`persistence.ts`), backup payload
+  export / verify / restore (`backupService.ts`), and safety snapshot seal/open
+  (`safetySnapshotStore.ts`). Attachment blobs and the one-time migration check
+  stay on the main thread. `engine.export()` is still synchronous sql.js on the
+  main thread until §2.1 supplies an async engine.
+- Tests: `tests/db/atRestWorkerClient.test.ts` (6 tests). Vite build emits
+  `dist/assets/atRestWorker-BcdJTT8c.js` (0.96 kB).
+- Chromium dev-server check (4 MB payload): worker created
+  (`/src/db/atRestWorker.ts?worker_file&type=module`), sealed 4,194,341 bytes
+  with magic `DENTALDB1`, round-trip equal, wrong key → `null`, no page
+  errors; seal 274 ms (includes first worker start), open 11 ms.
+
+## §2.6 WebView2 desktop load test — 2026-12-27
+
+**Machine:** Windows 11 Pro, Intel Core i9-10885H @ 2.40 GHz, 15.6 GB RAM.
+**Build:** `src-tauri/target/release/dental-solutions.exe` v2.48.26 from this
+branch, built with `--config` changing only the identifier to
+`pk.dentalsolutions.app.loadtest` (operator's real `%APPDATA%\pk.dentalsolutions.app`
+was not touched). WebView2 runtime 159.0.4402.78; production browser args kept
+including `--js-flags=--max-old-space-size=512`; CDP enabled through
+`WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS`.
+
+**10k seed (79.93 MB, 10,000 cases, 50,000 payments, 25,000 teeth):** the app
+shows `Initializing local database…`, then WebView2 replaces the page with
+`This page is having a problem… Error code: Out of Memory` before the login
+screen. Reproduced on a fresh launch. This is the §2.5 budget blocker made
+visible: the sql.js path cannot load the 10k target under the 512 MB heap cap.
+
+**1k seed (9.12 MB raw / 7.5 MB snapshot, 35,172 rows, schema v50):**
+
+| Check | Result |
+|---|---|
+| Cold boot → login screen | 4.94 s first run; 5.07 s after restart (target < 1.5 s not met) |
+| Sign-in → dashboard | 0.35 s; 0.38 s after restart |
+| Cases screen / filter | 53 ms to first paint; DS-00405 filter sub-second, one row; windowed table |
+| Open case / Edit Case modal | detail rendered; modal 14 ms |
+| Save Changes | 40-58 ms; row updated in place; persisted after restore and restart |
+| Billing → Payment Receive / Print Invoices | 64 ms / 417 ms |
+| Reports & Statements / General Ledger | 842 ms (20 rows) / view renders, `Entries 0` until clinic filter |
+| Integrity Check | 31 ms, 11/11 checks passed |
+| Boot `.bak` | `dental_solutions.sqlite.20261227-150604.bak`, recorded `OK boot`; independent sql.js `PRAGMA quick_check` = `ok` (1000 cases, 1 user) |
+| Manual `.dentalbackup` export | checksum OK, 15 tables, 7680.0 KB |
+| Restore & Reload | backup validated; login at 5.2 s (re-login 6.8 s total); divergent `Patient 405 TEMP` reverted to `Patient 405 LT` |
+| Schedule persistence | `backups/schedule` = daily, keep 7, lastRun 15:06:04 local; restart created no duplicate `.bak` |
+| 5 s case-edit trace | 7,578 events; long tasks: 1,195 ms `RunTask` (timer/save work), 473 ms, 116 ms |
+
+Memory (dental-solutions.exe + its WebView2 children, working set / private):
+
+| Point | Working set | Private |
+|---|---:|---:|
+| Login screen after boot | 813-872 MB | 602-660 MB |
+| After sign-in (dashboard) | 990 MB | 748 MB |
+| Cases screen | 636 MB | 385 MB |
+| After case edit | 888 MB | 636 MB |
+| After restore | 1,283 MB | 1,031 MB |
+| Restart → sign-in → cases | 1,101 MB | 864 MB |
+
+For a 9.12 MB DB that is 66-113x private bytes — far above the < 2.5x budget,
+confirming that §2.1 (native SQLite/WAL owning the live DB) is required before
+the 10k / 50k+ target and the memory budget can be met. No renderer crash
+occurred during the 1k run; the 10k OOM happens before login.
+
 ## History
 
 - **2026-12-23 (attachments off SQLite, v2.48.14):** attachment bytes moved to an
