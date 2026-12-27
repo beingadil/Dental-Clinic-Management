@@ -45,8 +45,8 @@ function envInt(name: string, fallback: number): number {
  * entry explaining why.
  */
 const BOOT_STATEMENT_CEILING = 200;
-const SYNC_STATEMENT_CEILING = 500;
-const LEAF_SYNC_STATEMENT_CEILING = 100;
+const SYNC_STATEMENT_CEILING = 350;
+const LEAF_SYNC_STATEMENT_CEILING = 20;
 const BACKUP_RATIO_CEILING = 0.5;
 
 const BROWSER_BACKUP_KEY = 'dsw_autobackup_latest';

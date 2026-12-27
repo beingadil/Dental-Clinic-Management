@@ -239,6 +239,28 @@ function syncNow(c: SyncCollections, prev?: SyncCollections | null): void {
      collection (or before the deferred load finished) would wipe the rows. */
   const attachmentsChanged = changed('caseAttachments');
   const notificationsChanged = changed('notifications');
+  /* L3: gate every collection's delete-and-reinsert on its immutable array
+     reference. `lastSyncedCollections` advances only after a successful sync,
+     so an unchanged collection is already persisted exactly as-is. Without
+     these gates a 500-row notification save still fed ~250k rows into
+     IncrementalTx (whole-table snapshots + per-row signatures) on every
+     autosave. Parent/child shared tables (payment_attachments,
+     advance_allocations, lab children) gate on EACH writer so a child-only
+     change is never lost. */
+  const labsChanged = changed('labs');
+  const caseTypesChanged = changed('caseTypes');
+  const invoicesChanged = changed('invoices');
+  const advancesChanged = changed('advancePayments');
+  const adjustmentsChanged = changed('accountAdjustments');
+  const journalsChanged = changed('journalEntries');
+  const caseNotesChanged = changed('caseNotes');
+  const qcChanged = changed('qcInspections');
+  const templatesChanged = changed('templates');
+  const doctorPrefsChanged = changed('doctorPreferences');
+  const labContactsChanged = changed('labContacts');
+  const labAddressesChanged = changed('labAddresses');
+  const labReviewsChanged = changed('labReviews');
+  const pricingOverridesChanged = changed('pricingOverrides');
 
   /* Duplicate-document-number healer. Pre-fix state can contain two payments
      sharing one PAY- number (one receipt split across several invoices) or two
@@ -337,22 +359,25 @@ function syncNow(c: SyncCollections, prev?: SyncCollections | null): void {
     // labs parent while case/invoice rows still reference it fails outright.
     // case_teeth is skipped when the cases collection is unchanged: the rows
     // are rebuilt from that collection and would be identical.
-    if (casesChanged) tx.run('DELETE FROM case_teeth');
-    tx.run('DELETE FROM case_status_history');
-    tx.run('DELETE FROM case_notes');
-    tx.run('DELETE FROM qc_inspections');
-    tx.run('DELETE FROM payment_attachments');
+    if (casesChanged) {
+      tx.run('DELETE FROM case_teeth');
+      tx.run('DELETE FROM case_status_history');
+    }
+    if (casesChanged || caseNotesChanged) tx.run('DELETE FROM case_notes');
+    if (casesChanged || qcChanged) tx.run('DELETE FROM qc_inspections');
+    if (invoicesChanged || advancesChanged || adjustmentsChanged) tx.run('DELETE FROM payment_attachments');
     // payment_allocations belongs to the payments rebuild below (mirroring
     // advance_allocations). The table has NO foreign key and NO cascade, so
     // nothing else ever cleared it: every allocation survived a payment delete,
     // and — worse — survived a system reset, leaving money rows pointing at
     // invoices and payments that no longer exist.
-    tx.run('DELETE FROM payment_allocations');
-    tx.run('DELETE FROM payments');
-    // advance_allocations references invoices (no cascade) — must die first.
-    // advance_payments/account_adjustments reference labs (no cascade) and are
-    // re-synced later in this transaction, so clear them before labs.
-    tx.run('DELETE FROM advance_allocations');
+    if (invoicesChanged) {
+      tx.run('DELETE FROM payment_allocations');
+      tx.run('DELETE FROM payments');
+    }
+    // advance_allocations references invoices (no cascade) — rewritten only by
+    // the advancePayments loop, so gate on that collection alone.
+    if (advancesChanged) tx.run('DELETE FROM advance_allocations');
     /* invoice_items is owned by invoicesRepo, not by the React mirror: no
        SyncCollection carries the lines, and this rebuild used to DELETE them
        without ever writing one back, so every itemized invoice lost its lines
@@ -360,18 +385,22 @@ function syncNow(c: SyncCollections, prev?: SyncCollections | null): void {
        next autosave persisted the loss. Snapshot them first - the invoices
        DELETE below would cascade them anyway - and restore the ones whose
        invoice still exists afterwards. */
-    const savedInvoiceItems = (() => {
-      try {
-        return tx.all<{
-          id: string; invoice_id: string; description: string; teeth_numbers: string | null;
-          quantity: number; unit_price: number; total_price: number;
-        }>('SELECT id, invoice_id, description, teeth_numbers, quantity, unit_price, total_price FROM invoice_items');
-      } catch { return []; } // pre-001 snapshot: no invoice_items table yet
-    })();
-    tx.run('DELETE FROM invoice_items');
-    tx.run('DELETE FROM advance_payments');
-    tx.run('DELETE FROM account_adjustments');
-    tx.run('DELETE FROM invoices');
+    const savedInvoiceItems = invoicesChanged
+      ? (() => {
+          try {
+            return tx.all<{
+              id: string; invoice_id: string; description: string; teeth_numbers: string | null;
+              quantity: number; unit_price: number; total_price: number;
+            }>('SELECT id, invoice_id, description, teeth_numbers, quantity, unit_price, total_price FROM invoice_items');
+          } catch { return []; } // pre-001 snapshot: no invoice_items table yet
+        })()
+      : [];
+    if (invoicesChanged) {
+      tx.run('DELETE FROM invoice_items');
+      tx.run('DELETE FROM invoices');
+    }
+    if (advancesChanged) tx.run('DELETE FROM advance_payments');
+    if (adjustmentsChanged) tx.run('DELETE FROM account_adjustments');
     // `attachments` has no FK to cases (entity_id is free text), so nothing
     // else ever clears it — and this block INSERTs every row back below.
     // Without the DELETE here the SECOND sync of any case that owns a file
@@ -379,12 +408,12 @@ function syncNow(c: SyncCollections, prev?: SyncCollections | null): void {
     // back, and ALL persistence in the app stops (audit F1). Case attachments
     // are the only entity type this table carries.
     if (attachmentsChanged) tx.run('DELETE FROM attachments');
-    tx.run('DELETE FROM cases');
-    tx.run('DELETE FROM doctor_preferred_labs');
-    tx.run('DELETE FROM lab_contacts');
-    tx.run('DELETE FROM lab_addresses');
-    tx.run('DELETE FROM lab_pricing_overrides');
-    tx.run('DELETE FROM lab_reviews');
+    if (casesChanged) tx.run('DELETE FROM cases');
+    if (labsChanged || doctorPrefsChanged) tx.run('DELETE FROM doctor_preferred_labs');
+    if (labsChanged || labContactsChanged) tx.run('DELETE FROM lab_contacts');
+    if (labsChanged || labAddressesChanged) tx.run('DELETE FROM lab_addresses');
+    if (labsChanged || caseTypesChanged || pricingOverridesChanged) tx.run('DELETE FROM lab_pricing_overrides');
+    if (labsChanged || labReviewsChanged) tx.run('DELETE FROM lab_reviews');
     // ── labs — parents of cases/invoices ──
     /* Ownership is written to the database by Partners & Commission, behind the
        React mirror. Rewriting every lab from that mirror carried the mirror's
@@ -393,7 +422,7 @@ function syncNow(c: SyncCollections, prev?: SyncCollections | null): void {
        of truth for these two columns: keep what is on disk and let the mirror
        supply only labs that are new. */
     const savedAssignment = new Map<string, { person_id: string | null; commission_rate: number | null }>();
-    try {
+    if (labsChanged) try {
       for (const row of tx.all<{ id: string; person_id: string | null; commission_rate: number | null }>(
         'SELECT id, person_id, commission_rate FROM labs',
       )) savedAssignment.set(row.id, row);
@@ -403,7 +432,8 @@ function syncNow(c: SyncCollections, prev?: SyncCollections | null): void {
        clinic scope, and an empty scope means "unrestricted" (RBAC v2). Keep
        the assignments whose user still exists; ones pointing at a clinic that
        is genuinely gone are dropped below like the cascade would. */
-    const savedClinicScopes = (() => {
+    const savedClinicScopes = ((): { user_id: string; lab_id: string; created_at: string }[] => {
+      if (!labsChanged) return [];
       try {
         return tx.all<{ user_id: string; lab_id: string; created_at: string }>(
           `SELECT uc.user_id, uc.lab_id, uc.created_at
@@ -411,7 +441,7 @@ function syncNow(c: SyncCollections, prev?: SyncCollections | null): void {
         );
       } catch { return []; } // pre-026 snapshot: no user_clinics table yet
     })();
-    tx.run('DELETE FROM labs');
+    if (labsChanged) tx.run('DELETE FROM labs');
     // Ensure the labs table has the opening_balance columns. The browser's
     // IndexedDB may carry a snapshot from a code version where the labs table
     // predates migration 025. In that case, add the columns inline before
@@ -421,30 +451,33 @@ function syncNow(c: SyncCollections, prev?: SyncCollections | null): void {
     // exists throws, and the throw used to be the normal path on every sync
     // (two guaranteed-failing ALTERs per autosave). The columns are checked
     // individually, so an old snapshot still gets exactly the missing ones.
-    const labColumns = ((): Set<string> => {
-      try {
-        return new Set(tx.all<{ name: string }>('PRAGMA table_info("labs")').map((c) => c.name));
-      } catch {
-        return new Set();
+    if (labsChanged) {
+      const labColumns = ((): Set<string> => {
+        try {
+          return new Set(tx.all<{ name: string }>('PRAGMA table_info("labs")').map((c) => c.name));
+        } catch {
+          return new Set();
+        }
+      })();
+      if (!labColumns.has('opening_balance')) {
+        try { tx.run('ALTER TABLE labs ADD COLUMN opening_balance REAL NOT NULL DEFAULT 0'); } catch { /* already exists */ }
       }
-    })();
-    if (!labColumns.has('opening_balance')) {
-      try { tx.run('ALTER TABLE labs ADD COLUMN opening_balance REAL NOT NULL DEFAULT 0'); } catch { /* already exists */ }
-    }
-    if (!labColumns.has('opening_balance_type')) {
-      try { tx.run("ALTER TABLE labs ADD COLUMN opening_balance_type TEXT NOT NULL DEFAULT 'debit'"); } catch { /* already exists */ }
-    }
-    // Ensure the person columns exist (migration 032) for older snapshots.
-    if (!labColumns.has('person_id')) {
-      try { tx.run('ALTER TABLE labs ADD COLUMN person_id TEXT'); } catch { /* already exists */ }
-    }
-    if (!labColumns.has('commission_rate')) {
-      try { tx.run('ALTER TABLE labs ADD COLUMN commission_rate REAL'); } catch { /* already exists */ }
+      if (!labColumns.has('opening_balance_type')) {
+        try { tx.run("ALTER TABLE labs ADD COLUMN opening_balance_type TEXT NOT NULL DEFAULT 'debit'"); } catch { /* already exists */ }
+      }
+      // Ensure the person columns exist (migration 032) for older snapshots.
+      if (!labColumns.has('person_id')) {
+        try { tx.run('ALTER TABLE labs ADD COLUMN person_id TEXT'); } catch { /* already exists */ }
+      }
+      if (!labColumns.has('commission_rate')) {
+        try { tx.run('ALTER TABLE labs ADD COLUMN commission_rate REAL'); } catch { /* already exists */ }
+      }
     }
 
+    if (labsChanged || labContactsChanged || labAddressesChanged || labReviewsChanged)
     for (const l of c.labs) {
       const saved = savedAssignment.get(l.id);
-      tx.run(
+      if (labsChanged) tx.run(
         `INSERT INTO labs (id, name, code, contact_person, phone, email, address, city, doctor_name, notes, rating, reviews_count, opening_balance, opening_balance_type, created_at, updated_at, person_id, commission_rate)
          VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
         [l.id, l.name, l.code ?? null, l.contact_person ?? null, l.phone ?? null, l.email ?? null,
@@ -453,6 +486,7 @@ function syncNow(c: SyncCollections, prev?: SyncCollections | null): void {
          saved ? saved.person_id : (l.person_id ?? null),
          saved ? saved.commission_rate : (l.commission_rate ?? null)]
       );
+      if (labsChanged || labContactsChanged)
       for (const ct of c.labContacts.filter((x) => x.lab_id === l.id)) {
         tx.run(
           `INSERT OR REPLACE INTO lab_contacts (id, lab_id, name, phone, email, role, notes, is_primary, created_at)
@@ -461,6 +495,7 @@ function syncNow(c: SyncCollections, prev?: SyncCollections | null): void {
            ct.notes ?? null, ct.is_primary ? 1 : 0, ct.created_at ?? now]
         );
       }
+      if (labsChanged || labAddressesChanged)
       for (const ad of c.labAddresses.filter((x) => x.lab_id === l.id)) {
         tx.run(
           `INSERT OR REPLACE INTO lab_addresses (id, lab_id, type, street, city, state, postal_code, country, is_default, created_at)
@@ -475,6 +510,7 @@ function syncNow(c: SyncCollections, prev?: SyncCollections | null): void {
       // aborted everything) or pointed at rows the very next statement
       // cascade-deleted, silently losing every pricing override on every save.
       // They are written in the catalog block instead, once case_types exist.
+      if (labsChanged || labReviewsChanged)
       for (const rv of c.labReviews.filter((x) => x.lab_id === l.id)) {
         tx.run(
           `INSERT OR REPLACE INTO lab_reviews (id, lab_id, rating, review_text, reviewer_name, case_number, created_at)
@@ -494,6 +530,7 @@ function syncNow(c: SyncCollections, prev?: SyncCollections | null): void {
       );
     }
     // (doctor_preferred_labs already emptied up front for FK-safe ordering)
+    if (labsChanged || doctorPrefsChanged)
     for (const d of c.doctorPreferences) {
       // REAL FK to labs (ON DELETE CASCADE): a preference whose lab is not in
       // state aborts the one sync transaction and stops ALL persistence.
@@ -505,7 +542,8 @@ function syncNow(c: SyncCollections, prev?: SyncCollections | null): void {
     }
 
     // ── catalog ──
-    tx.run('DELETE FROM case_types');
+    if (caseTypesChanged) tx.run('DELETE FROM case_types');
+    if (caseTypesChanged)
     for (const ct of c.caseTypes) {
       // Every column must be listed here. This block DELETEs all of case_types and
       // rebuilds it from React state, so any column omitted here is not merely left
@@ -527,6 +565,7 @@ function syncNow(c: SyncCollections, prev?: SyncCollections | null): void {
     // transaction. lab_pricing_overrides.case_type_id is a REAL FK to
     // case_types(id) ON DELETE CASCADE: inserted earlier it either aborted the
     // whole save or was cascade-deleted by the catalog rewrite itself.
+    if (caseTypesChanged || pricingOverridesChanged)
     for (const po of c.pricingOverrides) {
       if (!liveLabIds.has(po.lab_id)) continue;
       if (po.case_type_id && !liveCaseTypeIds.has(po.case_type_id)) continue;
@@ -546,12 +585,15 @@ function syncNow(c: SyncCollections, prev?: SyncCollections | null): void {
     // Batch case_teeth into multi-row INSERTs: one statement per 100 teeth
     // instead of one per tooth (25,000 -> 250 statements at 10k cases).
     const toothRows: SqlValue[][] = [];
+    if (casesChanged || caseNotesChanged || attachmentsChanged)
     for (const cse of c.cases) {
       if (!liveLabIds.has(cse.lab_id)) continue; // cases.lab_id FK -> labs
-      const caseNumber = healDocumentNumber(
-        String(cse.case_number || 'DS-LEGACY'), usedCaseNumbers, 'case', SEQ_KEYS.case, 'DS', cse.id,
-      );
-      tx.run(
+      const caseNumber = casesChanged
+        ? healDocumentNumber(
+            String(cse.case_number || 'DS-LEGACY'), usedCaseNumbers, 'case', SEQ_KEYS.case, 'DS', cse.id,
+          )
+        : String(cse.case_number || 'DS-LEGACY');
+      if (casesChanged) tx.run(
         // `department` was added to the schema in migration 015 and is written
         // by casesRepo, but this rebuild omitted it: the bench-department panel
         // grouped cases under "Unassigned" after one debounce window, with no
@@ -586,6 +628,7 @@ function syncNow(c: SyncCollections, prev?: SyncCollections | null): void {
             d.notes ?? null, d.implant_brand ?? null, d.implant_size ?? null]);
         }
       }
+      if (casesChanged)
       for (const h of cse.history || []) {
         let hid = h.id || genId('h');
         if (usedHistoryIds.has(hid)) hid = genId('h');
@@ -595,6 +638,7 @@ function syncNow(c: SyncCollections, prev?: SyncCollections | null): void {
           [hid, cse.id, h.status, h.notes ?? null, h.timestamp ?? now, h.updated_by ?? 'System']
         );
       }
+      if (casesChanged || caseNotesChanged)
       for (const n of c.caseNotes[cse.id] || []) {
         let nid = n.id || genId('note');
         if (usedNoteIds.has(nid)) nid = genId('note');
@@ -648,6 +692,7 @@ function syncNow(c: SyncCollections, prev?: SyncCollections | null): void {
     // the quality history (and every derived KPI) survives a boot sync.
     // (qc_inspections already emptied up front for FK-safe ordering)
     const QC_RESULTS = new Set(['pass', 'fail']);
+    if (casesChanged || qcChanged)
     for (const qc of c.qcInspections || []) {
       // A QC row whose case is gone (deleted/wiped/restored away) would trip the
       // case FK and abort this whole transaction — the case is its parent, skip it.
@@ -674,8 +719,9 @@ function syncNow(c: SyncCollections, prev?: SyncCollections | null): void {
     }
 
     // ── case templates ──
-    tx.run('DELETE FROM case_templates');
-    for (const t of c.templates) {
+    if (templatesChanged) {
+      tx.run('DELETE FROM case_templates');
+      for (const t of c.templates) {
       tx.run(
         `INSERT INTO case_templates (id, template_name, case_type_id, case_type_name, description, selected_teeth, shade, instructions, default_priority, created_at)
          VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
@@ -683,6 +729,7 @@ function syncNow(c: SyncCollections, prev?: SyncCollections | null): void {
          t.description ?? null, JSON.stringify(Array.isArray(t.selected_teeth) ? t.selected_teeth : []),
          t.shade ?? null, t.instructions ?? null, t.default_priority ?? 'normal', t.created_at ?? now]
       );
+      }
     }
 
     // ── journal ──
@@ -697,13 +744,16 @@ function syncNow(c: SyncCollections, prev?: SyncCollections | null): void {
     // stale journal_lines rows survived the parent delete, and the inserts
     // below then died on `UNIQUE constraint failed: journal_lines.id`,
     // aborting the whole sync transaction and losing ALL persistence.
+    if (journalsChanged) {
     tx.run('DELETE FROM journal_lines');
     tx.run('DELETE FROM journal_entries');
+    }
     // Heal duplicate line ids (bulk-generated journals can collide on the
     // same-millisecond id): one duplicate would abort the entire transaction
     // and stop ALL persistence. First occurrence wins.
     const seenJournalLineIds = new Set<string>();
   const seenJournalEntryIds = new Set<string>();
+    if (journalsChanged)
     for (const j of c.journalEntries) {
       if (seenJournalEntryIds.has(j.id)) continue;
       // Drop journals whose referenced money document is gone: keeping them
@@ -772,6 +822,7 @@ function syncNow(c: SyncCollections, prev?: SyncCollections | null): void {
     // ── invoices (+ payments + proof attachments) — after labs, cases & journal ──
     // (invoices/payments/attachments already emptied up front for FK-safe ordering)
     const writtenInvoiceIds = new Set<string>();
+    if (invoicesChanged)
     for (const inv of c.invoices) {
       if (!liveLabIds.has(inv.lab_id)) continue; // invoices.lab_id FK -> labs
       const invoiceNumber = healDocumentNumber(
@@ -866,6 +917,7 @@ function syncNow(c: SyncCollections, prev?: SyncCollections | null): void {
     }
 
     // ── advances ──
+    if (advancesChanged) {
     tx.run('DELETE FROM advance_payments');
     for (const adv of c.advancePayments) {
       if (!liveLabIds.has(adv.lab_id)) continue; // advance_payments.lab_id FK -> labs
@@ -907,8 +959,10 @@ function syncNow(c: SyncCollections, prev?: SyncCollections | null): void {
         );
       }
     }
+    }
 
     // ── adjustments ──
+    if (adjustmentsChanged) {
     tx.run('DELETE FROM account_adjustments');
     for (const adj of c.accountAdjustments) {
       if (!liveLabIds.has(adj.lab_id)) continue; // account_adjustments.lab_id FK -> labs
@@ -936,6 +990,7 @@ function syncNow(c: SyncCollections, prev?: SyncCollections | null): void {
            a.file_size ?? null, a.file_url ?? '', a.uploaded_at ?? now, a.uploaded_by ?? null]
         );
       }
+    }
     }
 
     // ── reconciliation ──
