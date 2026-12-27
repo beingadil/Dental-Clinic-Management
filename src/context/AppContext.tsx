@@ -523,12 +523,21 @@ type AppSearchSlice = Pick<AppContextType, 'searchTerm' | 'setSearchTerm'>;
 
 type AppToastSlice = Pick<AppContextType, 'toast' | 'showToast' | 'hideToast'>;
 
+/**
+ * A narrow slice for surfaces that only need the operator's preferences —
+ * most importantly the voice gate. Subscribing to the full data slice to read
+ * `voice_enabled` made every case edit re-render the voice stack even when
+ * voice was switched off.
+ */
+type AppSettingsSlice = Pick<AppContextType, 'userPreferences' | 'brandingSettings' | 'updateUserPreferences'>;
+
 const AppAuthContext = createContext<AppAuthSlice | undefined>(undefined);
 const AppDataContext = createContext<AppDataSlice | undefined>(undefined);
 const AppActionsContext = createContext<AppActionsSlice | undefined>(undefined);
 const AppUiContext = createContext<AppUiSlice | undefined>(undefined);
 const AppSearchContext = createContext<AppSearchSlice | undefined>(undefined);
 const AppToastContext = createContext<AppToastSlice | undefined>(undefined);
+const AppSettingsContext = createContext<AppSettingsSlice | undefined>(undefined);
 
 const sliceHook = <T,>(ctx: React.Context<T | undefined>, name: string) => (): T => {
   const value = useContext(ctx);
@@ -550,6 +559,8 @@ export const useAppUi = sliceHook(AppUiContext, 'useAppUi');
 export const useAppSearch = sliceHook(AppSearchContext, 'useAppSearch');
 /** Subscribe to the transient toast only. */
 export const useAppToast = sliceHook(AppToastContext, 'useAppToast');
+/** Subscribe to operator preferences/branding only (no data collections). */
+export const useAppSettings = sliceHook(AppSettingsContext, 'useAppSettings');
 
 type AnyCommand = (...args: any[]) => any;
 
@@ -3978,6 +3989,12 @@ const deleteLab = (id: string, authority?: SystemAuthority) => {
     setSearchTerm,
   }), [searchTerm, setSearchTerm]);
 
+  const settingsValue = useMemo<AppSettingsSlice>(() => ({
+    userPreferences,
+    brandingSettings,
+    updateUserPreferences: actionsValue.updateUserPreferences,
+  }), [userPreferences, brandingSettings, actionsValue.updateUserPreferences]);
+
   const toastValue = useMemo<AppToastSlice>(
     () => ({ toast, showToast, hideToast }),
     [toast, showToast, hideToast],
@@ -4004,6 +4021,7 @@ const deleteLab = (id: string, authority?: SystemAuthority) => {
       <AppAuthContext.Provider value={authValue}>
         <AppDataContext.Provider value={dataValue}>
           <AppActionsContext.Provider value={actionsValue}>
+            <AppSettingsContext.Provider value={settingsValue}>
             <AppUiContext.Provider value={uiValue}>
               <AppSearchContext.Provider value={searchValue}>
                 <AppToastContext.Provider value={toastValue}>
@@ -4011,6 +4029,7 @@ const deleteLab = (id: string, authority?: SystemAuthority) => {
               </AppToastContext.Provider>
             </AppSearchContext.Provider>
             </AppUiContext.Provider>
+            </AppSettingsContext.Provider>
           </AppActionsContext.Provider>
         </AppDataContext.Provider>
       </AppAuthContext.Provider>

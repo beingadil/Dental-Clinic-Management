@@ -13,6 +13,7 @@ import { AtRestLockedError, decryptSnapshot, encryptSnapshot, isEncryptedSnapsho
 import { isAtRestEnabled } from './atRestPolicy';
 import { currentDek } from './atRestSession';
 import { pinPreMigrationBackup } from '../services/backupPins';
+import { startSpan, endSpan } from '../dev/perf';
 
 /** The key to seal with, or null when the policy is off (plaintext is intended). */
 const currentSealingDek = (): CryptoKey | null => (isAtRestEnabled() ? currentDek() : null);
@@ -62,6 +63,31 @@ const SAVE_BACKOFF_MS = [0, 1_000, 5_000, 15_000, 60_000, 300_000];
  */
 let saveFailures = 0;
 let lastSaveAttemptAt = 0;
+
+/**
+ * Fingerprint of the last snapshot that reached disk. A save that exports the
+ * same bytes (same length + FNV-1a) under the same sealing mode/key needs no
+ * seal and no write: the file on disk is already correct. This is what makes
+ * an autosave triggered by a no-op state change cheap instead of re-sealing
+ * 46 MB on every debounce.
+ */
+interface SnapshotFingerprint {
+  length: number;
+  hash: number;
+  sealed: boolean;
+  dek: CryptoKey | null;
+}
+let lastSavedFingerprint: SnapshotFingerprint | null = null;
+
+/** FNV-1a 32-bit: a single pass over the export, far cheaper than SHA-256. */
+function fnv1a(bytes: Uint8Array): number {
+  let hash = 0x811c9dc5;
+  for (let i = 0; i < bytes.length; i++) {
+    hash ^= bytes[i];
+    hash = Math.imul(hash, 0x01000193);
+  }
+  return hash >>> 0;
+}
 /** Where the last snapshot actually landed. Reported by Settings > Database & Backup. */
 let lastBackend: SnapshotBackend | null = null;
 /** Serialized size of the last snapshot, so a quota message can state it. */
@@ -74,7 +100,7 @@ let lastSnapshotBytes = 0;
  */
 let lastSaveAt: string | null = null;
 
-export type SnapshotBackend = 'desktop' | 'indexeddb' | 'localstorage' | 'none';
+export type SnapshotBackend = 'desktop' | 'indexeddb' | 'localstorage' | 'none' | 'unchanged';
 
 function backoffDelay(failures: number): number {
   return SAVE_BACKOFF_MS[Math.min(failures, SAVE_BACKOFF_MS.length - 1)];
@@ -849,6 +875,11 @@ function watchAbandonedWrite(generation: number, write: Promise<unknown>): void 
       // The write DID land. If a newer save committed meanwhile, these older
       // bytes may now be the ones on disk: rewrite the current state.
       if (generation < committedGeneration) {
+        /* The older bytes may now be on disk, so the saved-fingerprint no
+           longer proves the store matches memory. Force the rewrite below to
+           export and write again instead of taking the identical-snapshot
+           skip. */
+        lastSavedFingerprint = null;
         dirty = true;
         armFlush();
       }
@@ -905,6 +936,15 @@ function withIpcTimeout<T>(promise: Promise<T>, label: string): Promise<T> {
 }
 
 async function saveSnapshotNow(engine: SqliteEngine, opts: { force?: boolean } = {}): Promise<boolean> {
+  const span = startSpan('saveSnapshotNow');
+  try {
+    return await saveSnapshotNowInner(engine, opts);
+  } finally {
+    endSpan(span, 'saveSnapshotNow');
+  }
+}
+
+async function saveSnapshotNowInner(engine: SqliteEngine, opts: { force?: boolean } = {}): Promise<boolean> {
   /* Locked is not a storage failure: there is no key to seal with, so the only
      thing this save could write is the plaintext database. Refuse loudly when
      at-rest sealing is on instead of returning a `false` that reads like a
@@ -918,8 +958,32 @@ async function saveSnapshotNow(engine: SqliteEngine, opts: { force?: boolean } =
   lastSaveAttemptAt = Date.now();
   try {
     // engine.export() re-asserts PRAGMA foreign_keys itself (see SqliteEngine.export)
+    const exportSpan = startSpan('engine.export');
     let bytes = engine.export();
+    endSpan(exportSpan, 'engine.export');
     lastSnapshotBytes = bytes.length;
+    const sealedMode = isAtRestEnabled() && !!dek;
+    const fingerprint: SnapshotFingerprint = {
+      length: bytes.length,
+      hash: fnv1a(bytes),
+      sealed: sealedMode,
+      dek: sealedMode ? dek : null,
+    };
+    if (
+      lastSavedFingerprint &&
+      lastSavedFingerprint.length === fingerprint.length &&
+      lastSavedFingerprint.hash === fingerprint.hash &&
+      lastSavedFingerprint.sealed === fingerprint.sealed &&
+      lastSavedFingerprint.dek === fingerprint.dek
+    ) {
+      // Nothing changed since the last successful write. Do not seal or write
+      // the same bytes again; the stored snapshot is already exact.
+      lastBackend = 'unchanged';
+      lastSavedFingerprint = fingerprint;
+      lsSet(DIRTY_KEY, 'false');
+      noteSaveSuccess();
+      return true;
+    }
     /* With sealing on, the file is the envelope: magic ‖ IV ‖ ciphertext.
        With it off, the plain database is written as-is EVEN IF a data key
        happens to be in memory (the login still unwraps one for sync/restore):
@@ -927,7 +991,9 @@ async function saveSnapshotNow(engine: SqliteEngine, opts: { force?: boolean } =
        would come back. */
     let sealed = bytes;
     if (isAtRestEnabled() && dek) {
+      const sealSpan = startSpan('encryptSnapshot');
       sealed = await encryptSnapshot(bytes, dek);
+      endSpan(sealSpan, 'encryptSnapshot');
       // Drop the plaintext export now: with sealing on, both buffers would
       // otherwise stay live through the IPC write (2x the DB in memory).
       bytes = sealed;
@@ -943,6 +1009,7 @@ async function saveSnapshotNow(engine: SqliteEngine, opts: { force?: boolean } =
         const res = await withIpcTimeout(write, 'Saving the database');
         abandoned = null;
         committedGeneration = Math.max(committedGeneration, generation);
+        lastSavedFingerprint = fingerprint;
         lastBackend = 'desktop';
         lsSet(DIRTY_KEY, 'false');
         noteSaveSuccess();
@@ -1025,6 +1092,7 @@ async function saveSnapshotNow(engine: SqliteEngine, opts: { force?: boolean } =
       );
     }
 
+    lastSavedFingerprint = fingerprint;
     lsSet(DIRTY_KEY, 'false');
     noteSaveSuccess();
     return true;

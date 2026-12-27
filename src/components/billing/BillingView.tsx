@@ -294,12 +294,20 @@ export const BillingView: React.FC = () => {
    * the moment either changed: filtering to one clinic left the register listing
    * every other clinic's receipts. One band, one query, one export.
    */
+  // Build the full register only when the money collections change. Filtering
+  // by the search box / date range / clinic is a separate, cheap pass, so a
+  // keystroke no longer rebuilds every receipt, invoice and opening balance.
+  const allRegisterTransactions = useMemo<UnifiedTransaction[]>(
+    () => buildUnifiedTransactions({ allPayments, advancePayments, accountAdjustments, invoices, labs }),
+    [allPayments, advancePayments, accountAdjustments, invoices, labs],
+  );
+
   const registerTransactions = useMemo<UnifiedTransaction[]>(() => {
     return filterUnifiedTransactions(
-      buildUnifiedTransactions({ allPayments, advancePayments, accountAdjustments, invoices, labs }),
+      allRegisterTransactions,
       { search: searchTerm, fromDate: invFromDate, toDate: invToDate, clinicId: clinicFilter },
     );
-  }, [allPayments, advancePayments, accountAdjustments, invoices, labs, searchTerm, invFromDate, invToDate, clinicFilter]);
+  }, [allRegisterTransactions, searchTerm, invFromDate, invToDate, clinicFilter]);
 
   /* Payments have their own voucher table above. These are the other money
      documents — credit notes, debit adjustments, refunds and opening balances —

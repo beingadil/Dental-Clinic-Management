@@ -319,6 +319,9 @@ export default defineConfig(({ command }) => {
       // Bind loopback explicitly: the dev bridge can spend the operator's key,
       // so a default 0.0.0.0 bind would expose it to the LAN.
       host: '127.0.0.1',
+      // Preview tunnels (Arena's e2b.app host) are not loopback; allow that
+      // host family so the proxied preview can load. Local binding is unchanged.
+      allowedHosts: ['.e2b.app'],
       // HMR is disabled in AI Studio via DISABLE_HMR env var.
       // Do not modifyâfile watching is disabled to prevent flickering during agent edits.
       hmr: process.env.DISABLE_HMR !== 'true',

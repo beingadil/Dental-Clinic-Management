@@ -1,6 +1,7 @@
 import type { AccountAdjustment, AdvancePayment, DentalLab, Invoice, PaymentRecord } from '../types';
 import { formatDoctorName } from '../utils/doctorName';
 import { openingBalanceVouchers } from './ledgerDomain';
+import { startSpan, endSpan } from '../dev/perf';
 
 /**
  * The payments register's rows, and the rules that decide which of them the
@@ -61,13 +62,19 @@ export interface RegisterFilters {
   clinicId: string;
 }
 
-/** Lower-cased, space-joined haystack; empty entries drop out so nothing matches on whitespace. */
-const haystack = (parts: (string | number | undefined | null)[]): string =>
-  parts
-    .filter((part) => part !== undefined && part !== null && part !== '')
-    .map(String)
-    .join(' ')
-    .toLowerCase();
+/** Lower-cased, space-joined haystack; empty entries drop out so nothing matches on whitespace.
+ *
+ * A single pass instead of filter→map→join: this runs once per money row, so
+ * the intermediate arrays were a measurable part of a 5,000-row rebuild. */
+const haystack = (parts: (string | number | undefined | null)[]): string => {
+  let out = '';
+  for (const part of parts) {
+    if (part === undefined || part === null || part === '') continue;
+    if (out) out += ' ';
+    out += String(part);
+  }
+  return out.toLowerCase();
+};
 
 /**
  * Map every stored money document onto one feed, newest first.
@@ -76,7 +83,7 @@ const haystack = (parts: (string | number | undefined | null)[]): string =>
  * database and three screens in the operator's head only until they are on one
  * list; this is the list.
  */
-export const buildUnifiedTransactions = (input: {
+const buildUnifiedTransactionsInner = (input: {
   allPayments: PaymentRecord[];
   advancePayments: AdvancePayment[];
   accountAdjustments: AccountAdjustment[];
@@ -87,8 +94,40 @@ export const buildUnifiedTransactions = (input: {
   const { allPayments, advancePayments, accountAdjustments, invoices, labs } = input;
   const list: UnifiedTransaction[] = [];
 
+  // Build the lookup once. The previous `invoices.find(...)` ran inside every
+  // payment and adjustment loop, so a 5,000-payment / 1,000-invoice book did
+  // millions of comparisons on every register rebuild. First match wins, which
+  // is what `find` did; `Map.set` would keep the last duplicate.
+  const invoiceById = new Map<string, Invoice>();
+  const invoiceByNumber = new Map<string, Invoice>();
+  for (const inv of invoices) {
+    if (!invoiceById.has(inv.id)) invoiceById.set(inv.id, inv);
+    if (inv.invoice_number && !invoiceByNumber.has(inv.invoice_number)) {
+      invoiceByNumber.set(inv.invoice_number, inv);
+    }
+  }
   const invoiceOf = (invoiceId?: string, invoiceNumber?: string): Invoice | undefined =>
-    invoices.find((i) => i.id === invoiceId || (!!invoiceNumber && i.invoice_number === invoiceNumber));
+    (invoiceId ? invoiceById.get(invoiceId) : undefined) ||
+    (invoiceNumber ? invoiceByNumber.get(invoiceNumber) : undefined);
+
+  // The invoice half of every payment/adjustment search string is identical
+  // for all rows pointing at the same invoice. Build it once per invoice so the
+  // per-row path does one map lookup and one string append instead of seven
+  // optional-chained reads plus a regex-backed doctor formatter.
+  const invoiceSearchById = new Map<string, string>();
+  for (const inv of invoices) {
+    invoiceSearchById.set(inv.id, haystack([
+      inv.lab_name,
+      inv.invoice_number,
+      inv.case_number,
+      inv.patient_name,
+      inv.doctor_name,
+      formatDoctorName(inv.doctor_name, ''),
+      inv.case_type_name,
+    ]));
+  }
+  const invoiceSearch = (inv?: Invoice): string | undefined =>
+    inv ? invoiceSearchById.get(inv.id) : undefined;
 
   // 1. Invoice payments — one stored row per invoice a receipt paid.
   allPayments.forEach((pay) => {
@@ -124,13 +163,7 @@ export const buildUnifiedTransactions = (input: {
         pay.recorded_by,
         pay.notes,
         pay.lab_name,
-        matchedInv?.lab_name,
-        matchedInv?.invoice_number,
-        matchedInv?.case_number,
-        matchedInv?.patient_name,
-        matchedInv?.doctor_name,
-        formatDoctorName(matchedInv?.doctor_name, ''),
-        matchedInv?.case_type_name,
+        invoiceSearch(matchedInv),
       ]),
     });
   });
@@ -213,12 +246,7 @@ export const buildUnifiedTransactions = (input: {
         adj.amount,
         adj.recorded_by,
         adj.lab_name,
-        matchedInv?.invoice_number,
-        matchedInv?.case_number,
-        matchedInv?.patient_name,
-        matchedInv?.doctor_name,
-        formatDoctorName(matchedInv?.doctor_name, ''),
-        matchedInv?.case_type_name,
+        invoiceSearch(matchedInv),
       ]),
     });
   });
@@ -255,6 +283,17 @@ export const buildUnifiedTransactions = (input: {
   // Newest first. Dates compare on the calendar day only, and the sort is
   // stable, so rows posted the same day keep their stored order.
   return list.sort((a, b) => b.date.slice(0, 10).localeCompare(a.date.slice(0, 10)));
+};
+
+export const buildUnifiedTransactions = (
+  input: Parameters<typeof buildUnifiedTransactionsInner>[0],
+): UnifiedTransaction[] => {
+  const span = startSpan('buildUnifiedTransactions');
+  try {
+    return buildUnifiedTransactionsInner(input);
+  } finally {
+    endSpan(span, 'buildUnifiedTransactions');
+  }
 };
 
 /**

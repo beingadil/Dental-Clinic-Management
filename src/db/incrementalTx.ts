@@ -24,6 +24,7 @@
  * silently persisting wrong data.
  */
 import type { SqlValue, TransactionApi } from './engine';
+import { startSpan, endSpan } from '../dev/perf';
 
 /** One recorded INSERT (or INSERT OR REPLACE). */
 interface PendingInsert {
@@ -224,6 +225,15 @@ export class IncrementalTx implements IncrementalTxSurface {
   }
 
   apply(now?: string): IncrementalStats {
+    const span = startSpan('IncrementalTx.apply');
+    try {
+      return this.applyInner(now);
+    } finally {
+      endSpan(span, 'IncrementalTx.apply');
+    }
+  }
+
+  private applyInner(now?: string): IncrementalStats {
     const desired = this.desiredByTable();
     const rebuilt = new Set(this.deletes);
     const stats: IncrementalStats = { tables: rebuilt.size, inserted: 0, updated: 0, unchanged: 0, deleted: 0, raw: 0 };
