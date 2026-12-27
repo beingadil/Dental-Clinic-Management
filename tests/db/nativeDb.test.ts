@@ -7,6 +7,7 @@ import {
   nativeDbStats,
   nativeDbMaintenance,
   nativeDbBackup,
+  nativeDbVerifyFile,
   nativeDbClose,
 } from '../../src/db/nativeDb';
 
@@ -45,6 +46,8 @@ describe('nativeDb IPC client', () => {
     expect(invoke).toHaveBeenLastCalledWith('native_db_maintenance');
     await nativeDbBackup('C:/tmp/backup.sqlite');
     expect(invoke).toHaveBeenLastCalledWith('native_db_backup', { dest: 'C:/tmp/backup.sqlite' });
+    await nativeDbVerifyFile('C:/tmp/backup.sqlite');
+    expect(invoke).toHaveBeenLastCalledWith('native_db_verify_file', { path: 'C:/tmp/backup.sqlite' });
     await nativeDbClose();
     expect(invoke).toHaveBeenLastCalledWith('native_db_close');
   });
@@ -57,6 +60,7 @@ describe('nativeDb IPC client', () => {
     await expect(nativeDbStats()).rejects.toThrow('desktop-only');
     await expect(nativeDbMaintenance()).rejects.toThrow('desktop-only');
     await expect(nativeDbBackup('x')).rejects.toThrow('desktop-only');
+    await expect(nativeDbVerifyFile('x')).rejects.toThrow('desktop-only');
     await expect(nativeDbClose()).rejects.toThrow('desktop-only');
     expect(invoke).not.toHaveBeenCalled();
   });

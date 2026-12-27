@@ -74,6 +74,7 @@ describe('pre-migration copies survive rotation (DATA-08)', () => {
     invokeMock.mockImplementation(async (cmd: string) => {
       if (cmd === 'db_backup_file') return 'C:/data/dental_solutions.sqlite.20260106-000000.bak';
       if (cmd === 'backup_list') return files;
+      if (cmd === 'native_db_verify_file') return { integrity: 'ok', page_count: 1, size_bytes: 1 };
       return null;
     });
 

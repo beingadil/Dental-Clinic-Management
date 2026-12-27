@@ -22,6 +22,13 @@ export interface NativeDbStats {
   vacuumed: boolean;
 }
 
+export interface NativeFileCheck {
+  path: string;
+  integrity: string;
+  page_count: number;
+  size_bytes: number;
+}
+
 export interface NativePageOptions {
   whereSql?: string;
   orderSql?: string;
@@ -77,6 +84,12 @@ export async function nativeDbMaintenance(): Promise<NativeDbStats> {
 export async function nativeDbBackup(dest: string): Promise<number> {
   assertDesktop('backup');
   return invoke<number>('native_db_backup', { dest });
+}
+
+/** Read-only `quick_check` of a SQLite file (e.g. a desktop `.bak` copy). */
+export async function nativeDbVerifyFile(path: string): Promise<NativeFileCheck> {
+  assertDesktop('verifyFile');
+  return invoke<NativeFileCheck>('native_db_verify_file', { path });
 }
 
 export async function nativeDbClose(): Promise<void> {

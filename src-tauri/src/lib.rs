@@ -2123,6 +2123,7 @@ pub fn run() {
             native_db::native_db_stats,
             native_db::native_db_maintenance,
             native_db::native_db_backup,
+            native_db::native_db_verify_file,
             native_db::native_db_close,
             db_load,
             db_read_bytes,

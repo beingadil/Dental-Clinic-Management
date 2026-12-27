@@ -9,7 +9,7 @@
 //! It is additive: no existing persistence path changes until L1b wires it in
 //! behind a verified fallback to whole-file saves.
 
-use rusqlite::{params_from_iter, types::{Value as SqlValue, ValueRef}, Connection};
+use rusqlite::{params_from_iter, types::{Value as SqlValue, ValueRef}, Connection, OpenFlags};
 use serde::{Deserialize, Serialize};
 use serde_json::{Map as JsonMap, Value as JsonValue};
 use std::fs;
@@ -285,6 +285,38 @@ pub fn vacuum_into(conn: &Connection, dest: &Path) -> Result<u64, String> {
         .map_err(|e| format!("native_db: backup missing after vacuum into: {e}"))
 }
 
+/// Read-only integrity check of an arbitrary SQLite file (e.g. a desktop
+/// `.bak` rotation copy). Never opens the file read-write, so checking a
+/// backup cannot alter its bytes or create WAL sidecars.
+#[derive(Debug, Clone, Deserialize, Serialize)]
+pub struct NativeFileCheck {
+    pub path: String,
+    pub integrity: String,
+    pub page_count: i64,
+    pub size_bytes: u64,
+}
+
+pub fn verify_file(path: &Path) -> Result<NativeFileCheck, String> {
+    let conn = Connection::open_with_flags(path, OpenFlags::SQLITE_OPEN_READ_ONLY)
+        .map_err(|e| format!("native_db: cannot open {}: {e}", path.display()))?;
+    let integrity: String = conn
+        .pragma_query_value(None, "quick_check", |row| row.get(0))
+        .map_err(|e| format!("native_db: quick_check failed for {}: {e}", path.display()))?;
+    if !integrity.eq_ignore_ascii_case("ok") {
+        return Err(format!("native_db: backup failed quick_check: {integrity}"));
+    }
+    let page_count: i64 = conn
+        .pragma_query_value(None, "page_count", |row| row.get(0))
+        .map_err(|e| format!("native_db: page_count failed: {e}"))?;
+    let size_bytes = fs::metadata(path).map(|m| m.len()).unwrap_or(0);
+    Ok(NativeFileCheck {
+        path: path.to_string_lossy().to_string(),
+        integrity,
+        page_count,
+        size_bytes,
+    })
+}
+
 // ---- Tauri commands ------------------------------------------------------
 
 #[tauri::command]
@@ -345,6 +377,11 @@ pub fn native_db_backup(state: tauri::State<'_, NativeDbState>, dest: String) ->
     let guard = state.conn.lock().unwrap();
     let conn = guard.as_ref().ok_or_else(|| "native_db: not open".to_string())?;
     vacuum_into(conn, Path::new(&dest))
+}
+
+#[tauri::command]
+pub fn native_db_verify_file(path: String) -> Result<NativeFileCheck, String> {
+    verify_file(Path::new(&path))
 }
 
 #[tauri::command]
@@ -463,6 +500,30 @@ mod tests {
         assert_eq!(query_page(&conn, "items", None, None, 9999, -5).unwrap().len(), 6);
         drop(conn);
         cleanup(&path);
+    }
+
+    #[test]
+    fn verify_file_read_only_accepts_valid_backup_and_rejects_corrupt() {
+        let path = temp_path("sqlite");
+        let corrupt = temp_path("bad.sqlite");
+        cleanup(&path);
+        cleanup(&corrupt);
+        let mut conn = open_native_db(&path).unwrap();
+        conn.execute_batch("CREATE TABLE items (id INTEGER PRIMARY KEY);").unwrap();
+        apply_statements(&mut conn, &[stmt("INSERT INTO items (id) VALUES (?1)", vec![1.into()])]).unwrap();
+        let copied = vacuum_into(&conn, &corrupt).unwrap();
+        assert!(copied > 0);
+        let check = verify_file(&corrupt).unwrap();
+        assert_eq!(check.integrity, "ok");
+        assert!(check.page_count > 0);
+        assert_eq!(check.size_bytes, copied);
+        drop(conn);
+
+        // Garbage bytes after the header must not pass quick_check.
+        fs::write(&corrupt, vec![0u8; 4096]).unwrap();
+        assert!(verify_file(&corrupt).is_err());
+        cleanup(&path);
+        cleanup(&corrupt);
     }
 
     #[test]

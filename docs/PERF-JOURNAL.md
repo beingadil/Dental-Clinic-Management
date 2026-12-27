@@ -710,6 +710,23 @@ logs timings instead of asserting a flaky wall-clock ceiling, and
 `scripts/perf.mjs` / `scripts/seed-perf.mjs` invoke `vitest.mjs` via
 `process.execPath` so spaces in the repo path work on Windows.
 
+## L5 + Phase 7/0 completion - 2026-12-27
+
+- **10,000-case single-case edit** (`tests/perf/dbScaleLarge.test.ts`):
+  **41.1 ms** dispatch->settled, **11 statements** (`run=10 all=1 get=0`,
+  span 23 ms) — only the edited case's row, teeth and history are written.
+  Closes the arena Phase 7 "10k case-edit timing not recorded" gap (budget
+  <200 ms / <50 statements).
+- **Desktop `.bak` verification (L5 / Phase 5)**: new read-only
+  `native_db_verify_file` Rust command (`PRAGMA quick_check` + page_count),
+  `nativeDbVerifyFile` client, wired into `backupScheduler.ts` before rotation;
+  backup test mocks updated. Rust tests 123/123 pass.
+- **Browser runtime CSS check (Phase 0 / C2)**: Chromium headless on the
+  integrated dev build after hovering sidebar nav items — 517 elements scanned,
+  **0** animation/transition/filter/backdrop-filter violations, 0 page errors.
+- **Integration plan**: `docs/PERF-INTEGRATION-PLAN.md` maps arena Phases 0-8
+  and L0-L6 with one owner per remaining item so neither workstream misses work.
+
 ## History
 
 - **2026-12-23 (attachments off SQLite, v2.48.14):** attachment bytes moved to an

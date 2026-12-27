@@ -104,6 +104,7 @@ describe('scheduled backup -> cloud upload', () => {
     invokeMock = vi.fn(async (cmd: string) => {
       if (cmd === 'db_backup_file') return 'C:/data/dental_solutions.sqlite.2026.bak';
       if (cmd === 'backup_list') return [];
+      if (cmd === 'native_db_verify_file') return { integrity: 'ok', page_count: 1, size_bytes: 1 };
       return null;
     });
     (globalThis as any).window = { __TAURI_INTERNALS__: { invoke: invokeMock } };
@@ -148,6 +149,7 @@ describe('scheduled backup must not copy a stale database (DATA-07)', () => {
     invokeMock = vi.fn(async (cmd: string) => {
       if (cmd === 'db_backup_file') return 'C:/data/dental_solutions.sqlite.2026.bak';
       if (cmd === 'backup_list') return [];
+      if (cmd === 'native_db_verify_file') return { integrity: 'ok', page_count: 1, size_bytes: 1 };
       return null;
     });
     (globalThis as any).window = { __TAURI_INTERNALS__: { invoke: invokeMock } };
@@ -214,6 +216,7 @@ describe('backup dedupe and verify-before-prune', () => {
     invokeMock = vi.fn(async (cmd: string) => {
       if (cmd === 'db_backup_file') return 'C:/data/dental_solutions.sqlite.20260106-000000.bak';
       if (cmd === 'backup_list') return [{ name: 'dental_solutions.sqlite.20260106-000000.bak', modified: '6' }];
+      if (cmd === 'native_db_verify_file') return { integrity: 'ok', page_count: 1, size_bytes: 1 };
       return null;
     });
     (globalThis as any).window = { __TAURI_INTERNALS__: { invoke: invokeMock } };

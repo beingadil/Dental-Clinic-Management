@@ -189,6 +189,32 @@ describe.skipIf(!RUN_PERF)('database scale - L0 10x large fixture', () => {
     await flushNow();
   }, 600_000);
 
+  it('edits one case in a 10,000-case database', async () => {
+    const engine = booted!;
+    await flushNow();
+
+    const counter = countEngineQueries(engine);
+    const editedCases = casesRef.map((c, i) =>
+      i === 0 ? { ...c, status: 'delivered', instructions: 'L3 single-case edit' } : c,
+    );
+    const changed = { ...dataset.collections, cases: editedCases };
+    const t0 = performance.now();
+    syncCollectionsToDb(changed);
+    await waitUntil(() => !hasPendingSync(), 120_000, '10k single-case edit');
+    const ms = performance.now() - t0;
+    const counts = counter.stop();
+
+    logMetric('one case edit at 10,000 cases (dispatch->settled)', ms, 'ms');
+    logMetric('one case edit statements', counts.statements, 'stmts', `run=${counts.run} all=${counts.all} get=${counts.get}; span=${counts.spanMs.toFixed(0)} ms`);
+    if (counts.bySql.length) console.info(`[perf-large] case-edit top SQL: ${topSql(counts.bySql)}`);
+
+    // Only the edited case's row, teeth and history may be written: never a
+    // full-table rebuild (which would be 25,000 teeth inserts alone).
+    expect(counts.statements).toBeLessThan(50);
+    casesRef = editedCases;
+    await flushNow();
+  }, 300_000);
+
   it('runs one leaf-only autosave at 10x scale', async () => {
     const engine = booted!;
     await flushNow();

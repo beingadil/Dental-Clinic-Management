@@ -16,6 +16,7 @@
  */
 import { settingsRepo } from '../db/repos';
 import { flushNow, getLastSaveAt, getLastSaveError } from '../db/persistence';
+import { nativeDbVerifyFile } from '../db/nativeDb';
 import { isDatabaseReady, getDatabase } from '../db/core';
 import {
   DEFAULT_RETENTION_TIERS,
@@ -145,18 +146,28 @@ async function pruneDesktopBackups(state: BackupScheduleState, freshCopy?: strin
 /**
  * Read-only health check of the live database, run before any rotation.
  *
- * The copy itself cannot be opened from here (the desktop shell exposes no
- * command to read a `.bak`), so this verifies the source the copy was taken
- * from plus the existence of the copy in the listing: a database that fails
- * `quick_check` must not cause older, possibly good copies to be deleted.
- * Returns true when no engine is bound (there is nothing to check against -
- * never the case in a running app, where the scheduler starts after boot).
+ * Verifies the source the copy was taken from plus the fresh `.bak` itself via
+ * `native_db_verify_file` (read-only `quick_check` in Rust): a database or copy
+ * that fails `quick_check` must not cause older, possibly good copies to be
+ * deleted. Returns true when no engine is bound (there is nothing to check
+ * against - never the case in a running app, where the scheduler starts after
+ * boot).
  */
 function liveDatabaseHealthy(): boolean {
   if (!isDatabaseReady()) return true;
   try {
     const quick = String(getDatabase().scalar('PRAGMA quick_check') ?? '');
     return quick === 'ok';
+  } catch {
+    return false;
+  }
+}
+
+/** Read-only quick_check of the fresh `.bak` copy before rotating older ones. */
+async function freshBackupHealthy(absolutePath: string): Promise<boolean> {
+  try {
+    const check = await nativeDbVerifyFile(absolutePath);
+    return check.integrity === 'ok' && check.page_count > 0;
   } catch {
     return false;
   }
@@ -250,7 +261,11 @@ export async function runScheduledBackup(reason: 'boot' | 'interval' | 'manual',
           if (liveDatabaseHealthy()) {
             const listed: Array<{ name: string }> = await api.invoke('backup_list');
             if (Array.isArray(listed) && listed.some((f) => f.name === name)) {
-              await pruneDesktopBackups(state, name);
+              if (await freshBackupHealthy(path)) {
+                await pruneDesktopBackups(state, name);
+              } else {
+                run.detail = `${name} (rotation skipped: fresh backup failed quick_check)`;
+              }
             }
           } else {
             run.detail = `${name} (rotation skipped: the database did not pass quick_check)`;
