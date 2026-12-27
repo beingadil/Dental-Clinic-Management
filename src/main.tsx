@@ -70,6 +70,18 @@ registerCloseTask(async () => {
   }
 });
 
+// Gated §2.1 rollout: when the native-WAL flag is ON (desktop only), run a
+// short-lived Rust WAL maintenance/checkpoint pass on the canonical DB file
+// after the final flush. Off by default; errors are swallowed (optimization).
+registerCloseTask(async () => {
+  if (!isDesktop()) return;
+  const { isNativeWalEnabled } = await import('./db/nativeWalFlag');
+  if (!isNativeWalEnabled()) return;
+  const { getDesktopDatabasePath } = await import('./db/persistence');
+  const { runNativeWalMaintenance } = await import('./db/nativeWal');
+  await runNativeWalMaintenance(getDesktopDatabasePath());
+});
+
 const errorText = (err: unknown): string => (err instanceof Error ? err.message : String(err));
 
 /** Restore refusals get the same readable sentences Settings uses. */

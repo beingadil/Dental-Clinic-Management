@@ -52,19 +52,29 @@ each phase below has exactly one owner and one verification command.
 
 ## 2. Remaining work (single owner per item — no duplication)
 
-### 2.1 Native SQLite + WAL canonical cutover *(arena Phase 3 + L1b + L6)*
+### 2.1 Native SQLite + WAL canonical cutover *(arena Phase 3 + L1b + L6)* — **gated foundation landed, full cutover pending**
 **One structural project, not two.** The foundation (`native_db.rs`, `nativeDb.ts`)
 is shipped and tested, but Rust does not yet own the live database file: sql.js
 still holds the whole DB in webview memory and saves via whole-file export/seal.
-To cut over safely:
+
+**Landed now (production-safe, OFF by default):**
+- Feature flag `dsw:native-wal` / `VITE_NATIVE_WAL=1` (`src/db/nativeWalFlag.ts`, default OFF).
+- Desktop close-path maintenance bridge (`src/db/nativeWal.ts`) runs a short-lived
+  Rust WAL checkpoint/optimize on the canonical DB file after the final flush, then
+  closes (safe because `db_save_bytes` atomically replaces the file). Registered in
+  `src/main.tsx`; no-op unless flag is ON and desktop.
+- Guard tests: `tests/db/nativeWalFlag.test.ts`, `tests/perf/webviewMemoryGuard.test.ts`.
+
+**Remaining for full cutover (separate wave, feature-flagged rollout):**
 1. Async engine surface / SQLite Web Worker (browser) and persistent
    `rusqlite::Connection` with WAL (desktop).
 2. Replace ~653 synchronous `getDatabase()`/`.run`/`.all`/`.get` call sites.
 3. Re-certify AES-GCM at-rest encryption (SQLCipher or Rust page encryption),
    backup v3, restore, single-instance, and ~83 DB test files.
-4. Gate rollback behind a feature flag for one release.
+4. Gate rollback behind the existing feature flag for one release.
 **Blocker/benefit:** this is the only way to meet the <2.5x DB peak-RSS budget
-and handle 50k+ cases / hundreds of MB. Not a safe same-session edit.
+and handle 50k+ cases / hundreds of MB. Not a safe same-session edit; production
+default remains the verified sql.js path.
 
 ### 2.2 Full per-domain context split *(arena Phase 4)* — **done**
 `AppCasesContext`, `AppBillingContext`, `AppLabsContext`,
@@ -74,10 +84,11 @@ both slice-level (`appContextRenderBudget.test.tsx`) and component-level
 (`renderBudget.test.tsx`) Profiler budgets pinned. See `docs/PERF-JOURNAL.md`
 Phase 4 section.
 
-### 2.3 Backup polish *(arena Phase 5 remainder)*
-`.bak` content verification is now done via `native_db_verify_file`. Remaining:
-move sealing off the main thread (worker/Rust — same dependency as §2.1) and
-keep resumable cloud upload bounded on close (already shipped).
+### 2.3 Backup polish *(arena Phase 5 remainder)* — **partially done**
+`.bak` content verification is now done via `native_db_verify_file` (before
+rotation). Remaining: move snapshot sealing/export off the main thread (worker
+for browser / native pipeline for desktop — depends on §2.1). Resumable cloud
+upload bounded on close is already shipped.
 
 ### 2.4 Bundle/startup *(arena Phase 6)*
 **Decision: no change for the desktop shell.** Static imports avoid sidebar
@@ -85,21 +96,22 @@ chunk-fetch stalls (`tests/lib/bundleSplits.test.ts`,
 `tests/ui/noLazyScreensOrAnimations.test.ts`). Revisit only if a web-hosted
 build is added.
 
-### 2.5 Memory budget *(L6 / arena Phase 5)*
+### 2.5 Memory budget *(L6 / arena Phase 5)* — **measured/guarded, budget blocked on §2.1**
 Measured on the 10x fixture: peak RSS 1.32-1.45 GB for a 62.59 MB DB (~21x),
 far above the <2.5x target. WebView2 `--js-flags=--max-old-space-size=512`
+is present in `src-tauri/tauri.conf.json` (guarded by `tests/perf/webviewMemoryGuard.test.ts`) and
 caps JS heap but not WASM/external buffers. **Blocked on §2.1**; do not loosen
 the flag without a desktop measurement on the 4 GB target machine.
 
-### 2.6 Browser / desktop UI load-test checklist *(arena Phase 0 & 7)*
+### 2.6 Browser / desktop UI load-test checklist *(arena Phase 0 & 7)* — **checklist artifact ready, manual run pending**
 - **Done here:** Chromium headless runtime sidebar-hover computed-style scan
   (517 elements, 0 animation/transition/filter/backdrop-filter violations,
   0 page errors) + built-CSS neutralizer regression test.
-- **Pending on a WebView2 machine:** cold boot -> login interactive (<1.5 s),
-  dashboard interactive (<1.5 s), masonry settle, Cases filter/search/sort,
-  case edit (<200 ms), Billing tabs, Reports/General Ledger, Settings integrity
-  scan, autosave, scheduled backup, restore, and a 5-second WebView2
-  Performance trace on login and case edit.
+- **Checklist artifact:** `docs/WEBVIEW2-LOADTEST-CHECKLIST.md` (cold boot/login,
+  dashboard, Cases 10k scroll/filter/edit, Billing/Reports/Ledger, Settings
+  integrity/backup/restore, 5s WebView2 trace, memory recording, sign-off).
+- **Pending on a WebView2 machine:** execute the checklist on the built Tauri
+  installer with the 10k seed DB and record results in `docs/PERF-JOURNAL.md`.
 
 ---
 

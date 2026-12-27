@@ -749,6 +749,31 @@ Guards: `tests/context/appContextRenderBudget.test.tsx` (5 tests),
 `tests/context/renderBudget.test.tsx` (2 tests). Full suite 2,775 tests green;
 `tsc --noEmit` clean.
 
+## Final verification pass - 2026-12-27
+
+Landed remaining safe/gated work (production default unchanged):
+- §2.1 gated rollout: `dsw:native-wal` / `VITE_NATIVE_WAL=1` flag (default OFF,
+  `src/db/nativeWalFlag.ts`) + desktop close-path native WAL maintenance bridge
+  (`src/db/nativeWal.ts`, registered in `src/main.tsx`). No-op unless enabled on
+  desktop; exercises Rust WAL checkpoint/optimize after the final flush.
+- §2.5 guard: `tests/perf/webviewMemoryGuard.test.ts` pins the WebView2
+  `--max-old-space-size=512` cap.
+- §2.6 artifact: `docs/WEBVIEW2-LOADTEST-CHECKLIST.md` (manual WebView2 run
+  still pending a desktop machine).
+
+Full verification (all green):
+- `npm test`: 422 files / 2,781 tests passed (5/19 skipped).
+- `npm run lint` (version-guard, binary-guard, role picker, covering sheets, `tsc --noEmit`).
+- `npm run build`.
+- `npm run perf` (14 passed, 6 skipped).
+- `$env:PERF_DB_LARGE=1; npx vitest run tests/perf/dbScaleLarge.test.ts` (6 passed).
+- `cargo test --release --manifest-path src-tauri/Cargo.toml --lib --quiet` (123 passed).
+- `npm audit --omit=dev` (0 vulnerabilities).
+
+Still pending (structural / environment-gated, per plan): full §2.1 async engine
+cutover (replace sync sql.js call sites, SQLCipher/backup re-cert, <2.5x RSS
+budget), §2.3 main-thread seal/export move, §2.6 manual WebView2 run.
+
 ## History
 
 - **2026-12-23 (attachments off SQLite, v2.48.14):** attachment bytes moved to an
