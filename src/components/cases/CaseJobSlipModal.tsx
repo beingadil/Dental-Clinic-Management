@@ -2,7 +2,7 @@ import { useTransientFlag } from '../common/useTransient';
 import { printCurrentDocument } from '../../utils/printDocument';
 import React, { useState } from 'react';
 import { DentalCase } from '../../types';
-import { useAppData, useAppActions } from '../../context/AppContext';
+import { useAppActions, useAppSettings } from '../../context/AppContext';
 import { Printer, X, Download, CheckCircle2, BookmarkCheck } from 'lucide-react';
 import { JobSlipCard } from '../print/JobSlipCard';
 import { LabCardSlip } from './LabCardSlip';
@@ -46,7 +46,7 @@ function buildVoucherNotes(c: DentalCase): string {
  * same slip DOM + app styles so the downloaded file matches the paper.
  */
 export const CaseJobSlipModal: React.FC<CaseJobSlipModalProps> = ({ caseData, onClose }) => {
-  const { brandingSettings } = useAppData();
+  const { brandingSettings } = useAppSettings();
   const { saveVoucherToSystem } = useAppActions();
   const [savedSuccess, flashSavedSuccess] = useTransientFlag(4000);
   const slipRef = React.useRef<HTMLDivElement>(null);

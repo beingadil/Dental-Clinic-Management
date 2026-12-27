@@ -199,7 +199,7 @@ The remaining runtime hover check is blocked by the sandbox lacking Chromium
 - A case edit re-renders only the components that need the case, not the whole shell.
 - Dashboard mount CPU in a 4× throttled profile drops below the current 16% baseline.
 
-**Status (2026-12-26):** partial. `AppSettingsContext` is a narrow slice that keeps the voice gate off the data context, and Billing's register build is split from its filter pass. The full per-domain context split (`AppCasesContext`, `AppBillingContext`, …) and a render-budget test remain.
+**Status (2026-12-27):** implemented. `AppContext` now publishes six domain slices in addition to the earlier slices: `AppCasesContext`, `AppBillingContext`, `AppLabsContext`, `AppNotificationsContext`, `AppAuditContext` and `AppCascadeContext` (the cross-collection `labDeletionImpact` selector isolated so it cannot churn the labs slice). All 50 `useAppData()` consumers were migrated to the narrow hooks; `useAppData()` and `useApp()` remain as compatibility surfaces assembled from the same slices. `tests/context/appContextRenderBudget.test.tsx` pins slice isolation (case edit -> cases 1, billing/labs/notifications/audit/settings 0; notification edit -> notifications 1, all other domains 0). `tests/context/renderBudget.test.tsx` mounts real Sidebar, Header, DashboardView and VoiceLayer inside `AppProvider` and pins the component budget: one case edit -> sidebar 0, header 0, voice 0, dashboard <= 4 (total <= 6). Heavy selectors are already `useCallback`/memoized, `useDeferredValue` guards Insights and CaseQueue filters, and long lists are windowed/paginated.
 
 ---
 

@@ -727,6 +727,28 @@ logs timings instead of asserting a flaky wall-clock ceiling, and
 - **Integration plan**: `docs/PERF-INTEGRATION-PLAN.md` maps arena Phases 0-8
   and L0-L6 with one owner per remaining item so neither workstream misses work.
 
+## Phase 4 - per-domain context split - 2026-12-27
+
+`AppContext` now publishes `AppCasesContext`, `AppBillingContext`,
+`AppLabsContext`, `AppNotificationsContext`, `AppAuditContext` and
+`AppCascadeContext`, each memoized on its own fields (`clinicScope` preserves
+untouched array identities). All 50 `useAppData()` consumers migrated; 77 test
+mock factories updated to expose the new slice hooks. `useAppData()` and
+`useApp()` remain assembled from the same slices for compatibility.
+
+| Profiler commits | Before (single data slice) | After (domain slices) |
+|---|---|---|
+| one case edit, cases probe | 1 | 1 |
+| one case edit, billing / labs / notifications / audit / settings probes | 1 each | **0 each** |
+| one notification edit, notifications probe | 1 | 1 |
+| one notification edit, other domain probes | 1 each | **0 each** |
+| one case edit, real Sidebar / Header / VoiceLayer | 1 each | **0 each** |
+| one case edit, real DashboardView | 1 | <= 4 (measured 2-3) |
+
+Guards: `tests/context/appContextRenderBudget.test.tsx` (5 tests),
+`tests/context/renderBudget.test.tsx` (2 tests). Full suite 2,775 tests green;
+`tsc --noEmit` clean.
+
 ## History
 
 - **2026-12-23 (attachments off SQLite, v2.48.14):** attachment bytes moved to an

@@ -1,5 +1,5 @@
 import React, { useMemo, useState } from 'react';
-import { useAppAuth, useAppData, useAppToast } from '../../context/AppContext';
+import { useAppAuth, useAppToast, useAppCases, useAppBilling, useAppLabs, useAppSettings } from '../../context/AppContext';
 import { can, deniedTooltip } from '../../services/permissions';
 import { DatePickerRange, todayISO } from '../common/DatePickerRange';
 import { EmptyState, DataTable, GlassSelect, Modal, usePagination } from '../common/ui';
@@ -43,7 +43,10 @@ import {
  */
 export const DailyReportView: React.FC = () => {
   const { user } = useAppAuth();
-  const { cases, invoices, advancePayments, labs, brandingSettings } = useAppData();
+  const { cases } = useAppCases();
+const { invoices, advancePayments } = useAppBilling();
+const { labs } = useAppLabs();
+const { brandingSettings } = useAppSettings();
   const { showToast } = useAppToast();
 
   // Today by default: the report is a daily instrument first and foremost.

@@ -1,5 +1,5 @@
 import React, { useState, useMemo } from 'react';
-import { useAppAuth, useAppData, useAppToast } from '../../context/AppContext';
+import { useAppAuth, useAppToast, useAppLabs, useAppBilling, useAppSettings, useAppCases } from '../../context/AppContext';
 import { formatPKR, roundMoney } from '../../services/financeDomain';
 import { downloadCSV } from '../../services/csvExport';
 import { X, Printer, Download, FileText } from 'lucide-react';
@@ -26,7 +26,10 @@ export const ClinicStatementModal: React.FC<ClinicStatementModalProps> = ({
   clinicId
 }) => {
   const { user } = useAppAuth();
-  const { labs, getLabFinancialSummary, getLedgerEntries, brandingSettings, cases, invoices, advancePayments } = useAppData();
+  const { labs } = useAppLabs();
+const { getLabFinancialSummary, getLedgerEntries, invoices, advancePayments } = useAppBilling();
+const { brandingSettings } = useAppSettings();
+const { cases } = useAppCases();
   const { showToast } = useAppToast();
 
   const [from, setFrom] = useState<string>('');

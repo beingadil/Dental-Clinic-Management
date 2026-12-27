@@ -1,5 +1,5 @@
 import React, { useState, useMemo, useEffect, useRef } from 'react';
-import { useAppAuth, useAppData, useAppActions, useAppToast } from '../../context/AppContext';
+import { useAppAuth, useAppActions, useAppToast, useAppBilling, useAppCases, useAppLabs, useAppSettings } from '../../context/AppContext';
 import { can, canPost } from '../../services/permissions';
 import { Invoice, SavedVoucher, DentalLab } from '../../types';
 import { DatePickerRange, todayISO } from '../common/DatePickerRange';
@@ -97,7 +97,10 @@ export const BillingReportsView: React.FC<BillingReportsViewProps> = ({
   onOpenJournalModal,
 }) => {
   const { user } = useAppAuth();
-  const { invoices, cases, savedVouchers, advancePayments, accountAdjustments, labs, brandingSettings } = useAppData();
+  const { invoices, savedVouchers, advancePayments, accountAdjustments } = useAppBilling();
+const { cases } = useAppCases();
+const { labs } = useAppLabs();
+const { brandingSettings } = useAppSettings();
   const { deleteSavedVoucher } = useAppActions();
   const { showToast } = useAppToast();
 

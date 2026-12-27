@@ -7,7 +7,10 @@ import {
   settlementPill,
   type SettlementPill,
 } from '../../services/financeDomain';
-import { useAppAuth, useAppData, useAppActions } from '../../context/AppContext';
+import {
+  useAppAuth, useAppBilling, useAppCases, useAppLabs,
+  useAppSettings, useAppActions,
+} from '../../context/AppContext';
 import { can, canPost, deniedTooltip } from '../../services/permissions';
 import { DatePickerRange, todayISO } from '../common/DatePickerRange';
 import { formatDoctorName } from '../../utils/doctorName';
@@ -96,7 +99,10 @@ const NEEDS_CLINIC: ExportNotice = {
 
 export const GeneralLedgerView: React.FC<GeneralLedgerViewProps> = ({ lockedClinicId }) => {
   const { user } = useAppAuth();
-  const { labs, getLedgerEntries, brandingSettings, cases, invoices, accountAdjustments, advancePayments } = useAppData();
+  const { getLedgerEntries, invoices, accountAdjustments, advancePayments } = useAppBilling();
+  const { cases } = useAppCases();
+  const { labs } = useAppLabs();
+  const { brandingSettings } = useAppSettings();
   const { updatePaymentV2, deletePaymentV2, deleteInvoice, updateAccountAdjustment, deleteAccountAdjustment } = useAppActions();
 
   // Case drill-down state: which case's record is open from a ledger row.

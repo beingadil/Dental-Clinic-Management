@@ -531,8 +531,46 @@ type AppToastSlice = Pick<AppContextType, 'toast' | 'showToast' | 'hideToast'>;
  */
 type AppSettingsSlice = Pick<AppContextType, 'userPreferences' | 'brandingSettings' | 'updateUserPreferences'>;
 
+/**
+ * Phase 4 domain slices. The single data slice moved whenever ANY collection
+ * changed, so a case edit re-rendered billing, lab and notification consumers.
+ * Each domain is memoized on only its own fields; `clinicScope` preserves the
+ * array identity of untouched collections, so unrelated domains stay stable.
+ */
+type AppCasesSlice = Pick<
+  AppContextType,
+  | 'cases' | 'caseNotes' | 'caseAttachments' | 'qcInspections'
+  | 'getQcState' | 'getQcMetrics' | 'overdueCount' | 'templates' | 'todayStr'
+>;
+
+type AppBillingSlice = Pick<
+  AppContextType,
+  | 'invoices' | 'allPayments' | 'advancePayments' | 'accountAdjustments'
+  | 'journalEntries' | 'savedVouchers' | 'reconciliationItems'
+  | 'getLabFinancialSummary' | 'getLedgerEntries'
+>;
+
+type AppLabsSlice = Pick<
+  AppContextType,
+  | 'labs' | 'labContacts' | 'labAddresses' | 'pricingOverrides' | 'labReviews'
+  | 'doctorPreferences' | 'caseTypes' | 'getDoctorPreferredLab'
+>;
+
+/** Cross-collection cascade selector used only by the delete-clinic dialog. */
+type AppCascadeSlice = Pick<AppContextType, 'labDeletionImpact'>;
+
+type AppNotificationsSlice = Pick<AppContextType, 'notifications' | 'unreadCount'>;
+
+type AppAuditSlice = Pick<AppContextType, 'auditEvents' | 'integrityReport'>;
+
 const AppAuthContext = createContext<AppAuthSlice | undefined>(undefined);
 const AppDataContext = createContext<AppDataSlice | undefined>(undefined);
+const AppCasesContext = createContext<AppCasesSlice | undefined>(undefined);
+const AppBillingContext = createContext<AppBillingSlice | undefined>(undefined);
+const AppLabsContext = createContext<AppLabsSlice | undefined>(undefined);
+const AppNotificationsContext = createContext<AppNotificationsSlice | undefined>(undefined);
+const AppAuditContext = createContext<AppAuditSlice | undefined>(undefined);
+const AppCascadeContext = createContext<AppCascadeSlice | undefined>(undefined);
 const AppActionsContext = createContext<AppActionsSlice | undefined>(undefined);
 const AppUiContext = createContext<AppUiSlice | undefined>(undefined);
 const AppSearchContext = createContext<AppSearchSlice | undefined>(undefined);
@@ -561,6 +599,18 @@ export const useAppSearch = sliceHook(AppSearchContext, 'useAppSearch');
 export const useAppToast = sliceHook(AppToastContext, 'useAppToast');
 /** Subscribe to operator preferences/branding only (no data collections). */
 export const useAppSettings = sliceHook(AppSettingsContext, 'useAppSettings');
+/** Subscribe to cases, notes, attachments and QC only. */
+export const useAppCases = sliceHook(AppCasesContext, 'useAppCases');
+/** Subscribe to invoices, payments, journals and ledger selectors only. */
+export const useAppBilling = sliceHook(AppBillingContext, 'useAppBilling');
+/** Subscribe to clinics, catalog and lab contacts only. */
+export const useAppLabs = sliceHook(AppLabsContext, 'useAppLabs');
+/** Subscribe to notifications and unread count only. */
+export const useAppNotifications = sliceHook(AppNotificationsContext, 'useAppNotifications');
+/** Subscribe to audit events and integrity report only. */
+export const useAppAudit = sliceHook(AppAuditContext, 'useAppAudit');
+/** Subscribe to the cross-collection delete-clinic impact selector only. */
+export const useAppCascade = sliceHook(AppCascadeContext, 'useAppCascade');
 
 type AnyCommand = (...args: any[]) => any;
 
@@ -3853,47 +3903,78 @@ const deleteLab = (id: string, authority?: SystemAuthority) => {
     roles,
   }), [user, signingIn, users, atRestMigration, acknowledgeAtRestMigration, roles]);
 
-  const dataValue = useMemo<AppDataSlice>(() => ({
+  const casesValue = useMemo<AppCasesSlice>(() => ({
     cases: clinicScope.cases,
-    labs: clinicScope.labs,
-    caseTypes,
-    invoices: clinicScope.invoices,
-    notifications,
+    caseNotes: clinicScope.caseNotes,
+    caseAttachments: clinicScope.caseAttachments,
+    qcInspections: clinicScope.qcInspections,
+    getQcState,
+    getQcMetrics,
+    overdueCount,
     templates,
+    todayStr,
+  }), [
+    clinicScope.cases, clinicScope.caseNotes, clinicScope.caseAttachments,
+    clinicScope.qcInspections, getQcState, getQcMetrics, overdueCount, templates, todayStr,
+  ]);
+
+  const billingValue = useMemo<AppBillingSlice>(() => ({
+    invoices: clinicScope.invoices,
+    allPayments: clinicScope.allPayments,
+    advancePayments: clinicScope.advancePayments,
+    accountAdjustments: clinicScope.accountAdjustments,
+    journalEntries: clinicScope.journalEntries,
+    savedVouchers: clinicScope.savedVouchers,
+    reconciliationItems: clinicScope.reconciliationItems,
+    getLabFinancialSummary,
+    getLedgerEntries,
+  }), [
+    clinicScope.invoices, clinicScope.allPayments, clinicScope.advancePayments,
+    clinicScope.accountAdjustments, clinicScope.journalEntries, clinicScope.savedVouchers,
+    clinicScope.reconciliationItems, getLabFinancialSummary, getLedgerEntries,
+  ]);
+
+  const labsValue = useMemo<AppLabsSlice>(() => ({
+    labs: clinicScope.labs,
     labContacts,
     labAddresses,
     pricingOverrides,
     labReviews,
     doctorPreferences,
-    userPreferences,
-    integrityReport,
-    caseAttachments: clinicScope.caseAttachments,
-    qcInspections: clinicScope.qcInspections,
-    getQcState,
-    getQcMetrics,
-    caseNotes: clinicScope.caseNotes,
-    brandingSettings,
-    savedVouchers: clinicScope.savedVouchers,
-    advancePayments: clinicScope.advancePayments,
-    accountAdjustments: clinicScope.accountAdjustments,
-    journalEntries: clinicScope.journalEntries,
-    auditEvents: clinicScope.auditEvents,
-    reconciliationItems: clinicScope.reconciliationItems,
-    unreadCount,
-    overdueCount,
-    allPayments: clinicScope.allPayments,
-    getLabFinancialSummary,
-    getLedgerEntries,
+    caseTypes,
     getDoctorPreferredLab,
-    labDeletionImpact,
-    todayStr,
   }), [
-    clinicScope, caseTypes, notifications, templates, labContacts,
-    labAddresses, pricingOverrides, labReviews, doctorPreferences, userPreferences,
-    brandingSettings, integrityReport, unreadCount, overdueCount,
-    getQcState, getQcMetrics, getLabFinancialSummary, getLedgerEntries,
-    getDoctorPreferredLab, labDeletionImpact, todayStr,
+    clinicScope.labs, labContacts, labAddresses, pricingOverrides, labReviews,
+    doctorPreferences, caseTypes, getDoctorPreferredLab,
   ]);
+
+  const notificationsValue = useMemo<AppNotificationsSlice>(() => ({
+    notifications,
+    unreadCount,
+  }), [notifications, unreadCount]);
+
+  const auditValue = useMemo<AppAuditSlice>(() => ({
+    auditEvents: clinicScope.auditEvents,
+    integrityReport,
+  }), [clinicScope.auditEvents, integrityReport]);
+
+  const cascadeValue = useMemo<AppCascadeSlice>(
+    () => ({ labDeletionImpact }),
+    [labDeletionImpact],
+  );
+
+  // Compatibility data slice assembled from domain slices; it cannot carry a
+  // field that is absent from any domain slice.
+  const dataValue = useMemo<AppDataSlice>(() => ({
+    ...casesValue,
+    ...billingValue,
+    ...labsValue,
+    ...notificationsValue,
+    ...auditValue,
+    ...cascadeValue,
+    userPreferences,
+    brandingSettings,
+  }), [casesValue, billingValue, labsValue, notificationsValue, auditValue, cascadeValue, userPreferences, brandingSettings]);
 
   /* Commands only - selectors stay in the data slice (see useStableCommands). */
   const actionsValue = useStableCommands({
@@ -4020,6 +4101,12 @@ const deleteLab = (id: string, authority?: SystemAuthority) => {
     <AppContext.Provider value={appContextValue}>
       <AppAuthContext.Provider value={authValue}>
         <AppDataContext.Provider value={dataValue}>
+          <AppCasesContext.Provider value={casesValue}>
+          <AppBillingContext.Provider value={billingValue}>
+          <AppLabsContext.Provider value={labsValue}>
+          <AppNotificationsContext.Provider value={notificationsValue}>
+          <AppAuditContext.Provider value={auditValue}>
+          <AppCascadeContext.Provider value={cascadeValue}>
           <AppActionsContext.Provider value={actionsValue}>
             <AppSettingsContext.Provider value={settingsValue}>
             <AppUiContext.Provider value={uiValue}>
@@ -4031,6 +4118,12 @@ const deleteLab = (id: string, authority?: SystemAuthority) => {
             </AppUiContext.Provider>
             </AppSettingsContext.Provider>
           </AppActionsContext.Provider>
+          </AppCascadeContext.Provider>
+          </AppAuditContext.Provider>
+          </AppNotificationsContext.Provider>
+          </AppLabsContext.Provider>
+          </AppBillingContext.Provider>
+          </AppCasesContext.Provider>
         </AppDataContext.Provider>
       </AppAuthContext.Provider>
     </AppContext.Provider>

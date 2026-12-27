@@ -10,8 +10,14 @@ import {
   AppProvider,
   useApp,
   useAppActions,
+  useAppAudit,
   useAppAuth,
+  useAppBilling,
   useAppData,
+  useAppCases,
+  useAppLabs,
+  useAppNotifications,
+  useAppSettings,
   useAppToast,
   useAppUi,
 } from '../../src/context/AppContext';
@@ -41,7 +47,10 @@ let engine: SqliteEngine;
 type App = ReturnType<typeof useApp>;
 let latest: App | null = null;
 
-const commits: Record<string, number> = { data: 0, auth: 0, actions: 0, ui: 0, toast: 0, legacy: 0 };
+const commits: Record<string, number> = {
+  data: 0, cases: 0, billing: 0, labs: 0, notifications: 0, audit: 0, settings: 0,
+  auth: 0, actions: 0, ui: 0, toast: 0, legacy: 0,
+};
 
 const resetCommits = () => {
   for (const key of Object.keys(commits)) commits[key] = 0;
@@ -75,6 +84,37 @@ const ToastProbe = () => {
   const app = useAppToast();
   void app.toast;
   return <Profiler id="toast" onRender={onRender('toast')}><span /></Profiler>;
+};
+
+const CasesProbe = () => {
+  const app = useAppCases();
+  void app.cases;
+  return <Profiler id="cases" onRender={onRender('cases')}><span /></Profiler>;
+};
+const BillingProbe = () => {
+  const app = useAppBilling();
+  void app.invoices;
+  return <Profiler id="billing" onRender={onRender('billing')}><span /></Profiler>;
+};
+const LabsProbe = () => {
+  const app = useAppLabs();
+  void app.labs;
+  return <Profiler id="labs" onRender={onRender('labs')}><span /></Profiler>;
+};
+const NotificationsProbe = () => {
+  const app = useAppNotifications();
+  void app.notifications;
+  return <Profiler id="notifications" onRender={onRender('notifications')}><span /></Profiler>;
+};
+const AuditProbe = () => {
+  const app = useAppAudit();
+  void app.auditEvents;
+  return <Profiler id="audit" onRender={onRender('audit')}><span /></Profiler>;
+};
+const SettingsProbe = () => {
+  const app = useAppSettings();
+  void app.userPreferences;
+  return <Profiler id="settings" onRender={onRender('settings')}><span /></Profiler>;
 };
 
 /* Legacy consumer: keeps the compatibility contract visible - useApp() still
@@ -114,6 +154,12 @@ const mountApp = async () => {
   const view = render(
     <AppProvider>
       <DataProbe />
+      <CasesProbe />
+      <BillingProbe />
+      <LabsProbe />
+      <NotificationsProbe />
+      <AuditProbe />
+      <SettingsProbe />
       <AuthProbe />
       <ActionsProbe />
       <UiProbe />
@@ -160,11 +206,51 @@ describe('AppContext render budget', () => {
 
     expect(commits.data).toBe(1);
     expect(commits.data).toBeLessThanOrEqual(4); // budget: a case edit is a few commits
+    expect(commits.cases).toBe(1);
+    expect(commits.billing, 'billing must not commit for a case edit').toBe(0);
+    expect(commits.labs, 'labs must not commit for a case edit').toBe(0);
+    expect(commits.notifications, 'notifications must not commit for a case edit').toBe(0);
+    expect(commits.audit, 'audit must not commit for a case edit').toBe(0);
+    expect(commits.settings, 'settings must not commit for a case edit').toBe(0);
     expect(commits.legacy).toBe(1);
     expect(commits.toast, 'toast consumers must not commit for a case edit').toBe(0);
     expect(commits.ui, 'ui consumers must not commit for a case edit').toBe(0);
     expect(commits.auth, 'auth consumers must not commit for a case edit').toBe(0);
     expect(commits.actions, 'actions consumers must not commit for a case edit').toBe(0);
+    view.unmount();
+  });
+
+  it('one notification change commits only the notifications domain', async () => {
+    const view = await mountApp();
+
+    let notifId = '';
+    act(() => {
+      app().addNotification({
+        type: 'system',
+        title: 'Budget Notice',
+        message: 'Domain isolation',
+        read: false,
+        is_archived: false,
+      } as never);
+    });
+    await settle();
+    const created = app().notifications.find((n) => n.title === 'Budget Notice');
+    expect(created).toBeDefined();
+    notifId = created!.id;
+    resetCommits();
+
+    act(() => {
+      app().markNotificationRead(notifId);
+    });
+    await settle();
+
+    expect(commits.notifications).toBe(1);
+    expect(commits.notifications).toBeLessThanOrEqual(2); // budget
+    expect(commits.cases, 'cases must not commit for a notification edit').toBe(0);
+    expect(commits.billing, 'billing must not commit for a notification edit').toBe(0);
+    expect(commits.labs, 'labs must not commit for a notification edit').toBe(0);
+    expect(commits.audit, 'audit must not commit for a notification edit').toBe(0);
+    expect(commits.settings, 'settings must not commit for a notification edit').toBe(0);
     view.unmount();
   });
 

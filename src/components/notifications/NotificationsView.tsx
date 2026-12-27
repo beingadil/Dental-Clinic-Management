@@ -1,5 +1,8 @@
 import React, { useState, useMemo } from 'react';
-import { useAppAuth, useAppData, useAppActions, useAppUi, useAppSearch } from '../../context/AppContext';
+import {
+  useAppAuth, useAppCases, useAppNotifications,
+  useAppActions, useAppUi, useAppSearch,
+} from '../../context/AppContext';
 import { can, deniedTooltip } from '../../services/permissions';
 import { AppNotification } from '../../types';
 import { GlassSelect } from '../common/ui/GlassSelect';
@@ -32,7 +35,8 @@ export const isBillingAlert = (type: AppNotification['type']): boolean =>
 
 export const NotificationsView: React.FC = () => {
   const { user } = useAppAuth();
-  const { notifications, cases } = useAppData();
+  const { notifications } = useAppNotifications();
+  const { cases } = useAppCases();
   const { markNotificationRead, markNotificationUnread, markAllNotificationsRead, clearReadNotifications, clearAllNotifications, archiveNotification, restoreNotification, deleteNotification, addNotification } = useAppActions();
   const { setCurrentView, setSelectedCaseForModal } = useAppUi();
   const { setSearchTerm } = useAppSearch();

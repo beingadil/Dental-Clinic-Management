@@ -8,7 +8,7 @@ import {
 import { buildStatementAccountPosition } from '../../services/invoiceAccount';
 import { printCurrentDocument } from '../../utils/printDocument';
 import React, { useMemo, useState } from 'react';
-import { useAppData, useAppActions } from '../../context/AppContext';
+import { useAppActions, useAppLabs, useAppBilling, useAppCases, useAppSettings } from '../../context/AppContext';
 import { Invoice } from '../../types';
 import {
   DatePickerRange,
@@ -50,7 +50,10 @@ export const BatchInvoicePrintModal: React.FC<BatchInvoicePrintModalProps> = ({
   onClose,
   fullScreen = false,
 }) => {
-  const { labs, invoices, cases, brandingSettings, advancePayments, accountAdjustments } = useAppData();
+  const { labs } = useAppLabs();
+const { invoices, advancePayments, accountAdjustments } = useAppBilling();
+const { cases } = useAppCases();
+const { brandingSettings } = useAppSettings();
   const { saveVoucherToSystem } = useAppActions();
 
   const [labId, setLabId] = useState<string>(initialLabId || labs[0]?.id || '');

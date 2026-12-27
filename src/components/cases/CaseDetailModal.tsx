@@ -1,7 +1,7 @@
 import { formatPKR, roundMoney } from '../../services/financeDomain';
 import React, { useState, useEffect, useRef, useMemo, useCallback } from 'react';
 import { useTransientMessage } from '../common/useTransient';
-import { useAppAuth, useAppData, useAppActions } from '../../context/AppContext';
+import { useAppAuth, useAppActions, useAppLabs, useAppCases, useAppBilling, useAppSettings } from '../../context/AppContext';
 import { can, canPost } from '../../services/permissions';
 import { DentalCase, CaseStatus, PriorityLevel, ToothDetail, CaseAttachment } from '../../types';
 import Odontogram, { type OdontogramData } from './Odontogram';
@@ -152,7 +152,10 @@ const CaseDetailModalInner: React.FC<CaseDetailModalProps> = ({
   onClose,
 }) => {
   const { user } = useAppAuth();
-  const { labs, caseTypes, pricingOverrides, cases, invoices, getDoctorPreferredLab, caseAttachments, userPreferences } = useAppData();
+  const { labs, caseTypes, pricingOverrides, getDoctorPreferredLab } = useAppLabs();
+const { cases, caseAttachments } = useAppCases();
+const { invoices } = useAppBilling();
+const { userPreferences } = useAppSettings();
   const { addCase, updateCase, deleteCase, saveAsTemplate, setDoctorPreferredLab, addCaseAttachment, deleteCaseAttachment } = useAppActions();
 
   /* The `normal`-priority turnaround fallback from Settings → Preferences. That

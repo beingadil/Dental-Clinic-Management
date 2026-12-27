@@ -38,6 +38,20 @@ vi.mock('../src/context/AppContext', () => {
   return {
     ...__app,
     useAppData: __app.useAppData ?? __app.useApp,
+    useAppCases: __app.useAppCases ?? __app.useAppData ?? __app.useApp,
+
+    useAppBilling: __app.useAppBilling ?? __app.useAppData ?? __app.useApp,
+
+    useAppLabs: __app.useAppLabs ?? __app.useAppData ?? __app.useApp,
+
+    useAppNotifications: __app.useAppNotifications ?? __app.useAppData ?? __app.useApp,
+
+    useAppAudit: __app.useAppAudit ?? __app.useAppData ?? __app.useApp,
+
+    useAppCascade: __app.useAppCascade ?? __app.useAppData ?? __app.useApp,
+
+    useAppSettings: __app.useAppSettings ?? __app.useAppData ?? __app.useApp,
+
     useAppAuth: __app.useAppAuth ?? __app.useApp,
     useAppActions: __app.useAppActions ?? __app.useApp,
     useAppUi: __app.useAppUi ?? __app.useApp,

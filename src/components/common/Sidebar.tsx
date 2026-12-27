@@ -28,7 +28,10 @@
  */
 import React, { useState, useMemo, useRef } from 'react';
 import '../../theme/rail.css';
-import { useAppAuth, useAppData, useAppUi, navActionFor } from '../../context/AppContext';
+import {
+  useAppAuth, useAppBilling, useAppCases, useAppNotifications,
+  useAppSettings, useAppUi, navActionFor,
+} from '../../context/AppContext';
 import { useMediaQuery } from './useMediaQuery';
 import { useDialogBehavior } from './ui/useDialogBehavior';
 import { can, deniedTooltip } from '../../services/permissions';
@@ -62,7 +65,10 @@ import {
 
 const SidebarInner: React.FC = () => {
   const { user } = useAppAuth();
-  const { unreadCount, overdueCount, invoices, brandingSettings } = useAppData();
+  const { unreadCount } = useAppNotifications();
+  const { overdueCount } = useAppCases();
+  const { invoices } = useAppBilling();
+  const { brandingSettings } = useAppSettings();
   const { currentView, setCurrentView, sidebarOpen, setSidebarOpen } = useAppUi();
 
   const [isCollapsed, setIsCollapsed] = useState(false);

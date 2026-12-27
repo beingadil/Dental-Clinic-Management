@@ -1,6 +1,6 @@
 import { useTransientFlag } from '../common/useTransient';
 import React, { useState } from 'react';
-import { useAppAuth, useAppData, useAppActions } from '../../context/AppContext';
+import { useAppAuth, useAppActions, useAppCases, useAppLabs, useAppBilling } from '../../context/AppContext';
 import { canManageSystem, deniedTooltip } from '../../services/permissions';
 import {
   CheckCircle2,
@@ -20,7 +20,9 @@ import {
     SettingsView (P3 split); the global backupMessage lives in the container. */
 export const TestingTab: React.FC = () => {
   const { user } = useAppAuth();
-  const { cases, labs, invoices, caseTypes, savedVouchers, caseNotes, caseAttachments } = useAppData();
+  const { cases, caseNotes, caseAttachments } = useAppCases();
+const { labs, caseTypes } = useAppLabs();
+const { invoices, savedVouchers } = useAppBilling();
   const { wipeAllData } = useAppActions();
 
   const [showWipeModal, setShowWipeModal] = useState(false);

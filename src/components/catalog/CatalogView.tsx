@@ -1,7 +1,7 @@
 import { useTransientFlag } from '../common/useTransient';
 import { formatPKR } from '../../services/financeDomain';
 import React, { useState } from 'react';
-import { useAppAuth, useAppData, useAppActions } from '../../context/AppContext';
+import { useAppAuth, useAppActions, useAppLabs, useAppSettings } from '../../context/AppContext';
 import { CaseType, PriorityLevel, CatalogCategory, LabPricingOverride } from '../../types';
 import { can, deniedTooltip } from '../../services/permissions';
 import {
@@ -84,7 +84,8 @@ function readCategories(): CatalogCategory[] {
 
 export const CatalogView: React.FC = () => {
   const { user } = useAppAuth();
-  const { caseTypes, brandingSettings, labs = [], pricingOverrides = [] } = useAppData();
+  const { caseTypes, labs = [], pricingOverrides = [] } = useAppLabs();
+const { brandingSettings } = useAppSettings();
   const { addCaseType, updateCaseType, deleteCaseType, deletePricingOverride } = useAppActions();
   /* `catalog:view` opens the module; it is not permission to mutate it. Every
      write handler below refuses up front and every control renders disabled,

@@ -25,8 +25,7 @@ beforeAll(() => {
 vi.mock('../../src/context/AppContext', () => {
   const now = new Date();
   const day = `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}-${String(now.getDate()).padStart(2, '0')}`;
-  return {
-    useAppData: () => ({
+  const value = {
       cases: [
         {
           id: 'c1', case_number: 'DS-0001', lab_id: 'l1', lab_name: 'Cedar', case_type_id: 'ct1',
@@ -46,7 +45,16 @@ vi.mock('../../src/context/AppContext', () => {
       allPayments: [],
       labs: [{ id: 'l1', name: 'Cedar' }],
       caseTypes: [{ id: 'ct1', name: 'Crown' }],
-    }),
+  };
+  return {
+    useAppData: () => value,
+    useAppCases: () => value,
+    useAppBilling: () => value,
+    useAppLabs: () => value,
+    useAppNotifications: () => value,
+    useAppAudit: () => value,
+    useAppCascade: () => value,
+    useAppSettings: () => value,
   };
 });
 

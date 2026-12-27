@@ -1,5 +1,5 @@
 import React, { useDeferredValue, useMemo, useState } from 'react';
-import { useAppData } from '../../context/AppContext';
+import { useAppBilling, useAppCases, useAppLabs } from '../../context/AppContext';
 import { buildInsightsSnapshot, isInsightsPeriodEmpty, type InsightsFilters } from '../../services/insightsDomain';
 import { pkr } from './chartTheme';
 import { InsightsCard } from './InsightsCard';
@@ -30,7 +30,9 @@ import './insight.css';
  * the board instead of a second set of dead icons.
  */
 export const InsightsView: React.FC = () => {
-  const { cases, invoices, allPayments, labs, caseTypes } = useAppData();
+  const { cases } = useAppCases();
+  const { invoices, allPayments } = useAppBilling();
+  const { labs, caseTypes } = useAppLabs();
   const [fromDate, setFromDate] = useState<string>(() => {
     const d = new Date();
     return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-01`;

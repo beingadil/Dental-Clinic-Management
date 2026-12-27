@@ -1,5 +1,5 @@
 import React, { useMemo, useState } from 'react';
-import { useAppAuth, useAppData, useAppToast } from '../../context/AppContext';
+import { useAppAuth, useAppToast, useAppLabs, useAppBilling, useAppCases, useAppSettings } from '../../context/AppContext';
 import { collectAllPayments, openingBalanceVouchers } from '../../services/ledgerDomain';
 import { DatePickerRange } from '../common/DatePickerRange';
 import { ClinicPicker } from '../common/ui/ClinicPicker';
@@ -106,7 +106,10 @@ const dayOf = (value?: string): string => String(value || '').slice(0, 10);
 
 export const ClinicPaymentsView: React.FC = () => {
   const { user } = useAppAuth();
-  const { labs, invoices, advancePayments, accountAdjustments, cases, brandingSettings } = useAppData();
+  const { labs } = useAppLabs();
+const { invoices, advancePayments, accountAdjustments } = useAppBilling();
+const { cases } = useAppCases();
+const { brandingSettings } = useAppSettings();
   const { showToast } = useAppToast();
 
   const [clinicId, setClinicId] = useState('');

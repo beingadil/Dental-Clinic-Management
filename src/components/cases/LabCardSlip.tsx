@@ -1,6 +1,6 @@
 import React from 'react';
 import { DentalCase } from '../../types';
-import { useAppData } from '../../context/AppContext';
+import { useAppSettings } from '../../context/AppContext';
 import { receivedDateFor } from '../../utils/dateUtils';
 import { stripDoctorHonorific } from '../../utils/doctorName';
 import { QRCodeSVG } from 'qrcode.react';
@@ -11,7 +11,7 @@ interface LabCardSlipProps {
 }
 
 export const LabCardSlip: React.FC<LabCardSlipProps> = ({ caseData }) => {
-  const { brandingSettings } = useAppData();
+  const { brandingSettings } = useAppSettings();
 
   // Format date as DD-MM-YYYY
   const dateFormatted = caseData.created_at

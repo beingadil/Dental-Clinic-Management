@@ -29,6 +29,20 @@ vi.mock('../../src/context/AppContext', async (importOriginal) => {
     ...actual,
     useApp: () => value,
     useAppData: () => value,
+    useAppCases: () => value,
+
+    useAppBilling: () => value,
+
+    useAppLabs: () => value,
+
+    useAppNotifications: () => value,
+
+    useAppAudit: () => value,
+
+    useAppCascade: () => value,
+
+    useAppSettings: () => value,
+
     useAppAuth: () => value,
     useAppActions: () => value,
     useAppUi: () => value,

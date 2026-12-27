@@ -3,7 +3,7 @@ import { TransientBanner } from '../common/useTransient';
 import { getTodayStr } from '../../utils/dateUtils';
 import { sha256Hex } from '../../db/crypto';
 import { saveFile } from '../../lib/saveFile';
-import { useAppAuth, useAppData } from '../../context/AppContext';
+import { useAppAuth, useAppCases, useAppLabs, useAppBilling, useAppAudit } from '../../context/AppContext';
 import { canManageSystem, deniedTooltip } from '../../services/permissions';
 import {
   createBackup,
@@ -92,7 +92,9 @@ export const BackupTab: React.FC<{
   setBackupMessage: (m: { type: 'success' | 'error'; text: string } | null, durationMs?: number) => void;
 }> = ({ backupMessage, setBackupMessage }) => {
   const { user } = useAppAuth();
-  const { cases, labs, invoices, caseTypes, savedVouchers, caseNotes, caseAttachments } = useAppData();
+  const { cases, caseNotes, caseAttachments } = useAppCases();
+const { labs, caseTypes } = useAppLabs();
+const { invoices, savedVouchers } = useAppBilling();
 
   const [backupRuns] = useState<BackupRun[]>(() => getBackupRuns());
 
@@ -1108,7 +1110,7 @@ export const BackupTab: React.FC<{
 
 /** Boot integrity verdict panel — reads the AppContext-computed report. */
 function IntegrityPanel() {
-  const { integrityReport } = useAppData();
+  const { integrityReport } = useAppAudit();
 
   if (!integrityReport) {
     return (

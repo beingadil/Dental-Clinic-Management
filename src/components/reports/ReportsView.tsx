@@ -1,5 +1,5 @@
 import React, { useState } from 'react';
-import { useAppData } from '../../context/AppContext';
+import { useAppCases } from '../../context/AppContext';
 import { Invoice } from '../../types';
 import { PageHeader } from '../common/ui';
 import { REPORTS_TABS, labelOf, type ReportsTab } from '../common/financeTabs';
@@ -37,7 +37,7 @@ export interface ReportsViewProps {
  * This view is money out, looked back on.
  */
 export const ReportsView: React.FC<ReportsViewProps> = ({ activeTab }) => {
-  const { cases } = useAppData();
+  const { cases } = useAppCases();
 
   const [journalRefId, setJournalRefId] = useState<string | null>(null);
   const [printInvoice, setPrintInvoice] = useState<Invoice | null>(null);

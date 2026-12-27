@@ -15,7 +15,10 @@
  *   closing bar→ the promise the lab makes to its clinics
  */
 import React, { useMemo } from 'react';
-import { useAppActions, useAppAuth, useAppData, useAppUi } from '../../context/AppContext';
+import {
+  useAppActions, useAppAuth, useAppBilling, useAppCases, useAppLabs,
+  useAppSettings, useAppUi,
+} from '../../context/AppContext';
 import { computeDashboardMetrics } from './dashboardMetrics';
 import {
   CasesAtRisk,
@@ -63,7 +66,10 @@ interface DashboardViewProps {
 const DashboardViewInner: React.FC<DashboardViewProps> = ({ onOpenNewCaseModal }) => {
   /* Four narrow subscriptions instead of one catch-all: a toast, a search
      keystroke or a role edit no longer re-renders the dashboard. */
-  const { cases, invoices, allPayments, labs, userPreferences } = useAppData();
+  const { cases } = useAppCases();
+  const { invoices, allPayments } = useAppBilling();
+  const { labs } = useAppLabs();
+  const { userPreferences } = useAppSettings();
   const { user } = useAppAuth();
   const { updateCase } = useAppActions();
   const { setCurrentView } = useAppUi();

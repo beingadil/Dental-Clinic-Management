@@ -1,7 +1,10 @@
 import { formatPKR } from '../../services/financeDomain';
 import { invoiceBalanceDue, invoiceSettlementStatus, hasLivePayment } from '../../services/financeDomain';
 import React, { useState, useMemo } from 'react';
-import { useAppAuth, useAppData, useAppActions, useAppToast } from '../../context/AppContext';
+import {
+  useAppAuth, useAppBilling, useAppCases, useAppLabs,
+  useAppActions, useAppToast,
+} from '../../context/AppContext';
 import { Invoice, PaymentRecord, AccountAdjustment, AdvancePayment } from '../../types';
 import { downloadCSV } from '../../services/csvExport';
 import { can, canPost, deniedTooltip } from '../../services/permissions';
@@ -55,7 +58,9 @@ interface BillingVoucher {
 
 export const BillingView: React.FC = () => {
   const { user } = useAppAuth();
-  const { invoices, cases, allPayments, advancePayments, accountAdjustments, labs, getLabFinancialSummary } = useAppData();
+  const { invoices, allPayments, advancePayments, accountAdjustments, getLabFinancialSummary } = useAppBilling();
+  const { cases } = useAppCases();
+  const { labs } = useAppLabs();
   const { deleteInvoice, deletePaymentV2, updatePaymentV2, deleteAccountAdjustment, updateAccountAdjustment, renumberLegacyAdjustmentNumbers, updateLab } = useAppActions();
   const { showToast } = useAppToast();
 

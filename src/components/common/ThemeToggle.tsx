@@ -1,6 +1,6 @@
 import React, { useRef } from 'react';
 import { Sun, Moon, Monitor } from 'lucide-react';
-import { useAppData, useAppActions } from '../../context/AppContext';
+import { useAppSettings, useAppActions } from '../../context/AppContext';
 import { isThemeMode, type ThemeMode } from '../../theme/theme';
 
 interface Option {
@@ -30,7 +30,7 @@ const OPTIONS: readonly Option[] = [
  * localStorage; the paint itself belongs to useSettingsDomain, not here.
  */
 export function ThemeToggle() {
-  const { userPreferences } = useAppData();
+  const { userPreferences } = useAppSettings();
   const { updateUserPreferences } = useAppActions();
 
   const current = isThemeMode(userPreferences.theme_mode) ? userPreferences.theme_mode : 'system';

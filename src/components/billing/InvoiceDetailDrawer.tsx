@@ -1,6 +1,6 @@
 import React, { useRef, useState } from 'react';
 import { Drawer, InvoiceStatusBadge, DataTable } from '../common/ui';
-import { useAppAuth, useAppData, useAppActions } from '../../context/AppContext';
+import { useAppAuth, useAppActions, useAppCases, useAppBilling } from '../../context/AppContext';
 import { canPost, deniedTooltip } from '../../services/permissions';
 import { Invoice, JournalLine, PaymentRecord, AccountAdjustment } from '../../types';
 import { formatPKR, deriveInvoiceStatus } from '../../services/financeDomain';
@@ -84,7 +84,8 @@ export const InvoiceDetailDrawer: React.FC<InvoiceDetailDrawerProps> = ({
   canEditPayments = true,
 }) => {
   const { user } = useAppAuth();
-  const { cases, accountAdjustments, journalEntries, advancePayments } = useAppData();
+  const { cases } = useAppCases();
+const { accountAdjustments, journalEntries, advancePayments } = useAppBilling();
   const { applyAdvanceCreditV2 } = useAppActions();
   const [jvOpen, setJvOpen] = useState(false);
   const [deleteGroupConfirm, setDeleteGroupConfirm] = useState<PaymentRecord[] | null>(null);

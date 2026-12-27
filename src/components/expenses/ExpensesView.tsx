@@ -1,5 +1,5 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
-import { useAppAuth, useAppData, useAppToast } from '../../context/AppContext';
+import { useAppAuth, useAppToast, useAppLabs, useAppBilling, useAppSettings } from '../../context/AppContext';
 import { canPost } from '../../services/permissions';
 import { formatPKR } from '../../services/financeDomain';
 import { collectAllPayments } from '../../services/ledgerDomain';
@@ -92,7 +92,9 @@ const blankForm = (): ExpenseForm => ({
  */
 export const ExpensesView: React.FC = () => {
   const { user } = useAppAuth();
-  const { labs, invoices, advancePayments, accountAdjustments, brandingSettings } = useAppData();
+  const { labs } = useAppLabs();
+const { invoices, advancePayments, accountAdjustments } = useAppBilling();
+const { brandingSettings } = useAppSettings();
   const { showToast } = useAppToast();
   const canEdit = canPost(user, 'expenses:manage');
 

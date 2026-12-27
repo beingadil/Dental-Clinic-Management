@@ -22,7 +22,7 @@ import {
   RotateCcw, ShieldCheck, Sparkles, TriangleAlert, X, Zap,
 } from 'lucide-react';
 import { GlassSelect, StatusChip } from '../common/ui';
-import { useAppAuth, useAppData, useAppActions } from '../../context/AppContext';
+import { useAppAuth, useAppActions, useAppSettings } from '../../context/AppContext';
 import {
   getProviders, setProviderKey, setProviderEnabled, setProviderModel,
   setProviderBaseUrl, testProvider, getLastErrorDetail, resetLastError,
@@ -127,7 +127,7 @@ const Requirement: React.FC<{ ok: boolean; label: string; detail: string }> = ({
  */
 const VoiceSettings: React.FC = () => {
   const { user } = useAppAuth();
-  const { userPreferences } = useAppData();
+  const { userPreferences } = useAppSettings();
   const { updateUserPreferences } = useAppActions();
   const voiceOn = !!userPreferences?.voice_enabled;
   const alwaysListen = !!userPreferences?.voice_always_listen;

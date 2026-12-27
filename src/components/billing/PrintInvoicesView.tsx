@@ -2,7 +2,7 @@ import { buildStatementAccountPosition } from '../../services/invoiceAccount';
 import { printCurrentDocument } from '../../utils/printDocument';
 
 import React, { useEffect, useMemo, useRef, useState } from 'react';
-import { useAppData, useAppActions, useAppUi } from '../../context/AppContext';
+import { useAppActions, useAppUi, useAppLabs, useAppBilling, useAppCases, useAppSettings } from '../../context/AppContext';
 import { Invoice } from '../../types';
 import { DatePickerRange, describeQuickRange, todayISO } from '../common/DatePickerRange';
 import { statementFileName } from '../../utils/printFileName';
@@ -73,7 +73,10 @@ const dateOf = (inv: Invoice) => invoiceEntryDate(inv);
  * place, writing straight through to the stored lists Settings → Print owns.
  */
 export const PrintInvoicesView: React.FC = () => {
-  const { labs, invoices, cases, brandingSettings, advancePayments, accountAdjustments } = useAppData();
+  const { labs } = useAppLabs();
+const { invoices, advancePayments, accountAdjustments } = useAppBilling();
+const { cases } = useAppCases();
+const { brandingSettings } = useAppSettings();
   const { saveVoucherToSystem, updateBrandingSettings } = useAppActions();
   const { setCurrentView } = useAppUi();
 

@@ -1,5 +1,5 @@
 import React, { useMemo, useState } from 'react';
-import { useAppAuth, useAppData, useAppToast } from '../../context/AppContext';
+import { useAppAuth, useAppToast, useAppLabs, useAppBilling, useAppSettings } from '../../context/AppContext';
 import { Modal } from '../common/ui';
 import { canPost } from '../../services/permissions';
 import {
@@ -63,7 +63,9 @@ export const MonthEndCloseModal: React.FC<{ open: boolean; onClose: () => void }
 
 const MonthEndCloseBody: React.FC<{ onClose: () => void }> = ({ onClose }) => {
   const { user } = useAppAuth();
-  const { labs, invoices, advancePayments, accountAdjustments, brandingSettings } = useAppData();
+  const { labs } = useAppLabs();
+const { invoices, advancePayments, accountAdjustments } = useAppBilling();
+const { brandingSettings } = useAppSettings();
   const { showToast } = useAppToast();
   const mayClose = canPost(user, 'billing:close');
 

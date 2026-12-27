@@ -1,6 +1,6 @@
 import { formatPKR } from '../../services/financeDomain';
 import React, { useState } from 'react';
-import { useAppData, useAppActions } from '../../context/AppContext';
+import { useAppActions, useAppCases, useAppLabs } from '../../context/AppContext';
 import { CaseTemplate } from '../../types';
 import { GlassSelect } from '../common/ui/GlassSelect';
 import { Bookmark, Plus, Trash2, Check, Search, ShieldAlert, X } from 'lucide-react';
@@ -11,7 +11,8 @@ interface CaseTemplateModalProps {
 }
 
 export const CaseTemplateModal: React.FC<CaseTemplateModalProps> = ({ onApplyTemplate, onClose }) => {
-  const { templates, caseTypes } = useAppData();
+  const { templates } = useAppCases();
+const { caseTypes } = useAppLabs();
   const { deleteTemplate, saveAsTemplate } = useAppActions();
   const [searchTerm, setSearchTerm] = useState('');
   const [showCreateForm, setShowCreateForm] = useState(false);

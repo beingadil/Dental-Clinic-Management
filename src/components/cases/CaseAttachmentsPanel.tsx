@@ -1,6 +1,6 @@
 import React, { useEffect, useState } from 'react';
 import { useTransientMessage, TransientBanner } from '../common/useTransient';
-import { useAppAuth, useAppData, useAppActions } from '../../context/AppContext';
+import { useAppAuth, useAppActions, useAppCases } from '../../context/AppContext';
 import { attachmentUrlFor } from '../../db/attachmentStore';
 import { CaseAttachment } from '../../types';
 import { isSafeFileUrl, openFileInBrowser, readFileAsDataUrl } from '../../utils/fileUtils';
@@ -23,7 +23,7 @@ interface CaseAttachmentsPanelProps {
 
 export const CaseAttachmentsPanel: React.FC<CaseAttachmentsPanelProps> = ({ caseId }) => {
   const { user } = useAppAuth();
-  const { caseAttachments } = useAppData();
+  const { caseAttachments } = useAppCases();
   const { addCaseAttachment, deleteCaseAttachment } = useAppActions();
   const attachments = (caseAttachments && caseAttachments[caseId]) || [];
 

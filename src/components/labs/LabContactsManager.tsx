@@ -1,5 +1,5 @@
 import React, { useState } from 'react';
-import { useAppData, useAppActions } from '../../context/AppContext';
+import { useAppActions, useAppLabs } from '../../context/AppContext';
 import { LabAddress } from '../../types';
 import { GlassSelect } from '../common/ui/GlassSelect';
 import { UserCheck, MapPin, Plus, Trash2 } from 'lucide-react';
@@ -9,7 +9,7 @@ interface LabContactsManagerProps {
 }
 
 export const LabContactsManager: React.FC<LabContactsManagerProps> = ({ labId }) => {
-  const { labContacts, labAddresses } = useAppData();
+  const { labContacts, labAddresses } = useAppLabs();
   const { addLabContact, deleteLabContact, addLabAddress, deleteLabAddress } = useAppActions();
 
   const contacts = labContacts.filter((c) => c.lab_id === labId);

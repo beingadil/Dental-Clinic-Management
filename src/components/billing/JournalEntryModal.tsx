@@ -1,6 +1,6 @@
 import React from 'react';
 import { JournalEntry, JournalLine } from '../../types';
-import { useAppData } from '../../context/AppContext';
+import { useAppBilling } from '../../context/AppContext';
 import { formatPKR, isJournalBalanced } from '../../services/financeDomain';
 import { Scale, FileText, Calendar, Building2, User, ShieldCheck, AlertTriangle } from 'lucide-react';
 import { Modal, DataTable } from '../common/ui';
@@ -18,7 +18,7 @@ export const JournalEntryModal: React.FC<JournalEntryModalProps> = ({
   journal: propJournal,
   referenceId
 }) => {
-  const { journalEntries } = useAppData();
+  const { journalEntries } = useAppBilling();
 
   if (!isOpen) return null;
 

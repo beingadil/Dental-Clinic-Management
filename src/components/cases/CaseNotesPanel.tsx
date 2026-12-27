@@ -1,5 +1,5 @@
 import React, { useState } from 'react';
-import { useAppAuth, useAppData, useAppActions } from '../../context/AppContext';
+import { useAppAuth, useAppActions, useAppCases } from '../../context/AppContext';
 import { Plus, Edit2, Trash2, Check, X } from 'lucide-react';
 
 interface CaseNotesPanelProps {
@@ -8,7 +8,7 @@ interface CaseNotesPanelProps {
 
 export const CaseNotesPanel: React.FC<CaseNotesPanelProps> = ({ caseId }) => {
   const { user } = useAppAuth();
-  const { caseNotes } = useAppData();
+  const { caseNotes } = useAppCases();
   const { addCaseNote, editCaseNote, deleteCaseNote } = useAppActions();
   const notes = caseNotes[caseId] || [];
 

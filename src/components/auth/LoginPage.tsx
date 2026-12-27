@@ -1,5 +1,5 @@
 import React, { useState, useEffect } from 'react';
-import { useAppAuth, useAppData, useAppActions, useAppToast } from '../../context/AppContext';
+import { useAppAuth, useAppSettings, useAppActions, useAppToast } from '../../context/AppContext';
 import { isThemeMode, resolveTheme, type ThemeMode } from '../../theme/theme';
 import {
   Lock,
@@ -15,7 +15,7 @@ import {
 
 export const LoginPage: React.FC = () => {
   const { users } = useAppAuth();
-  const { brandingSettings, userPreferences } = useAppData();
+  const { brandingSettings, userPreferences } = useAppSettings();
   const { login, createInitialAdmin, updateUserPreferences } = useAppActions();
   const { showToast } = useAppToast();
 

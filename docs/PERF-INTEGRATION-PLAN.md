@@ -66,12 +66,13 @@ To cut over safely:
 **Blocker/benefit:** this is the only way to meet the <2.5x DB peak-RSS budget
 and handle 50k+ cases / hundreds of MB. Not a safe same-session edit.
 
-### 2.2 Full per-domain context split *(arena Phase 4)*
-`AppSettingsContext` is shipped. Remaining: `AppCasesContext`,
-`AppBillingContext`, `AppLabsContext`, `AppNotificationsContext`, plus a
-render-budget probe test (one case edit <= N commits across shell components).
-Update per-component test mocks with each slice migration (73 factories + 3
-hand-edited mocks were updated for the previous slice pass).
+### 2.2 Full per-domain context split *(arena Phase 4)* — **done**
+`AppCasesContext`, `AppBillingContext`, `AppLabsContext`,
+`AppNotificationsContext`, `AppAuditContext` and `AppCascadeContext` are
+shipped; all 50 `useAppData()` consumers migrated, 77 test mocks updated, and
+both slice-level (`appContextRenderBudget.test.tsx`) and component-level
+(`renderBudget.test.tsx`) Profiler budgets pinned. See `docs/PERF-JOURNAL.md`
+Phase 4 section.
 
 ### 2.3 Backup polish *(arena Phase 5 remainder)*
 `.bak` content verification is now done via `native_db_verify_file`. Remaining:
