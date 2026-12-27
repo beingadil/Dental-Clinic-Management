@@ -7,6 +7,7 @@ import { seedDatabase } from '../../src/db/seeds';
 import { settingsRepo } from '../../src/db/repos';
 import { getUpdateHistory } from '../../src/services/updateHistory';
 import {
+  discardStagedUpdate,
   getAutoUpdatePhase,
   isAutoUpdateBusy,
   onAutoUpdatePhase,
@@ -345,6 +346,32 @@ describe('untrusted release URL fallback', () => {
       expect(calls.map((c) => c.cmd)).not.toContain('update_install');
       const openCall = calls.find((c) => c.cmd === 'open_external');
       expect(openCall?.args?.url).toBe('https://github.com/beingadil/Dental-Clinic-Management/releases/latest');
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+});
+
+describe('stale check results', () => {
+  it('ignores a check that lands after the user dismissed the staged update', async () => {
+    let releaseFetch: (value: any) => void = () => {};
+    const gate = new Promise((resolve) => { releaseFetch = resolve; });
+    vi.stubGlobal('fetch', vi.fn(async () => {
+      await gate;
+      return {
+        ok: true,
+        json: async () => ({ magic: 'DENTALUPDATE', version: '1.0.0', channel: 'stable' }),
+      };
+    }));
+    try {
+      mockTauri(async () => true);
+      const check = runAutoUpdate();
+      await discardStagedUpdate();
+      expect(getAutoUpdatePhase().state).toBe('idle');
+      releaseFetch(null);
+      await check;
+      // The late "up_to_date" must not override the user's dismissal.
+      expect(getAutoUpdatePhase().state).toBe('idle');
     } finally {
       vi.unstubAllGlobals();
     }

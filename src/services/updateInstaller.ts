@@ -82,6 +82,10 @@ type Listener = (phase: AutoUpdatePhase) => void;
 
 let current: AutoUpdatePhase = { state: 'idle' };
 const listeners = new Set<Listener>();
+/* Bumped when the user discards or applies a staged update. A background check
+   that started before that moment must not overwrite the new phase when it
+   finally resolves (seen as "Not now" flipping back to "up to date"). */
+let phaseEpoch = 0;
 
 function setPhase(p: AutoUpdatePhase): void {
   current = p;
@@ -265,6 +269,7 @@ export function runAutoUpdate(): Promise<AutoUpdatePhase> {
   ) {
     return Promise.resolve(currentPhase);
   }
+  const epoch = phaseEpoch;
   inflight = (async (): Promise<AutoUpdatePhase> => {
     setPhase({ state: 'checking' });
 
@@ -274,6 +279,7 @@ export function runAutoUpdate(): Promise<AutoUpdatePhase> {
        OFF in production - see HOT_PATCH_ENABLED in updateService. */
     if (HOT_PATCH_ENABLED) {
       const patch = await checkPatch();
+      if (epoch !== phaseEpoch) return getAutoUpdatePhase();
       if (patch.state === 'available') {
         setLastUpdateCheck(currentVersion(), 'patch_available');
         recordUpdateHistory({
@@ -295,9 +301,10 @@ export function runAutoUpdate(): Promise<AutoUpdatePhase> {
 
     const status: UpdateStatus = await checkForUpdates();
 
-    // The check can finish after the user has staged or applied an update.
-    // A stale result must never pull the UI back to "up to date" while the
-    // installer is waiting or the app is closing.
+    // The check can finish after the user has staged, discarded or applied an
+    // update. A stale result must never pull the UI back to "up to date"
+    // while the installer is waiting, dismissed or the app is closing.
+    if (epoch !== phaseEpoch) return getAutoUpdatePhase();
     const afterCheck = getAutoUpdatePhase();
     if (afterCheck.state === 'ready_to_apply' || afterCheck.state === 'applying') {
       return afterCheck;
@@ -493,6 +500,7 @@ export function applyStagedUpdate(): Promise<AutoUpdatePhase> {
       setPhase(failed);
       return failed;
     }
+    phaseEpoch += 1;
     setPhase({ state: 'applying', version });
     try {
       // Last flush: the installer replaces the app on the very next tick.
@@ -535,6 +543,7 @@ export function applyStagedUpdate(): Promise<AutoUpdatePhase> {
  * multi-MB file on disk or a receipt that nags on every boot.
  */
 export async function discardStagedUpdate(): Promise<void> {
+  phaseEpoch += 1;
   if (!isDesktopShell()) {
     setPhase({ state: 'idle' });
     return;
@@ -552,6 +561,17 @@ export function ensureAutoUpdateCheck(): void {
   if (sessionChecked) return;
   sessionChecked = true;
   void reconcileInstallReceipt().finally(() => {
+    // A staged installer already waits for the user's decision. Starting a
+    // background check here would only race the panel's buttons (and a slow
+    // check could finish after "Not now" and flip the phase back).
+    const phase = getAutoUpdatePhase();
+    if (
+      phase.state === 'ready_to_apply' ||
+      phase.state === 'applying' ||
+      phase.state === 'patch_applying'
+    ) {
+      return;
+    }
     void runAutoUpdate();
   });
 }

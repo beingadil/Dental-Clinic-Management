@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-import { describe, it, expect, beforeAll, afterEach, vi } from 'vitest';
+import { describe, it, expect, beforeAll, beforeEach, afterEach, vi } from 'vitest';
 import { render, screen, cleanup, fireEvent, waitFor } from '@testing-library/react';
 import initSqlJs from 'sql.js';
 import { SqliteEngine } from '../../src/db/engine';
@@ -53,7 +53,16 @@ import {
  * native `update_apply` command — that is the only path that closes the app.
  */
 
-afterEach(cleanup);
+// The panel's mount effect starts the session update check. Stub fetch so the
+// unit test never reaches the real manifest (a live response can resolve
+// mid-test and race the phase assertions below).
+beforeEach(() => {
+  vi.stubGlobal('fetch', vi.fn(async () => ({ ok: false, status: 503, json: async () => ({}) })));
+});
+afterEach(() => {
+  cleanup();
+  vi.unstubAllGlobals();
+});
 
 let engine: SqliteEngine;
 beforeAll(async () => {
