@@ -9,7 +9,8 @@ import { recordFailure, recordSuccess, type FailureCause } from './failureLog';
 // `window.__TAURI_INTERNALS__` when *called*, not at import time.
 import { invoke } from '@tauri-apps/api/core';
 import { getCurrentWindow } from '@tauri-apps/api/window';
-import { AtRestLockedError, decryptSnapshot, encryptSnapshot, isEncryptedSnapshot } from './atRest';
+import { AtRestLockedError, encryptSnapshot, isEncryptedSnapshot } from './atRest';
+import { decryptSnapshotOffThread, encryptSnapshotOffThread } from './atRestWorkerClient';
 import { isAtRestEnabled } from './atRestPolicy';
 import { currentDek } from './atRestSession';
 import { pinPreMigrationBackup } from '../services/backupPins';
@@ -196,7 +197,7 @@ async function openSnapshotBytes(bytes: Uint8Array): Promise<Uint8Array> {
   if (!isEncryptedSnapshot(bytes)) return bytes; // legacy plaintext until the migration runs
   const dek = currentDek();
   if (!dek) throw new AtRestLockedError();
-  const plain = await decryptSnapshot(bytes, dek);
+  const plain = await decryptSnapshotOffThread(bytes, dek);
   if (!plain) throw new Error('The database could not be decrypted with this account.');
   return plain;
 }
@@ -992,7 +993,7 @@ async function saveSnapshotNowInner(engine: SqliteEngine, opts: { force?: boolea
     let sealed = bytes;
     if (isAtRestEnabled() && dek) {
       const sealSpan = startSpan('encryptSnapshot');
-      sealed = await encryptSnapshot(bytes, dek);
+      sealed = await encryptSnapshotOffThread(bytes, dek);
       endSpan(sealSpan, 'encryptSnapshot');
       // Drop the plaintext export now: with sealing on, both buffers would
       // otherwise stay live through the IPC write (2x the DB in memory).

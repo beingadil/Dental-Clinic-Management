@@ -18,7 +18,8 @@
  * neither can hold the copy — a guardrail we want to keep.
  */
 
-import { AtRestLockedError, decryptSnapshot, encryptSnapshot, isEncryptedSnapshot } from '../db/atRest';
+import { AtRestLockedError, isEncryptedSnapshot } from '../db/atRest';
+import { decryptSnapshotOffThread, encryptSnapshotOffThread } from '../db/atRestWorkerClient';
 import { isAtRestEnabled } from '../db/atRestPolicy';
 import { currentDek } from '../db/atRestSession';
 
@@ -91,7 +92,7 @@ async function sealForStorage(bytes: Uint8Array, sealWith?: CryptoKey | null): P
      with. With sealing on, a locked session stays an error. */
   if (!isAtRestEnabled()) return bytes;
   if (!dek) throw new AtRestLockedError();
-  return encryptSnapshot(bytes, dek);
+  return encryptSnapshotOffThread(bytes, dek);
 }
 
 /** Opens a stored safety copy; legacy plaintext copies stay readable. */
@@ -99,7 +100,7 @@ async function openFromStorage(data: Uint8Array): Promise<Uint8Array> {
   if (!isEncryptedSnapshot(data)) return data;
   const dek = currentDek();
   if (!dek) throw new AtRestLockedError();
-  const plain = await decryptSnapshot(data, dek);
+  const plain = await decryptSnapshotOffThread(data, dek);
   if (!plain) throw new Error('The safety copy could not be decrypted with this account.');
   return plain;
 }

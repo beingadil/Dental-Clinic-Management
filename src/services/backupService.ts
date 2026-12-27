@@ -6,11 +6,11 @@ import { sha256Hex } from '../db/crypto';
 import {
   AtRestLockedError,
   decryptSnapshot,
-  encryptSnapshot,
   isEncryptedSnapshot,
   unwrapDek,
   type AuthIndex,
 } from '../db/atRest';
+import { decryptSnapshotOffThread, encryptSnapshotOffThread } from '../db/atRestWorkerClient';
 import { adoptDek, currentDek } from '../db/atRestSession';
 import { loadAuthIndex, saveAuthIndex } from '../db/authIndexStore';
 import { flushNow, installAutoPersistence, persistEngineNow, rearmAutoPersistence } from '../db/persistence';
@@ -222,7 +222,7 @@ export async function createBackup(
   if (dek) {
     const gz = await gzipBytes(plain);
     plainCompression = gz.compressed && gz.bytes.length < plain.length ? 'gzip' : undefined;
-    bytes = await encryptSnapshot(plainCompression === 'gzip' ? gz.bytes : plain, dek);
+    bytes = await encryptSnapshotOffThread(plainCompression === 'gzip' ? gz.bytes : plain, dek);
     packed = { bytes, compressed: false };
   } else {
     const gz = await gzipBytes(plain);
@@ -333,7 +333,7 @@ export async function verifyBackupReadOnly(pkg: BackupPackage): Promise<BackupVe
   if (isEncryptedSnapshot(bytes)) {
     const dek = currentDek();
     if (!dek) return fail('the backup is sealed and no key is available to verify it');
-    const opened = await decryptSnapshot(bytes, dek);
+    const opened = await decryptSnapshotOffThread(bytes, dek);
     if (!opened) return fail('the backup could not be decrypted with the session key');
     try {
       plain = await decompressPlain(opened, pkg.manifest.plain_compression);
@@ -788,7 +788,7 @@ async function applyRestoredBytesNow(
     // A failed GCM tag check: wrong password, or an entry that was tampered
     // with. Either way nothing is replaced.
     if (!restoreDek) return restoreFailed('wrong-password');
-    const opened = await decryptSnapshot(payload, restoreDek);
+    const opened = await decryptSnapshotOffThread(payload, restoreDek);
     // The key opened its index entry but not the payload: the package is
     // inconsistent, not the password - so this is an error, not a refusal.
     if (!opened) throw new Error('The backup key does not open its database payload - the file is corrupt.');
