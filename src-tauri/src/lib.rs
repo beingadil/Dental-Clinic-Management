@@ -13,6 +13,7 @@ use tauri_plugin_opener::OpenerExt;
 pub mod pdf_save;
 pub mod file_export;
 pub mod dir_guard;
+pub mod native_db;
 mod app_patch;
 pub mod jarvis_ai;
 pub mod gdrive_backup;
@@ -2114,7 +2115,15 @@ pub fn run() {
             path: Mutex::new(None),
             last_save_ok: Mutex::new(None),
         })
+        .manage(native_db::NativeDbState::default())
         .invoke_handler(tauri::generate_handler![
+            native_db::native_db_open,
+            native_db::native_db_apply,
+            native_db::native_db_query_page,
+            native_db::native_db_stats,
+            native_db::native_db_maintenance,
+            native_db::native_db_backup,
+            native_db::native_db_close,
             db_load,
             db_read_bytes,
             db_read_bytes_range,

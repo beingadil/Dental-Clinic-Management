@@ -562,6 +562,117 @@ call is synchronous while Tauri `invoke` is async, and it cannot be compiled her
 Rust toolchain). `docs/OPTIMIZATION_PLAN.md` §5 also lists a sql.js rewrite as out of
 scope for optimization. It stays as a separate structural project.
 
+## L0 - 10x large-database baseline - 2026-12-25
+
+Harness: `$env:PERF_DB_LARGE=1; npx vitest run tests/perf/dbScaleLarge.test.ts`
+(`PERF_DB_LARGE=1 npx vitest run tests/perf/dbScaleLarge.test.ts` on bash).
+Fixture: 10,000 cases / 10,000 invoices / 50,000 payments / 60,000 journal
+entries / 120,000 journal lines / 500 notifications / 2,000 audit events,
+0 inline attachments (production externalized-blob shape). Raw database
+**63,217,664 B (60.29 MB)**, sealed 60.29 MB.
+
+| Metric | L0 value | Kind | Guard |
+|---|---|---|---|
+| boot-to-ready | 435.2 ms | timing | - |
+| boot statements | 131 (`run=59 all=16 get=56`) | count | <= 200 |
+| RSS after boot | 876.7 MB | memory | logged |
+| one full sync (dispatch->settled) | 5,271.4 ms | timing | - |
+| one full sync statements | 25,031 (25,000 `case_teeth` inserts) | count | <= 30,000 |
+| RSS after full sync | 1,008.3 MB | memory | logged |
+| one leaf-only sync (dispatch->settled) | 5,008.0 ms | timing | - |
+| one leaf-only sync statements | 31 | count | <= 100 |
+| export / seal / full save | 11.1 / 52.6 / 46.9 ms | timing | - |
+| RSS after save | 1,430.4 MB | memory | logged |
+| IndexedDB snapshot payload | 63,217,664 B (60.29 MB) | size | exact |
+| one scheduled backup | 1,475.4 ms | timing | - |
+| backup package | 15,886,193 B (25.1% of raw) | size | <= 50% raw |
+| one restore | 1,799.5 ms (133,938 manifest rows) | timing | - |
+| RSS after restore | 1,709.7 MB | memory | logged |
+
+**Reading L0:** even with attachment bytes externalized, 10x transactional rows
+produce a 60.29 MB SQLite file and **1.71 GB peak RSS** on a 60 MB database.
+The full sync is dominated by 25,000 `case_teeth` inserts; the leaf-only sync
+issues only 31 SQL statements yet still takes ~5 s wall clock, so the cost is
+JS-side diffing of whole tables in `IncrementalTx`, not SQLite. These are the
+targets for L1-L3.
+
+## L1 - native Rust SQLite WAL service - 2026-12-25
+
+**Shipped (L1a/L1b foundation):**
+- `src-tauri/src/native_db.rs`: persistent `rusqlite::Connection` with
+  `journal_mode=WAL`, `synchronous=NORMAL`, `foreign_keys=ON`, `busy_timeout`,
+  32 MB cache, mmap_size; atomic parameterised delta apply (`native_db_apply`),
+  bounded paged reads (`native_db_query_page`, limit <= 500, identifier/clause
+  validation), `PRAGMA optimize` + freelist-gated `VACUUM` + WAL checkpoint
+  (`native_db_maintenance`), `VACUUM INTO` online backup (`native_db_backup`),
+  stats + `quick_check`. Seven Tauri commands registered in `lib.rs`.
+- `src/db/nativeDb.ts`: typed desktop-only IPC client; `tests/db/nativeDb.test.ts`
+  guards command mapping and browser refusal.
+- Verification: `cargo test --release --manifest-path src-tauri/Cargo.toml --lib`
+  122/122 pass (4 new native_db tests cover WAL persistence, atomic rollback,
+  paged bounds/injection rejection, compaction and `VACUUM INTO`);
+  `npx vitest run tests/db/nativeDb.test.ts` 2/2 pass.
+
+**Deferred canonical cutover (explicit):** Rust taking ownership of the live
+database file is a structural rewrite, not an optimization step. It requires
+converting ~653 synchronous `getDatabase()`/`.run`/`.all`/`.get` call sites to
+async IPC, re-certifying AES-GCM at-rest encryption (SQLCipher or Rust-side
+page encryption), and re-validating backup/restore/single-instance contracts
+across ~83 DB test files. The whole-file sealed snapshot stays authoritative
+for this wave; L2-L6 reduce statement counts, JS diff work, growth and memory
+against the existing engine, and L5 uses the native service for `.bak`
+verification.
+
+## L2 - indexed SQL and batched writes - 2026-12-25
+
+| Metric (L0 10x fixture) | L0 | After L2 | Kind | Guard |
+|---|---|---|---|---|
+| one full sync statements | 25,031 | **281** (-98.9%) | count | <= 500 (was 30,000) |
+| `case_teeth` inserts per sync | 25,000 | **250** multi-row INSERTs | count | `topSql` logged |
+| boot-to-ready | 435.2 ms | 342.9 ms | timing | - |
+| boot statements | 131 | 132 (migration 050) | count | <= 200 |
+| full suite | 2,767 tests | **2,771 tests** | count | all green |
+
+Changes:
+- `src/db/syncCore.ts`: batch `case_teeth` rows into 100-row multi-row
+  `INSERT ... VALUES (...), (...)` statements (800 bound parameters, under
+  SQLite's 999-variable floor), after all parent `cases` rows are inserted.
+- `src/db/migrations.ts` 050 `document_number_indexes`: index
+  `invoices.invoice_number`, `payments.payment_number`,
+  `advance_payments.payment_number`, `account_adjustments.adjustment_number`,
+  `journal_entries.journal_number` (cases already had `idx_cases_number`).
+  Index count guard raised deliberately 26 -> 31 in `dbFootprint.test.ts`;
+  `docs/DATABASE.md` updated to v50.
+- `src/db/sequences.ts`: `maxInDocuments` now computes the floor in SQL via a
+  `MAX(CASE ...)` over an index range (`'PREFIX-' <= v < 'PREFIX.'`) instead of
+  streaming every document number into JS. `tests/db/documentNumberIndex.test.ts`
+  pins equivalence with `maxDocumentSeq` across legacy/year/sliced formats and
+  asserts `EXPLAIN QUERY PLAN` uses the new indexes.
+
+Wall-clock note: full sync stayed ~4.9 s despite the 99% statement drop, and a
+leaf-only sync still takes ~4.9 s for 31 statements. The remaining cost is
+JS-side whole-table diffing in `IncrementalTx` and React state, addressed in L3.
+
+## L3 - collection-gated sync and bounded JS diffing - 2026-12-25
+
+| Metric (L0 10x fixture) | L0 | After L2 | After L3 | Guard |
+|---|---|---|---|---|
+| full sync statements | 25,031 | 281 | **259** (`all=5`) | <= 350 |
+| full sync wall clock | 5,271 ms | ~4,923 ms | **872.7 ms** | timing |
+| leaf-only sync statements | 31 | 31 | **5** | <= 20 |
+| leaf-only wall clock | 5,008 ms | ~4,875 ms | **198.8 ms** | timing |
+| RSS after full sync | 1,008.3 MB | 996.6 MB | **799.3 MB** | logged |
+| RSS after restore | 1,709.7 MB | 1,739.4 MB | **1,510.4 MB** | logged |
+
+`src/db/syncCore.ts`: every collection's DELETE+reinsert is now gated on its
+immutable array reference against `lastSyncedCollections` (which advances only
+after a successful sync). Shared parent/child tables (`labs`/lab children,
+`cases`/notes/attachments/qc, `invoices`/payments/allocations/advance_allocations,
+`payment_attachments`) gate on every writer so a child-only change is never
+lost. Previously a 500-row notification save still fed ~250k rows into
+`IncrementalTx` (whole-table snapshots + per-row signatures); now only the
+changed collection is diffed. Full suite 2,771 tests pass; `tsc --noEmit` clean.
+
 ## History
 
 - **2026-12-23 (attachments off SQLite, v2.48.14):** attachment bytes moved to an

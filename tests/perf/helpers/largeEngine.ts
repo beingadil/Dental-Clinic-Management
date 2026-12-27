@@ -28,12 +28,16 @@ export async function waitUntil(predicate: () => boolean, timeoutMs: number, lab
 }
 
 /** Migrated engine whose contents are one full sync of `dataset`. */
-export async function createLargeEngine(SQL: SqlJsStatic, dataset: LargeDataset): Promise<SqliteEngine> {
+export async function createLargeEngine(
+  SQL: SqlJsStatic,
+  dataset: LargeDataset,
+  syncTimeoutMs = 60_000,
+): Promise<SqliteEngine> {
   const engine = await SqliteEngine.create(SQL, null);
   engine.migrate();
   setDatabase(engine);
   syncCollectionsToDb(dataset.collections);
-  await waitUntil(() => !hasPendingSync(), 60_000, 'fixture sync');
+  await waitUntil(() => !hasPendingSync(), syncTimeoutMs, 'fixture sync');
   return engine;
 }
 

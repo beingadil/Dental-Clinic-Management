@@ -130,8 +130,10 @@ describe('empty database footprint', () => {
     // with the dead table it served; 25 since migration 048 added
     // idx_attachments_blob_ref (blob garbage collection and hydration lookups);
     // 26 since migration 049 added idx_audit_events_timestamp (the retention
-    // pass prunes the oldest audit rows by timestamp on every over-cap sync).
-    expect(indexesOf(engine)).toHaveLength(26);
+    // pass prunes the oldest audit rows by timestamp on every over-cap sync);
+    // 31 since migration 050 indexed the five document-number columns so
+    // sequence floor queries are index range seeks, not full-table scans.
+    expect(indexesOf(engine)).toHaveLength(31);
   });
 });
 

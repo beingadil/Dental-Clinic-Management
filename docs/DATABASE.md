@@ -19,8 +19,8 @@
 
 - `src/db/migrations.ts` — ordered, append-only; each runs inside a transaction.
 - Applied versions recorded in `schema_migrations`; re-runs skip applied versions (idempotent).
-- Current: 49 applied migrations, `001_initial_schema` through
-  `049_audit_event_retention` (for example `002_pragmas_and_fts`,
+- Current: 50 applied migrations, `001_initial_schema` through
+  `050_document_number_indexes` (for example `002_pragmas_and_fts`,
   `003_demo_fixtures` (reserved), `006_qc_inspections` (append-only quality
   stream), `018_doc_sequences`, `023_catalog_categories`, `024_remove_reversal`).
 - **048** adds `attachments.blob_ref` (plus an index). Attachment file bytes live
@@ -47,7 +47,7 @@
   `PRAGMA foreign_key_check` is structurally blind to a dangling category, so
   `integrityCheck.ts` carries a targeted query for it.
 
-## Schema (v49)
+## Schema (v50)
 
 ```
 users ─┬─< sessions
