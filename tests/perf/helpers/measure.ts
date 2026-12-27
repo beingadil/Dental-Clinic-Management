@@ -39,3 +39,31 @@ export function topSql(bySql: Array<{ sql: string; count: number }>, n = 5): str
     .map((s) => `${s.count}x ${s.sql.replace(/\s+/g, ' ').slice(0, 70)}`)
     .join(' | ');
 }
+
+export interface SpanRecord {
+  name: string;
+  durationMs: number;
+}
+
+/** Aggregates dev-probe spans by name so a run can be compared to a budget. */
+export function summarizeSpans(
+  spans: SpanRecord[],
+): Record<string, { count: number; totalMs: number; maxMs: number }> {
+  const out: Record<string, { count: number; totalMs: number; maxMs: number }> = {};
+  for (const span of spans) {
+    const row = out[span.name] ?? { count: 0, totalMs: 0, maxMs: 0 };
+    row.count += 1;
+    row.totalMs += span.durationMs;
+    row.maxMs = Math.max(row.maxMs, span.durationMs);
+    out[span.name] = row;
+  }
+  return out;
+}
+
+/** Logs a span summary in the same `[perf]` shape as the other metrics. */
+export function logSpanSummary(label: string, spans: SpanRecord[]): void {
+  const summary = summarizeSpans(spans);
+  for (const [name, row] of Object.entries(summary)) {
+    logMetric(`${label} ${name}`, row.maxMs, 'ms', `${row.count} calls, total ${row.totalMs.toFixed(1)} ms`);
+  }
+}

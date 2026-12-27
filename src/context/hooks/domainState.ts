@@ -1,5 +1,6 @@
 import { isDatabaseReady } from '../../db/core';
 import { attachmentRowToCaseAttachment } from '../../db/attachmentStore';
+import { startSpan, endSpan } from '../../dev/perf';
 import {
   casesRepo, labsRepo, caseTypesRepo, invoicesRepo, advancePaymentsRepo, adjustmentsRepo,
   journalRepo, notificationsRepo, usersRepo, caseTemplatesRepo, vouchersRepo,
@@ -40,6 +41,15 @@ export function attachmentsByCase(rows: any[]): Record<string, any[]> {
  * effect dirty so DB and mirror stay coherent. Safe pre-boot.
  */
 export function hydrateAllFromDb(): boolean {
+  const span = startSpan('hydrateAllFromDb');
+  try {
+    return hydrateAllFromDbInner();
+  } finally {
+    endSpan(span, 'hydrateAllFromDb');
+  }
+}
+
+function hydrateAllFromDbInner(): boolean {
   if (!isDatabaseReady()) return false;
   try {
     mirrorSet('cases', casesRepo.all());

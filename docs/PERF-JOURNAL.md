@@ -597,3 +597,114 @@ scope for optimization. It stays as a separate structural project.
 - **2026-12-21 (O5):** shell and boot-only services split out of the entry chunk
   (`src/main.tsx`). Entry JS 878.44 → 285.59 kB (gzip 251.93 → 74.21); no
   duplicate libraries found.
+
+## Phase 0 baseline — 2026-12-26
+
+Branch `arena/40486d3c-dental-clinic-management` (v2.48.25). Node harness,
+1,000-case fixture (`tests/perf/dbScale.test.ts`, `tests/perf/syncHotspot.test.ts`),
+run through `npm run perf`. These are the numbers the fix plan in
+`docs/PERF-FIX-PLAN.md` must improve.
+
+| Metric | Value | Note |
+|---|---:|---|
+| One full collection sync (median) | 1,046.6 ms dispatch→settled / 977.5 ms span | 2,531 statements, 2,500 `INSERT INTO case_teeth` |
+| Leaf-only sync (notifications) | 1,122.3 ms dispatch→settled | 31 counted SQL statements → JS mirror walk dominates |
+| Full save (46.70 MB) | 109.7 ms | export 31.4 ms, AES-GCM seal 106.4 ms |
+| Full save after attachment externalization (7.28 MB) | 13.8 ms | export 2.4 ms, seal 18.7 ms |
+| Scheduled backup | 4,060.1 ms | 41.35 MB package |
+| Restore | 1,605.7 ms | validate + swap + write-back |
+
+Phase 0 added the dev-only `window.__perfSnapshot()` probe
+(`src/dev/perf.ts`, `src/dev/installPerfProbe.ts`) and spans around
+`syncNow`, `IncrementalTx.apply`, `saveSnapshotNow`, `engine.export`,
+`encryptSnapshot`, `hydrateAllFromDb`, `buildUnifiedTransactions`, and
+`buildLedgerEntries`. Production builds drop the probe via
+`import.meta.env.DEV` (verified: no `__perfSnapshot`/`installPerfProbe`
+symbols in `dist/assets/*.js`).
+
+The built CSS contains the global neutralizer
+(`*{animation/transition/filter:none!important}`,
+`html *{backdrop-filter:none!important}`), so module CSS cannot reintroduce
+the effects. Runtime computed-style verification on a sidebar hover was not
+possible in this sandbox: no Chromium binary and the Playwright download and
+Debian package hosts are outside the allowed network. The static bundle check
+passes; the runtime check remains a one-command follow-up in a browser-
+capable environment (`npm run dev` → hover a `.m3-nav__item`).
+
+## Phase 1 — quick wins (2026-12-26)
+
+| Metric | Before | After |
+|---|---:|---:|
+| `buildUnifiedTransactions` (1,000 invoices / 5,000 payments) | O(payments × invoices) `find` — seconds | **35.9 ms** (5,305 rows) |
+| Settings writes on login mount | every mount wrote branding + preferences | identical values skipped via serialized refs |
+| VoiceShell with voice disabled | full data subscription + patient-name map | narrow `useAppSettings` gate, returns `null` |
+
+- `buildUnifiedTransactions` now builds `Map<id, Invoice>` / `Map<number, Invoice>` and one precomputed invoice search string; the old per-row `invoices.find` and repeated `formatDoctorName` regex calls are gone.
+- `BillingView` separates the full register build (data-only memo) from the filter pass (search/date/clinic memo), so a keystroke no longer rebuilds every row.
+- `useSettingsDomain` records the last serialized branding/preferences value and skips a write when unchanged; the login screen no longer arms a whole-DB autosave just by mounting.
+- `VoiceShell` is gated by `useAppSettings`; `AppSettingsContext` is the narrow slice added in `src/context/AppContext.tsx`.
+- `tests/lib/cssNeutralizer.test.ts` pins the source and (when `dist` exists) built CSS neutralizer.
+
+## Phase 2 — incremental sync (2026-12-26)
+
+`tests/perf/syncHotspot.test.ts`, 1,000-case fixture, `npm run perf`:
+
+| Metric | Before | After |
+|---|---:|---:|
+| One full collection sync (median) | 1,046.6 ms dispatch / 977.5 ms span, 2,531 stmts | **~261 ms** full sync in `dbScale`; case-only sync **24.6 ms dispatch / 3.4 ms span, 3 stmts** |
+| Leaf-only sync (notifications) | 1,043 ms / 31 counted stmts | **24.6 ms dispatch / 3.3 ms span, 3 stmts** |
+| One case edit (cases-only change) | ~900–1,250 ms | **24.6 ms dispatch / 3–4 ms span, 3 stmts** |
+
+Implementation:
+- `syncNow` computes the changed collection keys and takes a fast path when the change is confined to `cases`, `notifications`, `reconciliationItems`, `savedVouchers`, or `auditEvents`.
+- Case-only sync updates only the case objects whose identity changed, rebuilds only those cases' `case_teeth` and `case_status_history`, and leaves every other case/child row untouched. Deleted cases still cascade.
+- Leaf sync id-diffs notifications/reconciliation/vouchers and writes only changed rows.
+- Audit sync merges missing mirrored events (`ON CONFLICT DO NOTHING`) and applies the existing retention cap.
+- Fast-path changes use a 0 ms debounce (money writes keep 150 ms), so the measured dispatch→settled no longer includes the full debounce.
+- `syncSchemaCoverage` still passes: the case UPDATE/INSERT SQL is explicit, not a dynamic column string.
+
+## Phase 5 — persistence (2026-12-26, partial)
+
+- `saveSnapshotNow` now fingerprints the exported bytes (length + FNV-1a 32-bit) and skips sealing/writing when the fingerprint matches the last successful save under the same sealing mode and DEK. The file on disk is already exact; a no-op autosave no longer re-seals 46 MB.
+- `lastBackend` can report `unchanged` for this path.
+- Not yet implemented: moving AES-GCM sealing into a worker/Rust, WAL/incremental persistence, and a measured peak-RSS budget.
+
+## Phase 7 — 10,000-case seed (2026-12-26)
+
+`npm run seed:perf` passed:
+
+```
+cases=10000 invoices=10000 payments=50000 advances=200 adjustments=100
+journalEntries=60000 journalLines=120000 caseTeeth=25000 attachments=10000
+notifications=500 auditEvents=2000 raw=77.17 MB
+```
+
+The seed uses the real collection syncer and SQLite engine. Attachment payloads are held at 1 KB in the test so the run stays in memory; production externalizes attachments to the blob store. The UI checklist (login/dashboard/case edit/billing/reports/backup/restore in WebView2) still needs a browser-capable machine; the sandbox has no Chromium and the browser/package hosts are outside the allowed network.
+
+## Phase 6 / Phase 3 / Phase 4 status (2026-12-26)
+
+- **Phase 6 (startup/bundle):** intentionally not changed. The desktop shell is a static import graph by design (`tests/lib/bundleSplits.test.ts` and `tests/ui/noLazyScreensOrAnimations.test.ts` pin it); lazy chunks would add a visible stall on every sidebar click with no network latency to hide. Current production sizes are recorded below. Revisit only if a web-hosted build becomes a target.
+- **Phase 3 (SQLite worker):** not implemented. Moving sql.js into a Worker changes every synchronous engine call site and the persistence/backup contract; it is a multi-week structural change, not a safe same-session edit. The fast-path sync and snapshot-skip fixes remove the dominant main-thread work without that rewrite.
+- **Phase 4 (React render):** partial. The new `AppSettingsContext` narrow slice keeps the voice gate off the data context, and Billing's register memo is split. The full per-domain context split (`AppCasesContext`, `AppBillingContext`, …) remains; `useApp()` is still the compatibility surface.
+
+## Production bundle after these changes
+
+```
+index.js        1,919.20 kB (gzip 521.30 kB)
+charts.js         499.32 kB (gzip 141.71 kB)
+react-core.js     223.65 kB (gzip  69.41 kB)
+icons.js           68.72 kB (gzip  13.34 kB)
+db-engine.js       57.82 kB (gzip  20.26 kB)
+index.css         328.64 kB (gzip  50.85 kB)
+```
+
+## Final verification (2026-12-26)
+
+- `npm run lint` — green (version guard, binaries, role picker, covering sheets, `tsc --noEmit`).
+- `npm run build` — green. Production sizes: index 1,919.20 kB (gzip 521.30), charts 499.32 kB (141.71), react-core 223.65 kB (69.41), icons 68.72 kB (13.34), db-engine 57.82 kB (20.26), CSS 328.64 kB (50.85).
+- `npm test` — **417 files passed, 4 skipped; 2,770 tests passed, 13 skipped**. The skipped files are the opt-in perf harnesses (`tests/perf/*`) and the live Groq voice suite.
+- `npm audit` — 0 vulnerabilities.
+- `npm run seed:perf` — 10,000 cases / 10,000 invoices / 50,000 payments / 60,000 journal entries / 120,000 lines / 25,000 teeth / 10,000 attachments, 77.17 MB raw.
+- `npm run perf` — leaf-only and case-only syncs 24.6 ms dispatch→settled / 3–4 ms statement span / 3 statements; full collection sync ~261 ms; register build 32.8–39 ms for 5,305 rows.
+
+Remaining environment-limited checks: the browser-only CSS hover check and the WebView2 UI load-test checklist. Both need a Chromium/WebView2-capable machine; the sandbox has neither a browser binary nor access to the download hosts.

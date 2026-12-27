@@ -5,7 +5,7 @@ import { VOICE_TOOLS, type VoiceToolContext } from '../../services/voiceRegistry
 import { newTraceId } from '../../services/voiceSession';
 import { listMemories, clearMemories } from '../../services/voiceMemory';
 import { X, SendHorizonal, AudioLines, CheckCircle2, Maximize2 } from 'lucide-react';
-import { useAppAuth, useAppData, useAppActions, useAppUi } from '../../context/AppContext';
+import { useAppAuth, useAppData, useAppActions, useAppSettings, useAppUi } from '../../context/AppContext';
 import { moduleForView, isViewProtected, isModuleUnlocked } from '../../services/moduleSecurity';
 import { speak, cancelSpeech } from '../../services/voiceUtterance';
 import { askAssistant } from '../../services/voiceAssistant';
@@ -1857,4 +1857,16 @@ const VoiceShellInner: React.FC = () => {
   );
 };
 
-export const VoiceShell = React.memo(VoiceShellInner);
+/**
+ * Gate the heavy voice surface on the operator's preference.
+ *
+ * VoiceShellInner subscribes to the full data slice and builds a patient-name
+ * map over every case. When voice is off it still re-rendered on every case,
+ * invoice and payment change. The gate reads only the narrow settings slice,
+ * so a disabled voice costs one preference subscription and no data work.
+ */
+export const VoiceShell = React.memo(() => {
+  const { userPreferences } = useAppSettings();
+  if (!userPreferences?.voice_enabled) return null;
+  return <VoiceShellInner />;
+});

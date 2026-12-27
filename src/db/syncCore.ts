@@ -6,6 +6,8 @@ import { nextFreeNumber, realignSequences, SEQ_KEYS, storedDocumentNumber } from
 import { normalizeTimestamp } from '../utils/dateUtils';
 import { IncrementalTx } from './incrementalTx';
 import { AUDIT_RETENTION_CUTOFF_KEY, AUDIT_RETENTION_PASS_KEY } from './migrations';
+import { startSpan, endSpan } from '../dev/perf';
+import type { TransactionApi } from './engine';
 
 /**
  * Collection syncer: persists the AppContext collections into SQLite inside
@@ -53,6 +55,10 @@ export interface SyncCollections {
 
 let syncTimer: ReturnType<typeof setTimeout> | null = null;
 const SYNC_DEBOUNCE_MS = 150;
+/** Collections whose sync is a small targeted write, not a full rebuild. */
+const FAST_SYNC_KEYS = new Set([
+  'cases', 'notifications', 'reconciliationItems', 'savedVouchers', 'auditEvents',
+]);
 
 /* Pending collections: the latest mirror that has not yet reached SQLite.
    Kept so a failed sync keeps the dirty flag set and the restore path can
@@ -159,10 +165,20 @@ export function syncCollectionsToDb(collections: SyncCollections): void {
   // nothing: resumeSync() re-arms it if the restore is refused.
   if (syncSuspended) return;
   if (syncTimer) clearTimeout(syncTimer);
+  /* A fast-path change (case edit, notification, audit append) is a handful of
+     statements; waiting the full 150 ms money-write debounce only adds latency.
+     Yield once with a 0 ms timer so the DB work still happens off the render. */
+  const changedKeys = lastSyncedCollections
+    ? Object.keys(collections).filter(
+        (key) => (collections as unknown as Record<string, unknown>)[key]
+          !== (lastSyncedCollections as unknown as Record<string, unknown>)[key],
+      )
+    : [];
+  const fast = changedKeys.length > 0 && changedKeys.every((key) => FAST_SYNC_KEYS.has(key));
   syncTimer = setTimeout(() => {
     syncTimer = null;
     attemptSync(collections);
-  }, SYNC_DEBOUNCE_MS);
+  }, fast ? 0 : SYNC_DEBOUNCE_MS);
 }
 
 /** One sync attempt; on failure keeps the collections pending and re-arms. */
@@ -211,7 +227,254 @@ function parseBytes(value: unknown): number | null {
   return Math.round(n * mult[(m[2] || 'b').toLowerCase()]);
 }
 
+/** Writes one case row (UPDATE for an existing id, INSERT for a new one). */
+function writeCaseRow(
+  tx: TransactionApi,
+  cse: any,
+  caseNumber: string,
+  now: string,
+  exists: boolean,
+): void {
+  const values = [
+    caseNumber, cse.patient_name ?? null, cse.lab_id, cse.lab_name, cse.case_type_id ?? null,
+    cse.case_type_name ?? null, cse.units_count ?? null, cse.doctor_name ?? '',
+    JSON.stringify(cse.selected_teeth ?? []), cse.tooth_details ? JSON.stringify(cse.tooth_details) : null,
+    cse.shade ?? null, cse.material ?? null, cse.department ?? null, cse.delivery_date,
+    cse.received_date ?? null, cse.aligner_upper_count ?? null, cse.aligner_lower_count ?? null,
+    cse.priority ?? 'normal', cse.price ?? 0, cse.discount ?? 0, cse.final_price ?? 0,
+    cse.instructions ?? null, cse.photo_url ?? null, cse.status ?? 'received', cse.archived_at ?? null,
+    cse.created_at ?? now, cse.updated_at ?? now,
+  ];
+  if (exists) {
+    tx.run(
+      `UPDATE cases SET
+         case_number = ?, patient_name = ?, lab_id = ?, lab_name = ?, case_type_id = ?, case_type_name = ?,
+         units_count = ?, doctor_name = ?, selected_teeth = ?, tooth_details = ?, shade = ?, material = ?,
+         department = ?, delivery_date = ?, received_date = ?, aligner_upper_count = ?, aligner_lower_count = ?,
+         priority = ?, price = ?, discount = ?, final_price = ?, instructions = ?, photo_url = ?, status = ?,
+         archived_at = ?, created_at = ?, updated_at = ?
+       WHERE id = ?`,
+      [...values, cse.id],
+    );
+    return;
+  }
+  tx.run(
+    `INSERT INTO cases (id, case_number, patient_name, lab_id, lab_name, case_type_id, case_type_name, units_count, doctor_name,
+                        selected_teeth, tooth_details, shade, material, department, delivery_date, received_date,
+                        aligner_upper_count, aligner_lower_count, priority, price, discount, final_price,
+                        instructions, photo_url, status, archived_at, created_at, updated_at)
+     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+    [cse.id, ...values],
+  );
+}
+
+/**
+ * Case-only sync: update the cases whose object identity changed, and rebuild
+ * only their teeth and history. Unchanged cases keep their rows, so a 10,000
+ * case edit no longer rewrites the whole table.
+ */
+function syncCasesOnly(
+  db: ReturnType<typeof getDatabase>,
+  c: SyncCollections,
+  prev: SyncCollections,
+  now: string,
+): void {
+  const prevById = new Map(prev.cases.map((x) => [x.id, x]));
+  const nextById = new Map(c.cases.map((x) => [x.id, x]));
+  const changed = c.cases.filter((x) => prevById.get(x.id) !== x);
+  const deletedIds = prev.cases.filter((x) => !nextById.has(x.id)).map((x) => x.id);
+
+  db.withTransaction((tx) => {
+    const owners = new Map<string, string>();
+    for (const row of tx.all<{ id: string; case_number: string }>(
+      'SELECT id, case_number FROM cases',
+    )) owners.set(row.case_number, row.id);
+
+    for (const id of deletedIds) tx.run('DELETE FROM cases WHERE id = ?', [id]);
+
+    for (const cse of changed) {
+      let caseNumber = String(cse.case_number || 'DS-LEGACY');
+      const owner = owners.get(caseNumber);
+      if (owner && owner !== cse.id) {
+        caseNumber = nextFreeNumber(tx, SEQ_KEYS.case, 'DS', new Set(owners.keys()));
+      }
+      owners.set(caseNumber, cse.id);
+
+      writeCaseRow(tx, cse, caseNumber, now, prevById.has(cse.id));
+
+      /* Teeth and history are pure functions of this one case. Rebuild only
+         this case's rows; every other case keeps its existing rows. */
+      tx.run('DELETE FROM case_teeth WHERE case_id = ?', [cse.id]);
+      const details = cse.tooth_details || {};
+      const seenTeeth = new Set<number>();
+      for (const rawTooth of cse.selected_teeth || []) {
+        const tooth = Number(rawTooth);
+        if (!Number.isInteger(tooth) || tooth < 11 || tooth > 48) continue;
+        if (seenTeeth.has(tooth)) continue;
+        seenTeeth.add(tooth);
+        const d = details[tooth] || {};
+        tx.run(
+          `INSERT INTO case_teeth (case_id, tooth_number, shade, prep_type, material, notes, implant_brand, implant_size)
+           VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
+          [cse.id, tooth, d.shade ?? null, d.prep_type ?? null, d.material ?? null,
+           d.notes ?? null, d.implant_brand ?? null, d.implant_size ?? null],
+        );
+      }
+
+      tx.run('DELETE FROM case_status_history WHERE case_id = ?', [cse.id]);
+      for (const h of cse.history || []) {
+        const hid = h.id || genId('h');
+        tx.run(
+          `INSERT INTO case_status_history (id, case_id, status, notes, timestamp, updated_by) VALUES (?, ?, ?, ?, ?, ?)`,
+          [hid, cse.id, h.status, h.notes ?? null, h.timestamp ?? now, h.updated_by ?? 'System'],
+        );
+      }
+    }
+  });
+}
+
+/** Merge mirrored audit events into the append-only table and apply retention. */
+function syncAuditOnly(
+  db: ReturnType<typeof getDatabase>,
+  c: SyncCollections,
+  now: string,
+): void {
+  db.withTransaction((tx) => {
+    const auditCutoff = tx.all<{ value: string }>(
+      'SELECT value FROM app_meta WHERE key = ?', [AUDIT_RETENTION_CUTOFF_KEY],
+    )[0]?.value;
+    const existing = new Set(
+      tx.all<{ id: string }>('SELECT id FROM audit_events').map((row) => row.id),
+    );
+    for (const a of c.auditEvents) {
+      if (existing.has(a.id)) continue;
+      const stamp = normalizeTimestamp(a.timestamp);
+      if (auditCutoff && stamp && stamp < auditCutoff) continue;
+      tx.run(
+        `INSERT INTO audit_events (id, timestamp, actor, action, entity_type, entity_id, entity_ref, reason, old_state, new_state, notes)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+         ON CONFLICT(id) DO NOTHING`,
+        [a.id, normalizeTimestamp(a.timestamp) || now, a.actor, a.action, a.entity_type, a.entity_id, a.entity_ref || null,
+         a.reason || null, encodeAuditState(a.old_state), encodeAuditState(a.new_state), a.notes || null],
+      );
+    }
+    const auditCount = Number(tx.get<{ n: number }>('SELECT COUNT(*) AS n FROM audit_events')?.n ?? 0);
+    if (auditCount > AUDIT_EVENT_CAP) {
+      tx.run('INSERT OR REPLACE INTO app_meta (key, value) VALUES (?, ?)', [AUDIT_RETENTION_PASS_KEY, '1']);
+      try {
+        tx.run(
+          `DELETE FROM audit_events WHERE id NOT IN ` +
+          `(SELECT id FROM audit_events ORDER BY timestamp DESC, rowid DESC LIMIT ${AUDIT_EVENT_CAP})`,
+        );
+        const oldestKept = tx.get<{ t: string | null }>('SELECT MIN(timestamp) AS t FROM audit_events')?.t;
+        if (oldestKept) {
+          tx.run('INSERT OR REPLACE INTO app_meta (key, value) VALUES (?, ?)', [AUDIT_RETENTION_CUTOFF_KEY, oldestKept]);
+        }
+      } finally {
+        tx.run('DELETE FROM app_meta WHERE key = ?', [AUDIT_RETENTION_PASS_KEY]);
+      }
+    }
+  });
+}
+
+/** Id-diff helper for the leaf tables: unchanged rows are left untouched. */
+function leafDiff<T extends { id: string }>(prev: T[] | undefined, rows: T[]): {
+  upserts: T[];
+  deletedIds: string[];
+} {
+  const prevById = new Map((prev || []).map((row) => [row.id, row]));
+  const upserts: T[] = [];
+  const seen = new Set<string>();
+  for (const row of rows) {
+    if (seen.has(row.id)) continue; // first occurrence wins, same as the full path
+    seen.add(row.id);
+    const before = prevById.get(row.id);
+    if (!before || JSON.stringify(before) !== JSON.stringify(row)) upserts.push(row);
+  }
+  const deletedIds = (prev || []).filter((row) => !seen.has(row.id)).map((row) => row.id);
+  return { upserts, deletedIds };
+}
+
+function deleteByIds(tx: TransactionApi, table: string, ids: string[]): void {
+  for (const id of ids) tx.run(`DELETE FROM ${table} WHERE id = ?`, [id]);
+}
+
+/** Writes the independent leaf tables touched by a leaf-only sync. */
+function syncLeafCollections(
+  db: ReturnType<typeof getDatabase>,
+  c: SyncCollections,
+  prev: SyncCollections,
+  changedKeys: string[],
+  now: string,
+): void {
+  db.withTransaction((tx) => {
+    if (changedKeys.includes('reconciliationItems')) {
+      const { upserts, deletedIds } = leafDiff(prev.reconciliationItems, c.reconciliationItems);
+      deleteByIds(tx, 'reconciliation_items', deletedIds);
+      for (const r of upserts) {
+        tx.run(
+          `INSERT OR REPLACE INTO reconciliation_items (id, payment_id, reference_number, method, amount, date, lab_id, lab_name, invoice_id, invoice_number, status, exception_reason, notes, proof_url, verified_at, verified_by, created_at)
+           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+          [r.id, r.payment_id || null, r.reference_number || null, r.method, r.amount, r.date,
+           r.lab_id || null, r.lab_name || null, r.invoice_id || null, r.invoice_number || null,
+           r.status ?? 'unmatched', r.exception_reason || null, r.notes || null, r.proof_url || null,
+           r.verified_at || null, r.verified_by || null, r.created_at ?? now],
+        );
+      }
+    }
+
+    if (changedKeys.includes('savedVouchers')) {
+      const { upserts, deletedIds } = leafDiff(prev.savedVouchers, c.savedVouchers);
+      deleteByIds(tx, 'saved_vouchers', deletedIds);
+      for (const v of upserts) {
+        tx.run(
+          `INSERT OR REPLACE INTO saved_vouchers (id, voucher_number, voucher_type, case_id, case_number, lab_name, doctor_name, patient_name, case_type_name, amount, saved_by, notes, created_at)
+           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+          [v.id, v.voucher_number, v.voucher_type, v.case_id, v.case_number || null, v.lab_name || null,
+           v.doctor_name || null, v.patient_name || null, v.case_type_name ?? null, v.amount ?? null,
+           v.saved_by, v.notes || null, v.created_at ?? now],
+        );
+      }
+    }
+
+    if (changedKeys.includes('notifications')) {
+      const seenNotificationIds = new Set<string>();
+      const NOTIFICATION_TYPES = new Set([
+        'overdue_case', 'pending_payment', 'escalation', 'status_change', 'unpaid_invoice', 'system',
+      ]);
+      const { upserts, deletedIds } = leafDiff(prev.notifications, c.notifications);
+      deleteByIds(tx, 'notifications', deletedIds);
+      for (const n of upserts) {
+        if (seenNotificationIds.has(n.id)) continue;
+        seenNotificationIds.add(n.id);
+        tx.run(
+          `INSERT OR REPLACE INTO notifications (id, type, title, message, case_id, case_number, invoice_id, lab_id, read, is_archived, priority, link_url, created_at)
+           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+          [n.id, NOTIFICATION_TYPES.has(n.type) ? n.type : 'system', n.title, n.message, n.case_id || null, n.case_number || null,
+           n.invoice_id || null, n.lab_id || null, (n.is_read || n.read) ? 1 : 0,
+           n.is_archived ? 1 : 0, n.priority || null, n.link_url || null, n.created_at ?? now],
+        );
+      }
+      /* Same O6 retention as the full path: unread alerts are never dropped,
+         read/archived rows beyond the newest cap are pruned. */
+      tx.run(
+        `DELETE FROM notifications WHERE read = 1 AND id NOT IN ` +
+        `(SELECT id FROM notifications WHERE read = 1 ORDER BY created_at DESC, id DESC LIMIT ${NOTIFICATION_CAP})`,
+      );
+    }
+  });
+}
+
 function syncNow(c: SyncCollections, prev?: SyncCollections | null): void {
+  const span = startSpan('syncNow');
+  try {
+    syncNowInner(c, prev);
+  } finally {
+    endSpan(span, 'syncNow');
+  }
+}
+
+function syncNowInner(c: SyncCollections, prev?: SyncCollections | null): void {
   const db = getDatabase();
   const now = new Date().toISOString();
   /* Per-collection change test for tables that NOTHING references (no FK
@@ -238,6 +501,33 @@ function syncNow(c: SyncCollections, prev?: SyncCollections | null): void {
      collection (or before the deferred load finished) would wipe the rows. */
   const attachmentsChanged = changed('caseAttachments');
   const notificationsChanged = changed('notifications');
+
+  /* Leaf-only fast path.
+     Notifications, reconciliation rows and saved vouchers are independent
+     tables: nothing references them, and they reference nothing. A state
+     change to one of them used to enter the full rebuild, record every write
+     for every other table, diff it, and then apply the handful of real
+     statements. The recorded writes and the verification reads dominated the
+     cost - a leaf-only sync measured ~1.1 s with only 31 counted SQL
+     statements. When the changed set is exactly these leaves, write just them
+     in their own short transaction and return. */
+  if (prev) {
+    const changedKeys = Object.keys(c).filter(
+      (key) => (c as unknown as Record<string, unknown>)[key]
+        !== (prev as unknown as Record<string, unknown>)[key],
+    );
+    const LEAF_KEYS = new Set(['notifications', 'reconciliationItems', 'savedVouchers']);
+    if (changedKeys.length > 0 && changedKeys.every((key) => FAST_SYNC_KEYS.has(key))) {
+      /* Case edits also append an audit event and often a notification. Those
+         three collections can be written independently, so a real status edit
+         stays on the fast path instead of falling back to the full rebuild. */
+      if (changedKeys.includes('cases')) syncCasesOnly(db, c, prev, now);
+      const leafKeys = changedKeys.filter((key) => LEAF_KEYS.has(key));
+      if (leafKeys.length > 0) syncLeafCollections(db, c, prev, leafKeys, now);
+      if (changedKeys.includes('auditEvents')) syncAuditOnly(db, c, now);
+      return;
+    }
+  }
 
   /* Duplicate-document-number healer. Pre-fix state can contain two payments
      sharing one PAY- number (one receipt split across several invoices) or two

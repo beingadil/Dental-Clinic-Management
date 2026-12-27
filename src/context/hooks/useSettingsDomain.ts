@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { BrandingSettings, UserPreferences } from '../../types';
 import { settingsRepo } from '../../db/repos';
 import { userPreferencesRepo } from '../../db/userPreferencesRepo';
@@ -160,13 +160,27 @@ export function useSettingsDomain(user?: UserProfile | null): {
   // Settings persist ONLY into the namespaced settings store (SQLite) —
   // the legacy dsw_* keys are no longer written (single source of truth).
   // Money-adjacent settings are rounded through the shared policy on write.
+  //
+  // Both effects used to run on mount and write the values they had just read
+  // from SQLite. That marked the database dirty on the login screen and armed a
+  // whole-DB autosave before the operator had touched anything. The refs hold
+  // the last serialized value that reached disk; an unchanged value is a no-op.
+  const lastBrandingWrite = useRef<string>(JSON.stringify(brandingSettings));
   useEffect(() => {
     const safeBranding = brandingSettings?.warningThresholdHours !== undefined
       ? { ...brandingSettings, warningThresholdHours: roundMoney(brandingSettings.warningThresholdHours) }
       : brandingSettings;
+    const serialized = JSON.stringify(safeBranding);
+    if (serialized === lastBrandingWrite.current) return;
+    lastBrandingWrite.current = serialized;
     dbWrite(() => settingsRepo.set('branding', 'settings', safeBranding));
   }, [brandingSettings]);
+
+  const lastPreferencesWrite = useRef<string>(JSON.stringify({ userId: user?.id ?? null, prefs: userPreferences }));
   useEffect(() => {
+    const serialized = JSON.stringify({ userId: user?.id ?? null, prefs: userPreferences });
+    if (serialized === lastPreferencesWrite.current) return;
+    lastPreferencesWrite.current = serialized;
     dbWrite(() => {
       // D4: signed-in users get their own row; the legacy global blob stays
       // as the fallback for pre-login surfaces.

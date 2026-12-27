@@ -13,6 +13,7 @@ import type {
 } from '../types';
 import { businessTimestamp, getTodayStr } from '../utils/dateUtils';
 import { invoiceSettlementStatus, paymentReferenceLabel } from './financeDomain';
+import { startSpan, endSpan } from '../dev/perf';
 
 /**
  * Ledger domain — pure financial views extracted from AppContext (audit
@@ -441,7 +442,7 @@ export const buildLabFinancialSummary = (input: {
  * posting instant, and a running outstanding balance is calculated oldest to
  * newest. Returns entries newest-first for the UI.
  */
-export const buildLedgerEntries = (input: {
+const buildLedgerEntriesInner = (input: {
   invoices: Invoice[];
   advancePayments: AdvancePayment[];
   accountAdjustments: AccountAdjustment[];
@@ -805,5 +806,16 @@ export const buildLedgerEntries = (input: {
     // The caller gets a named failure it can show instead.
     const detail = err instanceof Error ? err.message : String(err);
     throw new Error(`Ledger build failed: ${detail}`, { cause: err });
+  }
+};
+
+export const buildLedgerEntries = (
+  input: Parameters<typeof buildLedgerEntriesInner>[0],
+): LedgerEntry[] => {
+  const span = startSpan('buildLedgerEntries');
+  try {
+    return buildLedgerEntriesInner(input);
+  } finally {
+    endSpan(span, 'buildLedgerEntries');
   }
 };

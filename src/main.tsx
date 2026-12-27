@@ -26,6 +26,12 @@ import App from './App';
 // covers the case where the document was restored from bfcache.
 applyStoredTheme();
 
+// Dev-only performance probe: `window.__perfSnapshot()` returns spans and
+// long tasks. Dynamically imported so production never carries it.
+if (import.meta.env.DEV) {
+  void import('./dev/installPerfProbe').then((m) => m.installPerfProbe());
+}
+
 // sql.js WASM is vendored into public/vendor/ and served as a static asset.
 // (The bundler `?url` import rewrote inconsistently between dev/preview, which
 // produced 404 → HTML fallback → 'expected magic word 00 61 73 6d' crashes.)
