@@ -142,21 +142,28 @@ const hasTimeOfDay = (value?: string | null): boolean =>
  * were entered. Backdated history from other days is ignored, and when no time
  * is recoverable the comparator returns 0 (stable order, no guessed tie-break).
  */
-const caseCreatedMsCache = new WeakMap<DentalCase, number | null>();
-const caseCreatedMs = (c: DentalCase): number | null => {
-  const cached = caseCreatedMsCache.get(c);
-  if (cached !== undefined) return cached;
+interface CreatedInstant {
+  ms: number | null;
+  /** True when ms came from an actual clock time (created_at or same-day history). */
+  precise: boolean;
+}
+const caseCreatedCache = new WeakMap<DentalCase, CreatedInstant>();
+const caseCreatedInfo = (c: DentalCase): CreatedInstant => {
+  const cached = caseCreatedCache.get(c);
+  if (cached) return cached;
   const direct = parseStoredDate(c.created_at);
-  let result: number | null;
-  if (direct !== null && hasTimeOfDay(c.created_at)) result = direct;
+  let result: CreatedInstant;
+  if (direct !== null && hasTimeOfDay(c.created_at)) result = { ms: direct, precise: true };
   else {
     const day = String(c.created_at ?? '').trim().slice(0, 10);
     const sameDay = (c.history || [])
       .map((h) => parseStoredDate(h.timestamp))
       .filter((ms): ms is number => ms !== null && getDateStr(new Date(ms)) === day);
-    result = sameDay.length > 0 ? Math.min(...sameDay) : direct;
+    result = sameDay.length > 0
+      ? { ms: Math.min(...sameDay), precise: true }
+      : { ms: direct, precise: false };
   }
-  caseCreatedMsCache.set(c, result);
+  caseCreatedCache.set(c, result);
   return result;
 };
 
@@ -175,8 +182,22 @@ const compareDateKey = (aMs: number | null, bMs: number | null, dir: 1 | -1): nu
  */
 export const compareCases = (a: DentalCase, b: DentalCase, key: CaseSortKey, dir: 1 | -1 = -1): number => {
   switch (key) {
-    case 'created_at':
-      return compareDateKey(caseCreatedMs(a), caseCreatedMs(b), dir);
+    case 'created_at': {
+      const aInfo = caseCreatedInfo(a), bInfo = caseCreatedInfo(b);
+      const byDate = compareDateKey(aInfo.ms, bInfo.ms, dir);
+      if (byDate !== 0) return byDate;
+      /* Registration times have minute precision, so two cases entered in
+         the same minute tie. Taking the stable order from `casesRepo.all()`
+         (SELECT ... ORDER BY created_at DESC, where date-only created_at ties
+         return rowid / insertion order) put the NEWER entry AFTER the older
+         one — e.g. 4798 below 4788. Break ties between two known instants by
+         numeric case number so the latest case is always first in "Newest
+         first". Rows with no recoverable clock time stay stable. */
+      if (aInfo.ms !== null && bInfo.ms !== null && aInfo.precise && bInfo.precise) {
+        return compareCaseNumbers(a.case_number, b.case_number) * dir;
+      }
+      return 0;
+    }
     case 'updated_at':
     case 'delivery_date':
     case 'received_date':

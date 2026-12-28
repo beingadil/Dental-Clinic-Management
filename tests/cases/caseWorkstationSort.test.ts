@@ -89,4 +89,40 @@ describe('Dental Cases Workstation: Newest first with mixed stored timestamps', 
     const impossible = makeCase('2026-02-31');
     expect(newestFirst([impossible, good]).map((c) => c.created_at)).toEqual(['2026-12-01', '2026-02-31']);
   });
+
+  it('puts the newer case first when two registrations tie in the same minute', () => {
+    // Minute-precision history timestamps + date-only created_at: two cases
+    // entered back-to-back share the same instant. The old stable order used
+    // casesRepo.all()'s rowid order and showed 4798 AFTER 4788.
+    const older = makeCase('2026-12-24', {
+      case_number: 'DS-1135',
+      patient_name: 'Ayesha Noureen 4788',
+      history: [{ id: 'h1', case_id: 'c1', status: 'received', timestamp: '2026-12-24 14:27', updated_by: 'Op' }],
+    });
+    const newer = makeCase('2026-12-24', {
+      case_number: 'DS-1149',
+      patient_name: 'Minahil Fatima 4798',
+      history: [{ id: 'h2', case_id: 'c2', status: 'received', timestamp: '2026-12-24 14:27', updated_by: 'Op' }],
+    });
+
+    // Simulate casesRepo.all()'s insertion order (older row first).
+    expect(newestFirst([older, newer]).map((c) => c.patient_name)).toEqual([
+      'Minahil Fatima 4798', 'Ayesha Noureen 4788',
+    ]);
+    expect(
+      [older, newer].sort((a, b) => compareCases(a, b, 'created_at', 1)).map((c) => c.case_number),
+    ).toEqual(['DS-1135', 'DS-1149']);
+  });
+
+  it('never lets the case-number tie-break override a distinct timestamp', () => {
+    const later = makeCase('2026-12-24', {
+      case_number: 'DS-1135',
+      history: [{ id: 'h1', case_id: 'c1', status: 'received', timestamp: '2026-12-24 14:27', updated_by: 'Op' }],
+    });
+    const earlier = makeCase('2026-12-24', {
+      case_number: 'DS-9999',
+      history: [{ id: 'h2', case_id: 'c2', status: 'received', timestamp: '2026-12-24 14:26', updated_by: 'Op' }],
+    });
+    expect(newestFirst([earlier, later]).map((c) => c.case_number)).toEqual(['DS-1135', 'DS-9999']);
+  });
 });
