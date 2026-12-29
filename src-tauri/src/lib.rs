@@ -1,9 +1,10 @@
-use rusqlite::Connection;
+use rusqlite::{Connection, OpenFlags};
 use serde::Serialize;
 use sha2::{Digest, Sha256};
+use std::collections::HashSet;
 use std::fs;
 use std::io::Write;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::sync::Mutex;
 use tauri::ipc::{InvokeBody, Request, Response};
@@ -421,6 +422,175 @@ pub(crate) fn is_inside_app_dirs(app: &AppHandle, target: &std::path::Path) -> b
     is_inside_roots(&roots, target)
 }
 
+/// One-time marker in `app_meta` so recovery never resurrects rows an operator
+/// intentionally deleted later.
+const PRICING_RECOVERY_MARKER: &str = "pricing_recovery_v1_done";
+
+/// One-time recovery of custom clinic pricing lost by v2.48.26-29.
+///
+/// The L3 collection-sync gating deleted `lab_pricing_overrides` whenever
+/// `labsChanged` was true while its re-insert loop ran only on
+/// `caseTypesChanged || pricingOverridesChanged`. A lab edit could therefore
+/// wipe every clinic's custom pricing and autosave the empty table. The
+/// updater's pre-update `.bak` (and the daily rotation `.bak` files) still hold
+/// the rows. Before the webview hydrates, restore them from the newest verified
+/// backup when the live table is empty. Only rows whose lab and case type still
+/// exist are inserted, and the marker ensures this runs at most once.
+///
+/// Runs inside `db_load` while Rust still owns the canonical file, so no new
+/// IPC surface or webview code is needed. Any failure is logged and ignored:
+/// recovery is best-effort and must never block boot.
+fn restore_lost_pricing_overrides(conn: &mut Connection, db_path: &Path) {
+    let table_exists = |name: &str| -> bool {
+        conn.query_row(
+            "SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = ?1)",
+            [name],
+            |r| r.get(0),
+        )
+        .unwrap_or(false)
+    };
+    if !table_exists("lab_pricing_overrides") || !table_exists("app_meta") {
+        return;
+    }
+    let marker_done: bool = conn
+        .query_row(
+            "SELECT EXISTS(SELECT 1 FROM app_meta WHERE key = ?1)",
+            [PRICING_RECOVERY_MARKER],
+            |r| r.get(0),
+        )
+        .unwrap_or(false);
+    if marker_done {
+        return;
+    }
+    let live_count: i64 = conn
+        .query_row("SELECT COUNT(*) FROM lab_pricing_overrides", [], |r| r.get(0))
+        .unwrap_or(0);
+    if live_count > 0 {
+        mark_pricing_recovery(conn, "intact");
+        return;
+    }
+
+    let Some(dir) = db_path.parent() else { return };
+    let stem = db_path
+        .file_stem()
+        .and_then(|s| s.to_str())
+        .unwrap_or("dental_solutions");
+    let prefix = format!("{stem}.sqlite.");
+    let mut backups: Vec<PathBuf> = fs::read_dir(dir)
+        .into_iter()
+        .flatten()
+        .flatten()
+        .map(|e| e.path())
+        .filter(|p| {
+            p.is_file()
+                && p.file_name()
+                    .and_then(|n| n.to_str())
+                    .map(|n| n.starts_with(&prefix) && n.ends_with(".bak"))
+                    .unwrap_or(false)
+        })
+        .collect();
+    backups.sort_by_key(|p| {
+        fs::metadata(p)
+            .and_then(|m| m.modified())
+            .unwrap_or(std::time::SystemTime::UNIX_EPOCH)
+    });
+    backups.reverse(); // newest verified backup first
+
+    let load_ids = |sql: &str| -> HashSet<String> {
+        conn.prepare(sql)
+            .and_then(|mut stmt| {
+                let rows = stmt
+                    .query_map([], |r| r.get::<_, String>(0))?
+                    .collect::<Result<HashSet<String>, _>>()?;
+                Ok(rows)
+            })
+            .unwrap_or_default()
+    };
+    let live_labs = load_ids("SELECT id FROM labs");
+    let live_case_types = load_ids("SELECT id FROM case_types");
+    if live_labs.is_empty() || live_case_types.is_empty() {
+        mark_pricing_recovery(conn, "no-live-parents");
+        return;
+    }
+
+    for backup in backups.iter().take(30) {
+        let Ok(src) = Connection::open_with_flags(backup, OpenFlags::SQLITE_OPEN_READ_ONLY) else {
+            continue;
+        };
+        let quick: String = match src.query_row("PRAGMA quick_check", [], |r| r.get(0)) {
+            Ok(v) => v,
+            Err(_) => continue,
+        };
+        if quick != "ok" {
+            continue;
+        }
+        let rows: Vec<(
+            String, String, String, Option<String>, f64, f64, Option<f64>, Option<String>, String,
+        )> = (|| -> Result<Vec<_>, rusqlite::Error> {
+            let mut stmt = src.prepare(
+                "SELECT id, lab_id, case_type_id, case_type_name, standard_price, custom_price,
+                        discount_percentage, effective_date, created_at
+                 FROM lab_pricing_overrides",
+            )?;
+            let iter = stmt.query_map([], |r| {
+                Ok((
+                    r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?,
+                    r.get(5)?, r.get(6)?, r.get(7)?, r.get(8)?,
+                ))
+            })?;
+            iter.collect()
+        })()
+        .unwrap_or_default();
+        drop(src);
+        if rows.is_empty() {
+            continue;
+        }
+
+        let Ok(tx) = conn.transaction() else { return };
+        let mut restored = 0usize;
+        {
+            let Ok(mut ins) = tx.prepare(
+                "INSERT OR IGNORE INTO lab_pricing_overrides
+                 (id, lab_id, case_type_id, case_type_name, standard_price, custom_price,
+                  discount_percentage, effective_date, created_at)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)",
+            ) else {
+                return;
+            };
+            for row in rows {
+                if !live_labs.contains(&row.1) || !live_case_types.contains(&row.2) {
+                    continue;
+                }
+                if ins
+                    .execute(rusqlite::params![
+                        row.0, row.1, row.2, row.3, row.4, row.5, row.6, row.7, row.8
+                    ])
+                    .is_ok()
+                {
+                    restored += 1;
+                }
+            }
+        }
+        if tx.commit().is_err() {
+            return;
+        }
+        mark_pricing_recovery(conn, &restored.to_string());
+        eprintln!(
+            "[db] restored {restored} custom clinic pricing override(s) from {}",
+            backup.display()
+        );
+        return;
+    }
+    mark_pricing_recovery(conn, "none-found");
+}
+
+fn mark_pricing_recovery(conn: &Connection, value: &str) {
+    let _ = conn.execute(
+        "INSERT OR REPLACE INTO app_meta (key, value) VALUES (?1, ?2)",
+        [PRICING_RECOVERY_MARKER, value],
+    );
+}
+
 /// Opens (creating if needed) the real SQLite file and remembers its path.
 #[tauri::command]
 fn db_load(app: AppHandle, state: State<DbState>) -> Result<DbLoadResult, String> {
@@ -439,10 +609,11 @@ fn db_load(app: AppHandle, state: State<DbState>) -> Result<DbLoadResult, String
         // (creates it if missing, enables FK), then close - the sql.js
         // engine in the webview owns all SQL work.
         DbLoadPlan::Open => {
-            let conn =
+            let mut conn =
                 Connection::open(&db_path).map_err(|e| format!("cannot open database file: {e}"))?;
             conn.pragma_update(None, "foreign_keys", "ON")
                 .map_err(|e| e.to_string())?;
+            restore_lost_pricing_overrides(&mut conn, &db_path);
             drop(conn);
         }
     }
@@ -3035,5 +3206,75 @@ mod tests {
             res.is_err(),
             "an unsigned file must not pass Authenticode verification"
         );
+    }
+
+    #[test]
+    fn restores_lost_custom_pricing_from_the_newest_verified_backup_once() {
+        let dir = scratch_dir("dental-pricing-recovery");
+        let live = dir.join("dental_solutions.sqlite");
+        let backup = dir.join("dental_solutions.sqlite.pre-update-2.48.29-20261228-174954.bak");
+
+        let schema = "CREATE TABLE app_meta (key TEXT PRIMARY KEY, value TEXT NOT NULL);
+                      CREATE TABLE labs (id TEXT PRIMARY KEY, name TEXT NOT NULL);
+                      CREATE TABLE case_types (id TEXT PRIMARY KEY, name TEXT NOT NULL);
+                      CREATE TABLE lab_pricing_overrides (
+                        id TEXT PRIMARY KEY, lab_id TEXT NOT NULL, case_type_id TEXT NOT NULL,
+                        case_type_name TEXT, standard_price REAL NOT NULL, custom_price REAL NOT NULL,
+                        discount_percentage REAL, effective_date TEXT, created_at TEXT NOT NULL,
+                        FOREIGN KEY (lab_id) REFERENCES labs(id) ON DELETE CASCADE,
+                        FOREIGN KEY (case_type_id) REFERENCES case_types(id) ON DELETE CASCADE
+                      );";
+        let parents = "INSERT INTO labs VALUES ('lab-1', 'Clinic One');
+                       INSERT INTO case_types VALUES ('ct-1', 'PFM');";
+        let backup_parents = format!("{parents} INSERT INTO labs VALUES ('lab-deleted', 'Deleted Clinic');");
+        let overrides = "INSERT INTO lab_pricing_overrides VALUES
+                         ('lpo-1', 'lab-1', 'ct-1', 'PFM', 1000, 750, 0, '2026-10-30', '2026-10-30 14:49'),
+                         ('lpo-orphan', 'lab-deleted', 'ct-1', 'PFM', 1000, 500, 0, NULL, '2026-10-30 14:49');";
+
+        // Backup holds the clinic's custom pricing (plus a stale row whose lab
+        // no longer exists). Live DB lost its rows to the sync bug.
+        {
+            let c = Connection::open(&backup).unwrap();
+            c.execute_batch(&format!("{schema} {backup_parents} {overrides}")).unwrap();
+        }
+        {
+            let c = Connection::open(&live).unwrap();
+            c.execute_batch(&format!("{schema} {parents}")).unwrap();
+        }
+
+        let mut conn = Connection::open(&live).unwrap();
+        restore_lost_pricing_overrides(&mut conn, &live);
+        let count: i64 = conn
+            .query_row("SELECT COUNT(*) FROM lab_pricing_overrides", [], |r| r.get(0))
+            .unwrap();
+        assert_eq!(count, 1, "the valid pricing override must be restored");
+        let price: f64 = conn
+            .query_row(
+                "SELECT custom_price FROM lab_pricing_overrides WHERE id = 'lpo-1'",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(price, 750.0);
+        let marker: String = conn
+            .query_row(
+                "SELECT value FROM app_meta WHERE key = ?1",
+                [PRICING_RECOVERY_MARKER],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(marker, "1");
+
+        // A later intentional deletion must stay deleted (one-time recovery).
+        conn.execute("DELETE FROM lab_pricing_overrides", []).unwrap();
+        drop(conn);
+        let mut conn = Connection::open(&live).unwrap();
+        restore_lost_pricing_overrides(&mut conn, &live);
+        let count: i64 = conn
+            .query_row("SELECT COUNT(*) FROM lab_pricing_overrides", [], |r| r.get(0))
+            .unwrap();
+        assert_eq!(count, 0, "recovery must not resurrect intentionally deleted rows");
+        drop(conn);
+        let _ = fs::remove_dir_all(&dir);
     }
 }

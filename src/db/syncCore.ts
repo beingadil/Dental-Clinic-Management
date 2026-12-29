@@ -524,6 +524,15 @@ function syncNowInner(c: SyncCollections, prev?: SyncCollections | null): void {
   const labAddressesChanged = changed('labAddresses');
   const labReviewsChanged = changed('labReviews');
   const pricingOverridesChanged = changed('pricingOverrides');
+  /* Parent/child guard must be symmetric: `lab_pricing_overrides` is deleted
+     when ANY of labs / caseTypes / pricingOverrides changes, so the re-insert
+     must run on the same condition. v2.48.26-29 deleted the table on
+     labsChanged alone while gating the re-insert on caseTypesChanged ||
+     pricingOverridesChanged, wiping every clinic's custom pricing on the next
+     lab edit. Also refuse to wipe persisted overrides when the mirror is
+     empty for an unrelated reason without an explicit overrides change. */
+  const pricingOverridesRebuild =
+    pricingOverridesChanged || ((labsChanged || caseTypesChanged) && c.pricingOverrides.length > 0);
 
   /* Leaf-only fast path.
      Notifications, reconciliation rows and saved vouchers are independent
@@ -702,7 +711,7 @@ function syncNowInner(c: SyncCollections, prev?: SyncCollections | null): void {
     if (labsChanged || doctorPrefsChanged) tx.run('DELETE FROM doctor_preferred_labs');
     if (labsChanged || labContactsChanged) tx.run('DELETE FROM lab_contacts');
     if (labsChanged || labAddressesChanged) tx.run('DELETE FROM lab_addresses');
-    if (labsChanged || caseTypesChanged || pricingOverridesChanged) tx.run('DELETE FROM lab_pricing_overrides');
+    if (pricingOverridesRebuild) tx.run('DELETE FROM lab_pricing_overrides');
     if (labsChanged || labReviewsChanged) tx.run('DELETE FROM lab_reviews');
     // ── labs — parents of cases/invoices ──
     /* Ownership is written to the database by Partners & Commission, behind the
@@ -855,7 +864,7 @@ function syncNowInner(c: SyncCollections, prev?: SyncCollections | null): void {
     // transaction. lab_pricing_overrides.case_type_id is a REAL FK to
     // case_types(id) ON DELETE CASCADE: inserted earlier it either aborted the
     // whole save or was cascade-deleted by the catalog rewrite itself.
-    if (caseTypesChanged || pricingOverridesChanged)
+    if (pricingOverridesRebuild)
     for (const po of c.pricingOverrides) {
       if (!liveLabIds.has(po.lab_id)) continue;
       if (po.case_type_id && !liveCaseTypeIds.has(po.case_type_id)) continue;
