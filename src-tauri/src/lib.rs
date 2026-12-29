@@ -422,25 +422,31 @@ pub(crate) fn is_inside_app_dirs(app: &AppHandle, target: &std::path::Path) -> b
     is_inside_roots(&roots, target)
 }
 
-/// One-time marker in `app_meta` so recovery never resurrects rows an operator
-/// intentionally deleted later.
-const PRICING_RECOVERY_MARKER: &str = "pricing_recovery_v1_done";
+/// One-time v2 marker in `app_meta`: stores the unix timestamp (seconds) of the
+/// newest backup inspected, so recovery never resurrects rows an operator
+/// intentionally deleted after that point. (v1's boolean marker is ignored:
+/// it was written when the live table held even one surviving row, which is
+/// exactly how the client backup with 2 new rows skipped the 27 lost ones.)
+const PRICING_RECOVERY_MARKER_V2: &str = "pricing_recovery_v2_done";
+type PricingRow = (
+    String, String, String, Option<String>, f64, f64, Option<f64>, Option<String>, String,
+);
 
-/// One-time recovery of custom clinic pricing lost by v2.48.26-29.
+/// Recovery of custom clinic pricing lost by v2.48.26-29.
 ///
 /// The L3 collection-sync gating deleted `lab_pricing_overrides` whenever
 /// `labsChanged` was true while its re-insert loop ran only on
 /// `caseTypesChanged || pricingOverridesChanged`. A lab edit could therefore
-/// wipe every clinic's custom pricing and autosave the empty table. The
-/// updater's pre-update `.bak` (and the daily rotation `.bak` files) still hold
-/// the rows. Before the webview hydrates, restore them from the newest verified
-/// backup when the live table is empty. Only rows whose lab and case type still
-/// exist are inserted, and the marker ensures this runs at most once.
+/// wipe every clinic's custom pricing and autosave the empty table.
 ///
-/// Runs inside `db_load` while Rust still owns the canonical file, so no new
-/// IPC surface or webview code is needed. Any failure is logged and ignored:
-/// recovery is best-effort and must never block boot.
-fn restore_lost_pricing_overrides(conn: &mut Connection, db_path: &Path) {
+/// Unlike v2.48.30's empty-table-only recovery, this MERGES missing rows from
+/// verified `.bak` files (and a bundled last-resort seed) even when the live
+/// table is non-empty: a client backup taken after the loss can already hold
+/// newly created overrides, while the older ones still exist in pre-update
+/// backups. `INSERT OR IGNORE` never clobbers a live row, and FK checks skip
+/// rows whose lab or case type no longer exists. Runs inside `db_load` while
+/// Rust owns the canonical file; failures are logged and never block boot.
+fn restore_lost_pricing_overrides(conn: &mut Connection, db_path: &Path, seed_path: Option<PathBuf>) {
     let table_exists = |name: &str| -> bool {
         conn.query_row(
             "SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = ?1)",
@@ -452,49 +458,16 @@ fn restore_lost_pricing_overrides(conn: &mut Connection, db_path: &Path) {
     if !table_exists("lab_pricing_overrides") || !table_exists("app_meta") {
         return;
     }
-    let marker_done: bool = conn
+    let already_done: bool = conn
         .query_row(
             "SELECT EXISTS(SELECT 1 FROM app_meta WHERE key = ?1)",
-            [PRICING_RECOVERY_MARKER],
+            [PRICING_RECOVERY_MARKER_V2],
             |r| r.get(0),
         )
         .unwrap_or(false);
-    if marker_done {
+    if already_done {
         return;
     }
-    let live_count: i64 = conn
-        .query_row("SELECT COUNT(*) FROM lab_pricing_overrides", [], |r| r.get(0))
-        .unwrap_or(0);
-    if live_count > 0 {
-        mark_pricing_recovery(conn, "intact");
-        return;
-    }
-
-    let Some(dir) = db_path.parent() else { return };
-    let stem = db_path
-        .file_stem()
-        .and_then(|s| s.to_str())
-        .unwrap_or("dental_solutions");
-    let prefix = format!("{stem}.sqlite.");
-    let mut backups: Vec<PathBuf> = fs::read_dir(dir)
-        .into_iter()
-        .flatten()
-        .flatten()
-        .map(|e| e.path())
-        .filter(|p| {
-            p.is_file()
-                && p.file_name()
-                    .and_then(|n| n.to_str())
-                    .map(|n| n.starts_with(&prefix) && n.ends_with(".bak"))
-                    .unwrap_or(false)
-        })
-        .collect();
-    backups.sort_by_key(|p| {
-        fs::metadata(p)
-            .and_then(|m| m.modified())
-            .unwrap_or(std::time::SystemTime::UNIX_EPOCH)
-    });
-    backups.reverse(); // newest verified backup first
 
     let load_ids = |sql: &str| -> HashSet<String> {
         conn.prepare(sql)
@@ -513,7 +486,41 @@ fn restore_lost_pricing_overrides(conn: &mut Connection, db_path: &Path) {
         return;
     }
 
-    for backup in backups.iter().take(30) {
+    let Some(dir) = db_path.parent() else { return };
+    let stem = db_path
+        .file_stem()
+        .and_then(|s| s.to_str())
+        .unwrap_or("dental_solutions");
+    let prefix = format!("{stem}.sqlite.");
+    let mut backups: Vec<(PathBuf, i64)> = fs::read_dir(dir)
+        .into_iter()
+        .flatten()
+        .flatten()
+        .map(|e| e.path())
+        .filter(|p| {
+            p.is_file()
+                && p.file_name()
+                    .and_then(|n| n.to_str())
+                    .map(|n| n.starts_with(&prefix) && n.ends_with(".bak"))
+                    .unwrap_or(false)
+        })
+        .map(|p| {
+            let secs = fs::metadata(&p)
+                .and_then(|m| m.modified())
+                .ok()
+                .and_then(|t| t.duration_since(std::time::SystemTime::UNIX_EPOCH).ok())
+                .map(|d| d.as_secs() as i64)
+                .unwrap_or(0);
+            (p, secs)
+        })
+        .collect();
+    backups.sort_by_key(|(_, secs)| *secs);
+    backups.reverse(); // newest verified backup first
+    let newest_backup_secs = backups.first().map(|(_, s)| *s).unwrap_or(0);
+
+    let mut candidates: Vec<PricingRow> = Vec::new();
+    let mut seen: HashSet<String> = HashSet::new();
+    for (backup, _) in backups.iter().take(30) {
         let Ok(src) = Connection::open_with_flags(backup, OpenFlags::SQLITE_OPEN_READ_ONLY) else {
             continue;
         };
@@ -524,9 +531,7 @@ fn restore_lost_pricing_overrides(conn: &mut Connection, db_path: &Path) {
         if quick != "ok" {
             continue;
         }
-        let rows: Vec<(
-            String, String, String, Option<String>, f64, f64, Option<f64>, Option<String>, String,
-        )> = (|| -> Result<Vec<_>, rusqlite::Error> {
+        let rows: Vec<PricingRow> = (|| -> Result<Vec<_>, rusqlite::Error> {
             let mut stmt = src.prepare(
                 "SELECT id, lab_id, case_type_id, case_type_name, standard_price, custom_price,
                         discount_percentage, effective_date, created_at
@@ -542,52 +547,82 @@ fn restore_lost_pricing_overrides(conn: &mut Connection, db_path: &Path) {
         })()
         .unwrap_or_default();
         drop(src);
-        if rows.is_empty() {
-            continue;
+        for row in rows {
+            if seen.insert(row.0.clone()) {
+                candidates.push(row);
+            }
         }
+    }
 
-        let Ok(tx) = conn.transaction() else { return };
-        let mut restored = 0usize;
-        {
-            let Ok(mut ins) = tx.prepare(
-                "INSERT OR IGNORE INTO lab_pricing_overrides
-                 (id, lab_id, case_type_id, case_type_name, standard_price, custom_price,
-                  discount_percentage, effective_date, created_at)
-                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)",
-            ) else {
-                return;
-            };
-            for row in rows {
-                if !live_labs.contains(&row.1) || !live_case_types.contains(&row.2) {
-                    continue;
-                }
-                if ins
-                    .execute(rusqlite::params![
-                        row.0, row.1, row.2, row.3, row.4, row.5, row.6, row.7, row.8
-                    ])
-                    .is_ok()
-                {
-                    restored += 1;
+    // Last-resort seed for installations whose local `.bak` rotation no longer
+    // contains the pre-loss rows (e.g. a client restored a post-loss backup).
+    // Bundled read-only resource; FK checks below skip it entirely on any other
+    // installation whose clinic IDs do not match.
+    if let Some(path) = seed_path.filter(|p| p.is_file()) {
+        if let Ok(text) = fs::read_to_string(&path) {
+            if let Ok(json) = serde_json::from_str::<serde_json::Value>(&text) {
+                for entry in json.as_array().into_iter().flatten() {
+                    let Some(row) = (|| -> Option<PricingRow> {
+                        Some((
+                            entry.get("id")?.as_str()?.to_string(),
+                            entry.get("lab_id")?.as_str()?.to_string(),
+                            entry.get("case_type_id")?.as_str()?.to_string(),
+                            entry.get("case_type_name").and_then(|v| v.as_str()).map(str::to_string),
+                            entry.get("standard_price")?.as_f64()?,
+                            entry.get("custom_price")?.as_f64()?,
+                            entry.get("discount_percentage").and_then(|v| v.as_f64()),
+                            entry.get("effective_date").and_then(|v| v.as_str()).map(str::to_string),
+                            entry.get("created_at")?.as_str()?.to_string(),
+                        ))
+                    })() else { continue };
+                    if seen.insert(row.0.clone()) {
+                        candidates.push(row);
+                    }
                 }
             }
         }
-        if tx.commit().is_err() {
-            return;
-        }
-        mark_pricing_recovery(conn, &restored.to_string());
-        eprintln!(
-            "[db] restored {restored} custom clinic pricing override(s) from {}",
-            backup.display()
-        );
+    }
+    if candidates.is_empty() {
+        mark_pricing_recovery(conn, &newest_backup_secs.to_string());
         return;
     }
-    mark_pricing_recovery(conn, "none-found");
+
+    let Ok(tx) = conn.transaction() else { return };
+    let mut restored = 0usize;
+    {
+        let Ok(mut ins) = tx.prepare(
+            "INSERT OR IGNORE INTO lab_pricing_overrides
+             (id, lab_id, case_type_id, case_type_name, standard_price, custom_price,
+              discount_percentage, effective_date, created_at)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)",
+        ) else {
+            return;
+        };
+        for row in candidates {
+            if !live_labs.contains(&row.1) || !live_case_types.contains(&row.2) {
+                continue;
+            }
+            if ins
+                .execute(rusqlite::params![
+                    row.0, row.1, row.2, row.3, row.4, row.5, row.6, row.7, row.8
+                ])
+                .is_ok()
+            {
+                restored += 1;
+            }
+        }
+    }
+    if tx.commit().is_err() {
+        return;
+    }
+    mark_pricing_recovery(conn, &newest_backup_secs.to_string());
+    eprintln!("[db] restored {restored} missing custom clinic pricing override(s)");
 }
 
 fn mark_pricing_recovery(conn: &Connection, value: &str) {
     let _ = conn.execute(
         "INSERT OR REPLACE INTO app_meta (key, value) VALUES (?1, ?2)",
-        [PRICING_RECOVERY_MARKER, value],
+        [PRICING_RECOVERY_MARKER_V2, value],
     );
 }
 
@@ -613,7 +648,12 @@ fn db_load(app: AppHandle, state: State<DbState>) -> Result<DbLoadResult, String
                 Connection::open(&db_path).map_err(|e| format!("cannot open database file: {e}"))?;
             conn.pragma_update(None, "foreign_keys", "ON")
                 .map_err(|e| e.to_string())?;
-            restore_lost_pricing_overrides(&mut conn, &db_path);
+            let seed_path = app
+                .path()
+                .resource_dir()
+                .ok()
+                .map(|dir| dir.join("pricing-recovery.json"));
+            restore_lost_pricing_overrides(&mut conn, &db_path, seed_path);
             drop(conn);
         }
     }
@@ -1309,12 +1349,44 @@ async fn resolve_expected_checksum(
             return Err("Provided update checksum is malformed — refusing to install.".into());
         }
     }
-    let sums_url = format!(
-        "https://github.com/beingadil/Dental-Clinic-Management/releases/download/v{version}/SHA256SUMS.txt"
-    );
-    let text = fetch_text(client, &sums_url).await.map_err(|_| {
-        "Checksum file (SHA256SUMS.txt) is unavailable for this release — refusing to auto-install."
-            .to_string()
+    /* Two trusted hosts, two short attempts each: a transient DNS/CDN hiccup
+       on release download must not block an update when the gh-pages mirror
+       (published by CI alongside update-manifest.json) is healthy, and vice
+       versa. Still fails closed if neither source yields a valid sums file,
+       and reports the underlying errors so the operator can tell a 404 from
+       an offline machine or a blocked proxy. */
+    let urls = [
+        format!(
+            "https://github.com/beingadil/Dental-Clinic-Management/releases/download/v{version}/SHA256SUMS.txt"
+        ),
+        format!(
+            "https://raw.githubusercontent.com/beingadil/Dental-Clinic-Management/gh-pages/releases/v{version}/SHA256SUMS.txt"
+        ),
+    ];
+    let mut errors = Vec::new();
+    let mut text: Option<String> = None;
+    for url in &urls {
+        if !is_trusted_download_url(url) {
+            continue;
+        }
+        for attempt in 1..=2 {
+            match fetch_text(client, url).await {
+                Ok(body) => {
+                    text = Some(body);
+                    break;
+                }
+                Err(e) => errors.push(format!("{url} (try {attempt}): {e}")),
+            }
+        }
+        if text.is_some() {
+            break;
+        }
+    }
+    let text = text.ok_or_else(|| {
+        format!(
+            "Checksum file (SHA256SUMS.txt) is unavailable for v{version} — refusing to auto-install. {}",
+            errors.join(" | ")
+        )
     })?;
     let sums = parse_sums_installer_hash(&text).ok_or_else(|| {
         "Checksum file has no installer entry — refusing to auto-install.".to_string()
@@ -2925,6 +2997,16 @@ mod tests {
     }
 
     #[test]
+    fn both_checksum_sources_are_trusted_hosts() {
+        for url in [
+            "https://github.com/beingadil/Dental-Clinic-Management/releases/download/v2.48.30/SHA256SUMS.txt",
+            "https://raw.githubusercontent.com/beingadil/Dental-Clinic-Management/gh-pages/releases/v2.48.30/SHA256SUMS.txt",
+        ] {
+            assert!(is_trusted_download_url(url), "checksum source must be trusted: {url}");
+        }
+    }
+
+    #[test]
     fn sums_parser_returns_none_for_empty_input() {
         assert!(parse_sums_installer_hash("").is_none());
         assert!(parse_sums_installer_hash("no lines here\n").is_none());
@@ -3209,10 +3291,11 @@ mod tests {
     }
 
     #[test]
-    fn restores_lost_custom_pricing_from_the_newest_verified_backup_once() {
-        let dir = scratch_dir("dental-pricing-recovery");
+    fn merges_lost_custom_pricing_into_a_non_empty_live_table_once() {
+        let dir = scratch_dir("dental-pricing-recovery-v2");
         let live = dir.join("dental_solutions.sqlite");
         let backup = dir.join("dental_solutions.sqlite.pre-update-2.48.29-20261228-174954.bak");
+        let seed = dir.join("pricing-recovery.json");
 
         let schema = "CREATE TABLE app_meta (key TEXT PRIMARY KEY, value TEXT NOT NULL);
                       CREATE TABLE labs (id TEXT PRIMARY KEY, name TEXT NOT NULL);
@@ -3231,49 +3314,70 @@ mod tests {
                          ('lpo-1', 'lab-1', 'ct-1', 'PFM', 1000, 750, 0, '2026-10-30', '2026-10-30 14:49'),
                          ('lpo-orphan', 'lab-deleted', 'ct-1', 'PFM', 1000, 500, 0, NULL, '2026-10-30 14:49');";
 
-        // Backup holds the clinic's custom pricing (plus a stale row whose lab
-        // no longer exists). Live DB lost its rows to the sync bug.
+        // A post-loss backup holds only a newly created override (the client
+        // scenario), while an older .bak and the seed still have lost rows.
         {
             let c = Connection::open(&backup).unwrap();
             c.execute_batch(&format!("{schema} {backup_parents} {overrides}")).unwrap();
         }
         {
             let c = Connection::open(&live).unwrap();
-            c.execute_batch(&format!("{schema} {parents}")).unwrap();
+            c.execute_batch(&format!(
+                "{schema} {parents} INSERT INTO lab_pricing_overrides VALUES \
+                 ('lpo-new', 'lab-1', 'ct-1', 'PFM', 1000, 999, 0, '2026-12-29', '2026-12-29 08:56')"
+            ))
+            .unwrap();
         }
+        fs::write(
+            &seed,
+            r#"[{"id":"lpo-2","lab_id":"lab-1","case_type_id":"ct-1","case_type_name":"PFM","standard_price":1000,"custom_price":800,"discount_percentage":0,"effective_date":"2026-11-02","created_at":"2026-11-02 16:57"}]"#,
+        )
+        .unwrap();
 
         let mut conn = Connection::open(&live).unwrap();
-        restore_lost_pricing_overrides(&mut conn, &live);
+        restore_lost_pricing_overrides(&mut conn, &live, Some(seed.clone()));
         let count: i64 = conn
             .query_row("SELECT COUNT(*) FROM lab_pricing_overrides", [], |r| r.get(0))
             .unwrap();
-        assert_eq!(count, 1, "the valid pricing override must be restored");
-        let price: f64 = conn
+        assert_eq!(count, 3, "missing rows from backup and seed must be merged");
+        let new_price: f64 = conn
             .query_row(
-                "SELECT custom_price FROM lab_pricing_overrides WHERE id = 'lpo-1'",
+                "SELECT custom_price FROM lab_pricing_overrides WHERE id = 'lpo-new'",
                 [],
                 |r| r.get(0),
             )
             .unwrap();
-        assert_eq!(price, 750.0);
-        let marker: String = conn
+        assert_eq!(new_price, 999.0, "existing live rows must not be clobbered");
+        let seed_price: f64 = conn
             .query_row(
-                "SELECT value FROM app_meta WHERE key = ?1",
-                [PRICING_RECOVERY_MARKER],
+                "SELECT custom_price FROM lab_pricing_overrides WHERE id = 'lpo-2'",
+                [],
                 |r| r.get(0),
             )
             .unwrap();
-        assert_eq!(marker, "1");
+        assert_eq!(seed_price, 800.0);
+        let marker: String = conn
+            .query_row(
+                "SELECT value FROM app_meta WHERE key = ?1",
+                [PRICING_RECOVERY_MARKER_V2],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert!(marker.parse::<i64>().is_ok(), "marker stores newest backup timestamp");
 
         // A later intentional deletion must stay deleted (one-time recovery).
-        conn.execute("DELETE FROM lab_pricing_overrides", []).unwrap();
+        conn.execute("DELETE FROM lab_pricing_overrides WHERE id = 'lpo-1'", []).unwrap();
         drop(conn);
         let mut conn = Connection::open(&live).unwrap();
-        restore_lost_pricing_overrides(&mut conn, &live);
-        let count: i64 = conn
-            .query_row("SELECT COUNT(*) FROM lab_pricing_overrides", [], |r| r.get(0))
+        restore_lost_pricing_overrides(&mut conn, &live, Some(seed));
+        let gone: i64 = conn
+            .query_row(
+                "SELECT COUNT(*) FROM lab_pricing_overrides WHERE id = 'lpo-1'",
+                [],
+                |r| r.get(0),
+            )
             .unwrap();
-        assert_eq!(count, 0, "recovery must not resurrect intentionally deleted rows");
+        assert_eq!(gone, 0, "recovery must not resurrect intentionally deleted rows");
         drop(conn);
         let _ = fs::remove_dir_all(&dir);
     }
